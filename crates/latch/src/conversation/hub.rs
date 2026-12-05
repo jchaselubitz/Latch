@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ActionDescriptor, ApplyResult, Connector, ConnectorAction, ConversationCache, ConversationId,
-    ConversationItem, ConversationItemId, ConversationSnapshot, ConversationState, Detection,
-    GatewayLock, GenerationId, MutationEffect, ObservationWake, OperationEpoch, Ordinal,
-    PollBudget, Projection, Revision,
+    ConversationItem, ConversationItemId, ConversationPhase, ConversationSnapshot,
+    ConversationState, Detection, GatewayLock, GenerationId, MutationEffect, ObservationWake,
+    OperationEpoch, Ordinal, PollBudget, Projection, Revision,
 };
 use crate::cli::serve::routes::Grant;
 
@@ -166,6 +166,26 @@ struct SessionActor {
     /// Set while one task owns this session's observation loop, so polling
     /// stays O(1) per session rather than per subscriber.
     observation: Option<Observation>,
+}
+
+impl SessionActor {
+    fn add_subscriber(&mut self, grant: Grant, device: Option<String>) -> u64 {
+        let key = self.next_subscriber;
+        self.next_subscriber += 1;
+        self.subscribers.insert(
+            key,
+            Subscriber {
+                grant,
+                device,
+                queue: VecDeque::new(),
+                bytes: 0,
+                last_snapshot: None,
+                overflowed: false,
+            },
+        );
+        self.last_active = Instant::now();
+        key
+    }
 }
 
 struct Observation {
@@ -327,29 +347,15 @@ impl ConversationHub {
         );
         Ok(())
     }
-    pub fn subscribe(
-        &self,
-        id: &ConversationId,
-        grant: Grant,
-    ) -> Option<(u64, ConversationSnapshot)> {
+    #[cfg(test)]
+    fn subscribe(&self, id: &ConversationId, grant: Grant) -> Option<(u64, ConversationSnapshot)> {
         match self.subscribe_at(id, grant, ResumePosition::default())? {
             (key, SubscribeOutcome::Snapshot { snapshot, .. }) => Some((key, snapshot)),
-            // A default position never resumes.
-            (key, SubscribeOutcome::Resumed(_)) => {
-                let hub = self.inner.lock().ok()?;
-                Some((
-                    key,
-                    hub.sessions
-                        .get(id)?
-                        .projection
-                        .snapshot_bounded(SNAPSHOT_PAGE, MAX_CONVERSATION_SNAPSHOT_BYTES),
-                ))
-            }
+            (_, SubscribeOutcome::Resumed(_)) => unreachable!("a missing position cannot resume"),
         }
     }
-    /// Registers a subscriber and decides, in the same critical section, what
-    /// the server sends first. The client never has to ask.
-    pub fn subscribe_at(
+    #[cfg(test)]
+    fn subscribe_at(
         &self,
         id: &ConversationId,
         grant: Grant,
@@ -357,8 +363,8 @@ impl ConversationHub {
     ) -> Option<(u64, SubscribeOutcome)> {
         self.subscribe_device(id, grant, None, position)
     }
-    /// `subscribe_at` for a remote device whose opaque identity the loopback
-    /// proxy proved. Operation ids and receipts are scoped to that device.
+    /// Registers a subscriber and decides atomically what the server sends first.
+    /// Operation ids and receipts are scoped to the proxy-proved device, when present.
     pub fn subscribe_device(
         &self,
         id: &ConversationId,
@@ -368,21 +374,17 @@ impl ConversationHub {
     ) -> Option<(u64, SubscribeOutcome)> {
         let mut hub = self.inner.lock().ok()?;
         let actor = hub.sessions.get_mut(id)?;
-        let key = actor.next_subscriber;
-        actor.next_subscriber += 1;
-        actor.subscribers.insert(
-            key,
-            Subscriber {
-                grant,
-                device,
-                queue: VecDeque::new(),
-                bytes: 0,
-                last_snapshot: None,
-                overflowed: false,
-            },
-        );
-        actor.last_active = Instant::now();
+        let key = actor.add_subscriber(grant, device);
         Some((key, resolve_position(actor, &position)))
+    }
+    /// The local notification watcher reads its own baseline and only needs the subscription.
+    pub(crate) fn subscribe_attention(&self, id: &ConversationId) -> Option<u64> {
+        let mut hub = self.inner.lock().ok()?;
+        Some(
+            hub.sessions
+                .get_mut(id)?
+                .add_subscriber(Grant::Observe, None),
+        )
     }
     /// Mid-connection re-sync. It reuses the upgrade-time decision so a client
     /// cannot reach a state the initial handshake could not produce.
@@ -420,7 +422,17 @@ impl ConversationHub {
             MAX_CONVERSATION_SNAPSHOT_BYTES,
         ))
     }
-    pub fn snapshot(&self, id: &ConversationId, limit: usize) -> Option<ConversationSnapshot> {
+    /// Read an existing projection without starting or waking an observer.
+    pub(crate) fn phase(&self, id: &ConversationId) -> Option<ConversationPhase> {
+        let hub = self.inner.lock().ok()?;
+        Some(hub.sessions.get(id)?.projection.phase())
+    }
+    #[cfg(test)]
+    pub(super) fn snapshot(
+        &self,
+        id: &ConversationId,
+        limit: usize,
+    ) -> Option<ConversationSnapshot> {
         let hub = self.inner.lock().ok()?;
         Some(
             hub.sessions
@@ -822,7 +834,7 @@ impl ConversationHub {
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("unknown conversation"))?;
         actor.observation_needs_resync = true;
-        let mut state = actor.projection.snapshot(0).state;
+        let mut state = actor.projection.state();
         state.phase = super::ConversationPhase::Unavailable;
         // Nothing vouches for background work the agent can no longer
         // report on, and a session that exited took its work with it.
@@ -1870,12 +1882,14 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let hub = ConversationHub::new(temp.path()).unwrap();
         let id = ConversationId::new("ses_oversize");
+        assert_eq!(hub.phase(&id), None);
         hub.watch(
             id.clone(),
             Box::new(OversizeConnector),
             ConversationState::starting(None),
         )
         .unwrap();
+        assert_eq!(hub.phase(&id), Some(ConversationPhase::Starting));
         let has_more = hub
             .poll_once(
                 id.clone(),
@@ -1889,7 +1903,8 @@ mod tests {
             .unwrap();
         assert!(!has_more, "a rejected batch cannot request another poll");
         let state = hub.snapshot(&id, 0).unwrap().state;
-        assert_eq!(state.phase, super::super::ConversationPhase::Unavailable);
+        assert_eq!(hub.phase(&id), Some(ConversationPhase::Unavailable));
+        assert_eq!(state.phase, ConversationPhase::Unavailable);
         assert!(state
             .send_message
             .reason
