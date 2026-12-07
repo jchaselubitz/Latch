@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://latch.cooperativ.dev/schemas/remote-access/v2/conversation-protocol.schema.json",
   "title": "LatchConversationProtocolV2",
-  "description": "Bidirectional JSON messages for WS /v2/sessions/{id}/conversation. The server speaks first with a snapshot or retained mutation batch. Resume position may be supplied on the upgrade URL as generation, afterRevision, and operationEpoch.",
+  "description": "Bidirectional JSON messages for WS /v2/sessions/{id}/conversation. The server speaks first with a snapshot or retained mutation batch. Resume position may be supplied on the upgrade URL as generation, afterRevision, and operationEpoch. When the gateway advertises features.conversationStateOnlySnapshot, initialSnapshot=state_only on the upgrade URL (default full) makes the connection's first frame, when it is a snapshot of any reason, carry no items and itemsOmitted: true; a retained mutation replay, a mid-connection resume, history pages, and later snapshots are unchanged.",
   "$defs": {
     "generation": {
       "type": "string",
@@ -72,6 +72,10 @@
         },
         "hasMoreBefore": {
           "type": "boolean"
+        },
+        "itemsOmitted": {
+          "const": true,
+          "description": "Present only on the first frame of a connection opened with initialSnapshot=state_only. items is empty by request, not because the transcript is empty; hasMoreBefore is true when any transcript item exists. Page it with history_request from any beforeOrdinal above the newest ordinal, such as 9007199254740991."
         },
         "reason": {
           "enum": [

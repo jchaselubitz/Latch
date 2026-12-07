@@ -379,6 +379,7 @@ async fn gateway_capabilities(State(state): State<AppState>) -> Response {
             session_agents: SESSION_AGENTS.to_vec(),
             attachment_max_bytes: Some(ATTACHMENT_MAX_BYTES),
             session_provenance: Some(true),
+            conversation_state_only_snapshot: Some(true),
             session_instructions: Some(SessionInstructionsSupport {
                 agents: create::INSTRUCTION_AGENTS
                     .iter()

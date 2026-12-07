@@ -175,6 +175,7 @@ fn current_capabilities_advertise_supported_session_agents() {
         session_agents: SESSION_AGENTS.to_vec(),
         attachment_max_bytes: None,
         session_provenance: None,
+        conversation_state_only_snapshot: None,
         session_instructions: None,
         overlord: None,
     })
@@ -191,6 +192,7 @@ fn current_capabilities_advertise_supported_session_agents() {
         session_agents: Vec::new(),
         attachment_max_bytes: None,
         session_provenance: None,
+        conversation_state_only_snapshot: None,
         session_instructions: None,
         overlord: None,
     })
@@ -198,6 +200,9 @@ fn current_capabilities_advertise_supported_session_agents() {
     assert!(none.get("sessionAgents").is_none());
     assert!(none.get("attachmentMaxBytes").is_none());
     assert!(none.get("sessionProvenance").is_none());
+    // An unadvertised state-only handshake is an absent key, which an older
+    // client decoding a closed features object still accepts.
+    assert!(none.get("conversationStateOnlySnapshot").is_none());
     assert_eq!(
         serde_json::from_value::<GatewayFeatures>(none)
             .unwrap()
@@ -218,6 +223,7 @@ fn instruction_and_overlord_features_are_absent_unless_served() {
         session_agents: SESSION_AGENTS.to_vec(),
         attachment_max_bytes: None,
         session_provenance: None,
+        conversation_state_only_snapshot: None,
         session_instructions: None,
         overlord: None,
     })
@@ -230,6 +236,7 @@ fn instruction_and_overlord_features_are_absent_unless_served() {
         session_agents: SESSION_AGENTS.to_vec(),
         attachment_max_bytes: None,
         session_provenance: None,
+        conversation_state_only_snapshot: None,
         session_instructions: Some(SessionInstructionsSupport {
             agents: vec![SessionAgent::Claude],
             max_bytes: 8192,
@@ -688,6 +695,9 @@ async fn capabilities_advertise_provenance_instructions_and_overlord_readiness()
     let (status, value) = send(&harness, "GET", "/v2/capabilities", Some("observe"), "").await;
     assert_eq!(status, 200);
     assert_eq!(value["features"]["sessionProvenance"], true);
+    // The negotiated state-only conversation handshake is discoverable at
+    // the lowest grant, before a client opens any conversation socket.
+    assert_eq!(value["features"]["conversationStateOnlySnapshot"], true);
     assert_eq!(
         value["features"]["sessionInstructions"],
         serde_json::json!({
@@ -1061,6 +1071,7 @@ fn current_capabilities_advertise_attachments_with_their_limit() {
         session_agents: Vec::new(),
         attachment_max_bytes: Some(ATTACHMENT_MAX_BYTES),
         session_provenance: None,
+        conversation_state_only_snapshot: None,
         session_instructions: None,
         overlord: None,
     })

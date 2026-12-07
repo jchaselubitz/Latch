@@ -25,8 +25,9 @@ use super::contract::{
 };
 use super::routes::Grant;
 use crate::conversation::{
-    ConnectorAction, ConversationHub, ConversationId, OperationEpoch, Ordinal, PollBudget,
-    ResumePosition, Revision, ACTION_RESOLVE_REQUEST, ACTION_SEND_MESSAGE, MAX_MESSAGE_TEXT_BYTES,
+    ConnectorAction, ConversationHub, ConversationId, InitialSnapshot, OperationEpoch, Ordinal,
+    PollBudget, ResumePosition, Revision, ACTION_RESOLVE_REQUEST, ACTION_SEND_MESSAGE,
+    MAX_MESSAGE_TEXT_BYTES,
 };
 use crate::session::paths::LatchHome;
 
@@ -57,16 +58,39 @@ const POLL_BUDGET: PollBudget = PollBudget {
 /// rather than retried, because it may already have reached the agent.
 const ACTION_DEADLINE: Duration = Duration::from_secs(10);
 
-/// `generation`, `afterRevision`, and `operationEpoch` on the upgrade URL.
+/// `generation`, `afterRevision`, `operationEpoch`, and `initialSnapshot` on
+/// the upgrade URL.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationQuery {
     pub generation: Option<String>,
     pub after_revision: Option<u64>,
     pub operation_epoch: Option<String>,
+    /// `state_only` opts this connection's first snapshot out of transcript
+    /// items (advertised as `features.conversationStateOnlySnapshot`).
+    /// Absent or `full` keeps the standard snapshot. Any other value fails
+    /// query extraction, so the upgrade is refused rather than silently
+    /// served a mode the client did not ask for.
+    #[serde(default)]
+    pub initial_snapshot: InitialSnapshotMode,
+}
+
+/// Wire spelling of [`InitialSnapshot`] on the upgrade URL.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum InitialSnapshotMode {
+    #[default]
+    Full,
+    StateOnly,
 }
 
 impl ConversationQuery {
+    fn initial(&self) -> InitialSnapshot {
+        match self.initial_snapshot {
+            InitialSnapshotMode::Full => InitialSnapshot::Full,
+            InitialSnapshotMode::StateOnly => InitialSnapshot::StateOnly,
+        }
+    }
     fn position(self) -> ResumePosition {
         ResumePosition {
             generation: self
@@ -128,8 +152,9 @@ pub async fn run(mut socket: WebSocket, connect: ConversationConnect) {
         .await;
         return;
     }
+    let initial = query.initial();
     let Some((subscriber, outcome)) =
-        hub.subscribe_device(&id, grant, device.clone(), query.position())
+        hub.subscribe_device(&id, grant, device.clone(), query.position(), initial)
     else {
         let _ = send(
             &mut socket,

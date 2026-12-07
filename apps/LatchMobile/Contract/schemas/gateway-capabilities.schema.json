@@ -316,6 +316,10 @@
         },
         "gitCommitMessage": {
           "$ref": "git-commit-message.schema.json#/$defs/GitDraftReadiness"
+        },
+        "conversationStateOnlySnapshot": {
+          "type": "boolean",
+          "description": "True when WS /v2/sessions/{id}/conversation accepts initialSnapshot=state_only on the upgrade URL. An opted-in connection whose first server frame is a snapshot receives the authoritative generation, revision, operationEpoch and state with no transcript items, marked itemsOmitted: true. Absence means unavailable: an older gateway ignores the parameter and sends the full initial snapshot."
         }
       },
       "additionalProperties": false

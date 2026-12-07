@@ -914,6 +914,11 @@ pub struct GatewayFeatures {
     pub overlord: Option<OverlordReadiness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_commit_message: Option<GitDraftReadiness>,
+    /// True when the conversation upgrade accepts
+    /// `initialSnapshot=state_only`. Absent on an older gateway, which
+    /// ignores the parameter and sends the full initial snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_state_only_snapshot: Option<bool>,
 }
 
 /// Which agents the create route can give `instructions` to, and how many
@@ -1109,6 +1114,14 @@ pub enum ConversationServerMessage {
         state: ConversationState,
         #[serde(rename = "hasMoreBefore")]
         has_more_before: bool,
+        /// `Some(true)` only on the first frame of a connection opened with
+        /// `initialSnapshot=state_only`; never `Some(false)` on the wire.
+        #[serde(
+            rename = "itemsOmitted",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        items_omitted: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<SnapshotReason>,
     },
@@ -1307,6 +1320,9 @@ export type GatewayFeatures = {
   sessionInstructions?: SessionInstructionsSupport;
   overlord?: OverlordReadiness;
   gitCommitMessage?: GitDraftReadiness;
+  /** True when the conversation upgrade accepts `initialSnapshot=state_only`.
+   * Absent on an older gateway, which sends the full initial snapshot. */
+  conversationStateOnlySnapshot?: boolean;
 };
 /** Git routes (all at the control grant), served when the matching
  * `endpoints.git*` key is true. Paths are display text; `pathKey` is the

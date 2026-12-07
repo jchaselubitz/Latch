@@ -76,6 +76,21 @@ pub struct ResumePosition {
     pub operation_epoch: Option<OperationEpoch>,
 }
 
+/// How much transcript a connection's first snapshot carries. It is chosen
+/// once, at the upgrade, and never applies to a retained mutation replay, a
+/// mid-connection resync, history pages, or later recovery snapshots.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum InitialSnapshot {
+    /// The newest bounded page of items, as every client has always received.
+    #[default]
+    Full,
+    /// Authoritative generation, revision, operation epoch and state with no
+    /// items, for clients that only reconcile operations and read readiness.
+    /// The same atomic decision picks the snapshot's position, so it is
+    /// exactly the position the full snapshot would have carried.
+    StateOnly,
+}
+
 /// What the Hub decided to send first.
 // Built once per subscription and consumed immediately, so boxing the
 // snapshot would only add an allocation to the common path.
@@ -86,6 +101,9 @@ pub enum SubscribeOutcome {
     Snapshot {
         snapshot: ConversationSnapshot,
         cause: SnapshotCause,
+        /// True when items were left out by request rather than because the
+        /// transcript is empty.
+        items_omitted: bool,
     },
 }
 
@@ -361,21 +379,24 @@ impl ConversationHub {
         grant: Grant,
         position: ResumePosition,
     ) -> Option<(u64, SubscribeOutcome)> {
-        self.subscribe_device(id, grant, None, position)
+        self.subscribe_device(id, grant, None, position, InitialSnapshot::Full)
     }
     /// Registers a subscriber and decides atomically what the server sends first.
     /// Operation ids and receipts are scoped to the proxy-proved device, when present.
+    /// `initial` shapes only a snapshot chosen here; a covered resume still
+    /// replays its retained mutations in full.
     pub fn subscribe_device(
         &self,
         id: &ConversationId,
         grant: Grant,
         device: Option<String>,
         position: ResumePosition,
+        initial: InitialSnapshot,
     ) -> Option<(u64, SubscribeOutcome)> {
         let mut hub = self.inner.lock().ok()?;
         let actor = hub.sessions.get_mut(id)?;
         let key = actor.add_subscriber(grant, device);
-        Some((key, resolve_position(actor, &position)))
+        Some((key, resolve_position(actor, &position, initial)))
     }
     /// The local notification watcher reads its own baseline and only needs the subscription.
     pub(crate) fn subscribe_attention(&self, id: &ConversationId) -> Option<u64> {
@@ -406,7 +427,9 @@ impl ConversationHub {
             sub.overflowed = false;
         }
         actor.last_active = Instant::now();
-        Some(resolve_position(actor, &position))
+        // A mid-connection resync is how a client recovers transcript, so it
+        // always carries items whatever the upgrade negotiated.
+        Some(resolve_position(actor, &position, InitialSnapshot::Full))
     }
     /// One bounded page of items older than `before`.
     pub fn history(
@@ -1181,12 +1204,23 @@ fn publish(actor: &mut SessionActor, applied: super::AppliedMutation) {
 }
 
 /// Decides what a subscriber at `position` must receive.
-fn resolve_position(actor: &SessionActor, position: &ResumePosition) -> SubscribeOutcome {
+fn resolve_position(
+    actor: &SessionActor,
+    position: &ResumePosition,
+    initial: InitialSnapshot,
+) -> SubscribeOutcome {
+    // A state-only snapshot asks the projection for zero items, so no item is
+    // cloned or serialized; `has_more_before` still reports whether any exist.
+    let (limit, items_omitted) = match initial {
+        InitialSnapshot::Full => (SNAPSHOT_PAGE, false),
+        InitialSnapshot::StateOnly => (0, true),
+    };
     let snapshot = |cause| SubscribeOutcome::Snapshot {
         snapshot: actor
             .projection
-            .snapshot_bounded(SNAPSHOT_PAGE, MAX_CONVERSATION_SNAPSHOT_BYTES),
+            .snapshot_bounded(limit, MAX_CONVERSATION_SNAPSHOT_BYTES),
         cause,
+        items_omitted,
     };
     let (Some(generation), Some(after)) = (position.generation, position.after_revision) else {
         return snapshot(SnapshotCause::Initial);
@@ -1804,7 +1838,10 @@ mod tests {
         ];
         for (position, expected) in cases {
             let (_, outcome) = hub.subscribe_at(&id, Grant::Observe, position).unwrap();
-            let SubscribeOutcome::Snapshot { snapshot, cause } = outcome else {
+            let SubscribeOutcome::Snapshot {
+                snapshot, cause, ..
+            } = outcome
+            else {
                 panic!("expected a snapshot for {expected:?}");
             };
             assert_eq!(cause, expected);
@@ -2184,6 +2221,7 @@ mod tests {
                 Grant::Interact,
                 Some("phone-a".into()),
                 ResumePosition::default(),
+                InitialSnapshot::Full,
             )
             .unwrap();
         let SubscribeOutcome::Snapshot { snapshot, .. } = outcome else {
@@ -2196,6 +2234,7 @@ mod tests {
                 Grant::Interact,
                 Some("phone-b".into()),
                 ResumePosition::default(),
+                InitialSnapshot::Full,
             )
             .unwrap();
         let action = ConnectorAction {
@@ -2370,5 +2409,161 @@ mod tests {
             .unwrap(),
             OperationOutcome::Refused { .. }
         ));
+    }
+
+    /// A state-only first snapshot is the ordinary snapshot minus its items:
+    /// the same atomic decision, position, epoch and state, on a populated
+    /// history, and it never changes resume replay or a later resync.
+    #[test]
+    fn state_only_initial_snapshot_matches_the_full_one_without_items() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = ConversationId::new("ses_state_only");
+        let hub = ConversationHub::new(temp.path()).unwrap();
+        hub.watch(
+            id.clone(),
+            Box::new(FakeConnector),
+            ConversationState::starting(None),
+        )
+        .unwrap();
+
+        // An empty transcript has nothing before it either way.
+        let (_, outcome) = hub
+            .subscribe_device(
+                &id,
+                Grant::Interact,
+                Some("runner".into()),
+                ResumePosition::default(),
+                InitialSnapshot::StateOnly,
+            )
+            .unwrap();
+        let SubscribeOutcome::Snapshot {
+            snapshot,
+            items_omitted,
+            ..
+        } = outcome
+        else {
+            panic!("fresh subscribers snapshot");
+        };
+        assert!(items_omitted);
+        assert!(snapshot.items.is_empty());
+        assert!(!snapshot.has_more_before);
+
+        let total = SNAPSHOT_PAGE + 50;
+        for n in 0..total {
+            hub.apply_poll(&id, vec![item(&format!("m{n:03}"))])
+                .unwrap();
+        }
+
+        let subscribe = |initial, position| {
+            hub.subscribe_device(
+                &id,
+                Grant::Interact,
+                Some("runner".into()),
+                position,
+                initial,
+            )
+            .unwrap()
+        };
+        let (_, full) = subscribe(InitialSnapshot::Full, ResumePosition::default());
+        let (state_only_key, lean) =
+            subscribe(InitialSnapshot::StateOnly, ResumePosition::default());
+        let SubscribeOutcome::Snapshot {
+            snapshot: full,
+            cause: full_cause,
+            items_omitted: full_omitted,
+        } = full
+        else {
+            panic!("fresh subscribers snapshot");
+        };
+        let SubscribeOutcome::Snapshot {
+            snapshot: lean,
+            cause: lean_cause,
+            items_omitted: lean_omitted,
+        } = lean
+        else {
+            panic!("fresh subscribers snapshot");
+        };
+        assert!(!full_omitted);
+        assert_eq!(full.items.len(), SNAPSHOT_PAGE);
+        assert!(full.has_more_before);
+        assert!(lean_omitted);
+        assert!(lean.items.is_empty());
+        // Items exist, so a client paging after a state-only open is told so.
+        assert!(lean.has_more_before);
+        assert_eq!(lean_cause, full_cause);
+        assert_eq!(lean_cause, SnapshotCause::Initial);
+        assert_eq!(lean.generation, full.generation);
+        assert_eq!(lean.revision, full.revision);
+        assert_eq!(lean.revision, Revision::new(total as u64));
+        assert_eq!(lean.operation_epoch, full.operation_epoch);
+        assert_eq!(lean.state, full.state);
+
+        // History pages from above the newest ordinal reach the newest items.
+        let (page, more) = hub
+            .history(&id, Ordinal::boundary((1u64 << 53) - 1), 10)
+            .unwrap();
+        assert_eq!(page.len(), 10);
+        assert_eq!(
+            page.last().unwrap().id.as_str(),
+            full.items.last().unwrap().id.as_str()
+        );
+        assert!(more);
+
+        let generation = lean.generation;
+        let epoch = lean.operation_epoch.clone();
+        let at = |after: u64, epoch: &OperationEpoch, generation| ResumePosition {
+            generation: Some(generation),
+            after_revision: Some(Revision::new(after)),
+            operation_epoch: Some(epoch.clone()),
+        };
+        // A covered resume replays its mutations whatever the opt-in says.
+        let (_, outcome) = subscribe(
+            InitialSnapshot::StateOnly,
+            at(total as u64 - 2, &epoch, generation),
+        );
+        let SubscribeOutcome::Resumed(missing) = outcome else {
+            panic!("a covered position resumes");
+        };
+        assert_eq!(missing.len(), 2);
+        // Every snapshot the upgrade can choose honours the opt-in.
+        for (position, expected) in [
+            (at(total as u64, &epoch, generation), SnapshotCause::Initial),
+            (
+                at(total as u64, &epoch, generation.next()),
+                SnapshotCause::Generation,
+            ),
+            (
+                at(total as u64, &OperationEpoch::new("replaced"), generation),
+                SnapshotCause::OperationEpoch,
+            ),
+        ] {
+            let (_, outcome) = subscribe(InitialSnapshot::StateOnly, position);
+            let SubscribeOutcome::Snapshot {
+                snapshot,
+                cause,
+                items_omitted,
+            } = outcome
+            else {
+                panic!("expected a snapshot for {expected:?}");
+            };
+            assert_eq!(cause, expected);
+            assert!(items_omitted);
+            assert!(snapshot.items.is_empty());
+            assert_eq!(snapshot.operation_epoch, epoch);
+            assert_eq!(snapshot.revision, Revision::new(total as u64));
+        }
+
+        // A mid-connection resync is the transcript recovery path, so it is
+        // full even on a connection that opened state-only.
+        let Some(SubscribeOutcome::Snapshot {
+            snapshot,
+            items_omitted,
+            ..
+        }) = hub.resync(&id, state_only_key, ResumePosition::default())
+        else {
+            panic!("resync without a position snapshots");
+        };
+        assert!(!items_omitted);
+        assert_eq!(snapshot.items.len(), SNAPSHOT_PAGE);
     }
 }

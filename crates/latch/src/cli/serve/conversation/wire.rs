@@ -43,9 +43,15 @@ pub(super) fn operation_result(
 
 pub(super) fn first_messages(outcome: SubscribeOutcome) -> Vec<ConversationServerMessage> {
     match outcome {
-        SubscribeOutcome::Snapshot { snapshot, cause } => {
-            vec![wire_snapshot(snapshot, Some(wire_cause(cause)))]
-        }
+        SubscribeOutcome::Snapshot {
+            snapshot,
+            cause,
+            items_omitted,
+        } => vec![wire_snapshot(
+            snapshot,
+            Some(wire_cause(cause)),
+            items_omitted,
+        )],
         SubscribeOutcome::Resumed(mutations) => mutations
             .into_iter()
             .flat_map(mutation_messages)
@@ -57,7 +63,7 @@ pub(super) fn event_messages(event: SubscriberEvent) -> Vec<ConversationServerMe
     match event {
         SubscriberEvent::Mutation(mutation) => mutation_messages(mutation),
         SubscriberEvent::Snapshot(snapshot, cause) => {
-            vec![wire_snapshot(snapshot, Some(wire_cause(cause)))]
+            vec![wire_snapshot(snapshot, Some(wire_cause(cause)), false)]
         }
         // Tier-two overflow recovery: state without an item page, so a stalled
         // subscriber still gets a usable composer at a resumable position.
@@ -113,6 +119,7 @@ fn mutation_messages(mutation: RetainedMutation) -> Vec<ConversationServerMessag
 fn wire_snapshot(
     snapshot: crate::conversation::ConversationSnapshot,
     reason: Option<SnapshotReason>,
+    items_omitted: bool,
 ) -> ConversationServerMessage {
     ConversationServerMessage::Snapshot {
         generation: snapshot.generation.as_wire(),
@@ -126,6 +133,9 @@ fn wire_snapshot(
             .collect(),
         state: wire_state(&snapshot.state),
         has_more_before: snapshot.has_more_before,
+        // Only ever `true` on the wire, so a full snapshot is byte-identical
+        // to what clients received before the capability existed.
+        items_omitted: items_omitted.then_some(true),
         reason,
     }
 }

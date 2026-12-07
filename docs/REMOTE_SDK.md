@@ -95,6 +95,43 @@ device grant for every action. Its canonical schema is
 [`schemas/remote-access/v2/`](../schemas/remote-access/v2/), not a published
 TypeScript package API.
 
+### State-only initial snapshot
+
+A client that only reconciles operations — it needs the operation epoch,
+readiness and receipts, never the transcript — can ask for a first snapshot
+without items. Gate it on `features.conversationStateOnlySnapshot` in
+`GET /v2/capabilities`, then add `initialSnapshot=state_only` to the upgrade
+URL:
+
+```text
+WS /v2/sessions/{id}/conversation?initialSnapshot=state_only
+```
+
+- **Fresh connection.** The first frame is the ordinary `snapshot` with the
+  same `generation`, `revision`, `operationEpoch`, `state` and `reason` the
+  full handshake would carry at that instant, `items: []`, and
+  `itemsOmitted: true`. `hasMoreBefore` is true when any transcript item
+  exists. The Hub asks its projection for zero items, so none are copied or
+  serialized.
+- **Resume positions.** The opt-in shapes only a snapshot the upgrade chooses.
+  A covered `generation` + `afterRevision` resume still replays its retained
+  mutations, items included. An exactly-current position, a stale generation,
+  a replaced `operationEpoch`, or a gap retention no longer covers each
+  produce a state-only snapshot with the matching `reason`.
+- **Later frames.** Live mutations, `state_changed`, operation results, and
+  overflow or reset snapshots are unchanged. A mid-connection `resume` frame
+  is the transcript-recovery path and always answers with a full snapshot.
+- **Pagination.** `history_request` works as usual. To read the newest page
+  after a state-only open, send any `beforeOrdinal` above the newest ordinal,
+  such as `9007199254740991`.
+- **Compatibility.** Absent, or `initialSnapshot=full`, the handshake is
+  byte-identical to before: full first snapshot, no `itemsOmitted` key. Any
+  other value refuses the upgrade with HTTP 400. A gateway without the
+  capability ignores the parameter and sends the full snapshot, which carries
+  the same state, so an ungated client is still correct, only heavier.
+- **Authorization** is unchanged: the same authenticated upgrade, and the Hub
+  re-checks the device grant and operation epoch on every operation.
+
 `GET /v2/directories` and `POST /v2/sessions` are the folder browser and the
 remote-creation route. Both require the `control` grant, and both are
 advertised separately — `endpoints.browseDirectories` and

@@ -1,5 +1,5 @@
 // Generated from schemas/remote-access/v2/*.schema.json; do not edit by hand.
-// Canonical schema set SHA-256: ea456fdd8d5479843a00f4787292a1e09ead69723f1a904323ebec3e86007c2d
+// Canonical schema set SHA-256: 0f5f594485fa66948b20c8bf1d9426c1bf67eb16cfc8c8a7eb2d13f7ca792fe7
 
 
 export type TerminalCloseReason =
@@ -72,6 +72,9 @@ export type GatewayFeatures = {
   sessionInstructions?: SessionInstructionsSupport;
   overlord?: OverlordReadiness;
   gitCommitMessage?: GitDraftReadiness;
+  /** True when the conversation upgrade accepts `initialSnapshot=state_only`.
+   * Absent on an older gateway, which sends the full initial snapshot. */
+  conversationStateOnlySnapshot?: boolean;
 };
 /** Git routes (all at the control grant), served when the matching
  * `endpoints.git*` key is true. Paths are display text; `pathKey` is the
@@ -418,7 +421,7 @@ export type GatewayEndpointName = 'sessions' | 'preview' | 'terminal' | 'convers
 export type ConversationItem = { id: string; ordinal: number; createdAt: string; kind: { type: "message"; role: "user" | "assistant"; text: string; status: "submitted" | "queued" | "observed" | "partial" | "complete" | "failed"; } | { type: "tool"; name: string; summary: string; status: "running" | "succeeded" | "failed"; parentMessageId?: string | null; } | { type: "request"; requestId: string; requestType: "permission" | "question"; prompt: string; choices: Array<string>; questions?: Array<{ question: string; header?: string; multiSelect: boolean; options: Array<{ label: string; description: string; }>; }>; status: "pending" | "resolved" | "dismissed"; requestKind?: string; details?: { command?: string; cwd?: string; sandbox?: string; reason?: string; paths?: Array<string>; diff?: string; changes?: Array<{ path: string; diff?: string; summary?: string; }>; host?: string; fileSystemScope?: Array<string>; networkScope?: Array<string>; server?: string; tool?: string; argumentsSummary?: string; appName?: string; scope?: string; origin?: string; url?: string; action?: string; planMarkdown?: string; planPath?: string; message?: string; schema?: Record<string, unknown>; service?: string; }; options?: Array<{ id: string; label: string; requiresText?: boolean; }>; answerable?: boolean; reason?: string; resolvedBy?: "phone" | "terminal" | "policy" | "hook" | "timeout"; decision?: string; } | { type: "subagent"; subagentId: string; agentType: string; status: string; summary: string; parentToolId?: string; } | { type: "task_list"; tasks: Array<{ id: string; title: string; status: string; }>; } | { type: "plan_update"; steps: Array<{ id: string; title: string; status: string; }>; } | { type: "reasoning_summary"; text: string; } | { type: "notice"; noticeKind: string; text: string; } | { type: "file_change"; path: string; diffSummary: string; toolItemId?: string; }; parentSubagentId?: string; };
 export type ConversationState = { phase: "starting" | "idle" | "working" | "awaiting_input" | "exited" | "unavailable"; sendMessage: { enabled: boolean; reason?: string | null; }; resolveRequest: { enabled: boolean; reason?: string | null; }; cancelTurn?: { enabled: boolean; reason?: string | null; }; turnOutcome?: "answer" | "aborted" | "refusal" | "error" | null; commands?: Array<{ name: string; description: string; source?: string; }>; pendingRequest: string | null; connector: null | { id: string; version: string; }; backgroundWork?: { count: number; kinds: Array<string>; }; model?: string; effort?: string; permissionMode?: string; usage?: { contextTokens?: number; contextWindow?: number; contextPercent?: number; rateLimits: Array<{ kind: string; percentUsed: number; resetsAt?: string; }>; costCents?: number; }; };
 export type ConversationServerMessage =
-  | { type: "snapshot"; generation: string; revision: number; operationEpoch: string; items: Array<ConversationItem>; state: ConversationState; hasMoreBefore: boolean; reason?: "initial" | "generation" | "operation_epoch" | "overflow"; }
+  | { type: "snapshot"; generation: string; revision: number; operationEpoch: string; items: Array<ConversationItem>; state: ConversationState; hasMoreBefore: boolean; itemsOmitted?: true; reason?: "initial" | "generation" | "operation_epoch" | "overflow"; }
   | { type: "items_upserted"; generation: string; revision: number; items: Array<ConversationItem>; }
   | { type: "items_removed"; generation: string; revision: number; itemIds: Array<string>; }
   | { type: "state_changed"; generation: string; revision: number; state: ConversationState; }

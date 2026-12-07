@@ -123,6 +123,16 @@ impl Connector for ScriptedConnector {
     }
     fn apply(&mut self, action: ConnectorAction, _deadline: Duration) -> Result<ApplyResult> {
         self.applies.fetch_add(1, Ordering::SeqCst);
+        // Scripted receipts: the message text picks the connector outcome.
+        match action.payload["text"].as_str() {
+            Some("queue me") => {
+                return Ok(ApplyResult::Queued {
+                    correlation: Some(ConversationItemId::native("queued-1")),
+                })
+            }
+            Some("lose me") => anyhow::bail!("scripted transport loss"),
+            _ => {}
+        }
         Ok(ApplyResult::Accepted {
             correlation: (action.id != crate::conversation::ACTION_CANCEL_TURN)
                 .then(|| ConversationItemId::native("submitted-1")),
@@ -278,6 +288,23 @@ impl Client {
                 _ => continue,
             }
         }
+    }
+    /// Attempts an upgrade that the gateway is expected to refuse.
+    fn refused(harness: &Harness, query: &str) -> bool {
+        let url = format!(
+            "ws://{}/v2/sessions/{}/conversation{query}",
+            harness.address, harness.session
+        );
+        let mut request = url.into_client_request().expect("request");
+        request.headers_mut().insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {TOKEN}")).expect("token header"),
+        );
+        request
+            .headers_mut()
+            .insert("x-latch-device-grant", HeaderValue::from_static("control"));
+        let stream = TcpStream::connect(harness.address).expect("connect");
+        tungstenite::client::client(request, stream).is_err()
     }
     /// Reads until a message of `kind` arrives, so live mutations cannot
     /// make an assertion flaky.
@@ -866,4 +893,229 @@ fn request_wire_decodes_legacy_semantic_and_future_kinds() {
     );
     let decoded: wire::ConversationClientMessage = serde_json::from_value(action.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), action);
+}
+
+/// Reads frames until `count` transcript items have streamed, returning the
+/// revision of the last item batch.
+fn drain_items(client: &mut Client, count: usize) -> u64 {
+    let mut seen = 0;
+    let mut revision = 0;
+    while seen < count {
+        let message = client.next();
+        if message["type"] == "items_upserted" {
+            revision = message["revision"].as_u64().expect("revision");
+            seen += message["items"].as_array().expect("items").len();
+        }
+    }
+    revision
+}
+
+/// The negotiated handshake on the real gateway socket: an opted-in fresh
+/// connection gets the same authoritative position, epoch and state as the
+/// ordinary snapshot with no transcript, while operations, receipts, live
+/// delivery and paging behave exactly as on a full connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn state_only_handshake_carries_position_epoch_and_state_without_items() {
+    let harness = harness(true).await;
+    for n in 0..30 {
+        harness
+            .script
+            .lock()
+            .expect("script")
+            .push_back(message(&format!("m{n:02}")));
+    }
+    tokio::task::spawn_blocking(move || {
+        // Populate the projection through an ordinary full client.
+        let mut full = Client::open(&harness, "", "control");
+        assert_eq!(full.next()["type"], "snapshot");
+        let revision = drain_items(&mut full, 30);
+        drop(full);
+
+        // The standard handshake is unchanged when the opt-in is absent or
+        // explicitly `full`: items, and no itemsOmitted key at all.
+        let mut reference = Client::open(&harness, "", "control");
+        let standard = reference.next();
+        drop(reference);
+        let mut explicit = Client::open(&harness, "?initialSnapshot=full", "control");
+        let explicit_full = explicit.next();
+        drop(explicit);
+        for snapshot in [&standard, &explicit_full] {
+            assert_eq!(snapshot["type"], "snapshot");
+            assert_eq!(snapshot["reason"], "initial");
+            assert_eq!(snapshot["items"].as_array().expect("items").len(), 30);
+            assert_eq!(snapshot["hasMoreBefore"], false);
+            assert!(snapshot.get("itemsOmitted").is_none(), "{snapshot}");
+        }
+
+        let mut lean = Client::open(&harness, "?initialSnapshot=state_only", "interact");
+        let first = lean.next();
+        assert_eq!(first["type"], "snapshot");
+        assert_eq!(first["reason"], "initial");
+        assert_eq!(first["itemsOmitted"], true);
+        assert!(first["items"].as_array().expect("items").is_empty());
+        assert_eq!(first["hasMoreBefore"], true);
+        assert_eq!(first["revision"], revision);
+        for key in ["generation", "revision", "operationEpoch", "state"] {
+            assert_eq!(first[key], standard[key], "{key}");
+        }
+        let epoch = first["operationEpoch"].as_str().expect("epoch").to_owned();
+
+        // Receipts on the current epoch: accepted, queued and ambiguous.
+        let send = |client: &mut Client, id: &str, text: &str, epoch: &str| {
+            client.send(json!({
+                "type": "send_message",
+                "operationEpoch": epoch,
+                "operationId": id,
+                "text": text,
+            }));
+            client.next_of("operation_result")
+        };
+        let accepted = send(&mut lean, "op-accepted", "hello", &epoch);
+        assert_eq!(accepted["status"], "accepted");
+        assert_eq!(accepted["itemId"], "submitted-1");
+        let queued = send(&mut lean, "op-queued", "queue me", &epoch);
+        assert_eq!(queued["status"], "queued");
+        let ambiguous = send(&mut lean, "op-ambiguous", "lose me", &epoch);
+        assert_eq!(ambiguous["status"], "ambiguous");
+        assert_eq!(harness.applies.load(Ordering::SeqCst), 3);
+        // A stale epoch is refused before the connector is touched.
+        let stale = send(&mut lean, "op-stale", "hello", "op-stale-epoch");
+        assert_eq!(stale["status"], "refused");
+        assert!(stale["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("operation epoch"));
+        assert_eq!(harness.applies.load(Ordering::SeqCst), 3);
+        // Replaying an id never redispatches.
+        assert_eq!(
+            send(&mut lean, "op-accepted", "hello", &epoch)["status"],
+            "accepted"
+        );
+        assert_eq!(harness.applies.load(Ordering::SeqCst), 3);
+
+        // Status lookup reconciles each receipt without dispatching.
+        for (id, status) in [
+            ("op-accepted", "accepted"),
+            ("op-queued", "queued"),
+            ("op-ambiguous", "ambiguous"),
+            ("op-never-sent", "unknown"),
+        ] {
+            lean.send(json!({"type": "operation_status", "operationId": id}));
+            let result = lean.next_of("operation_result");
+            assert_eq!(result["operationId"], id);
+            assert_eq!(result["status"], status, "{id}");
+        }
+        assert_eq!(harness.applies.load(Ordering::SeqCst), 3);
+
+        // Later delivery is the ordinary stream, items included.
+        harness
+            .script
+            .lock()
+            .expect("script")
+            .push_back(message("live"));
+        let live = loop {
+            let message = lean.next_of("items_upserted");
+            if message["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .any(|item| item["id"] == "live")
+            {
+                break message;
+            }
+        };
+        assert!(live["revision"].as_u64().expect("revision") > revision);
+
+        // Paging from above the newest ordinal returns the newest page.
+        lean.send(json!({
+            "type": "history_request",
+            "requestId": "newest",
+            "beforeOrdinal": 9007199254740991u64,
+            "limit": 5,
+        }));
+        let page = lean.next_of("history_page");
+        assert_eq!(page["items"].as_array().expect("items").len(), 5);
+        assert_eq!(page["hasMoreBefore"], true);
+
+        // A mid-connection resume recovers transcript in full.
+        lean.send(json!({"type": "resume"}));
+        let resynced = lean.next_of("snapshot");
+        assert!(resynced.get("itemsOmitted").is_none(), "{resynced}");
+        assert!(!resynced["items"].as_array().expect("items").is_empty());
+    })
+    .await
+    .expect("client");
+}
+
+/// The opt-in shapes only a snapshot the upgrade chooses: a covered resume
+/// still replays, re-base snapshots of every reason stay state-only, and an
+/// unknown mode refuses the upgrade instead of guessing.
+#[tokio::test(flavor = "multi_thread")]
+async fn state_only_handshake_composes_with_resume_positions() {
+    let harness = harness(true).await;
+    for n in 0..3 {
+        harness
+            .script
+            .lock()
+            .expect("script")
+            .push_back(message(&format!("m{n}")));
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut client = Client::open(&harness, "", "control");
+        let snapshot = client.next();
+        let generation = snapshot["generation"]
+            .as_str()
+            .expect("generation")
+            .to_owned();
+        let epoch = snapshot["operationEpoch"]
+            .as_str()
+            .expect("epoch")
+            .to_owned();
+        let revision = drain_items(&mut client, 3);
+        drop(client);
+
+        let mut resumed = Client::open(
+            &harness,
+            &format!(
+                "?generation={generation}&afterRevision={}&operationEpoch={epoch}&initialSnapshot=state_only",
+                revision - 1
+            ),
+            "control",
+        );
+        let first = resumed.next();
+        assert_eq!(first["type"], "items_upserted");
+        assert_eq!(first["items"][0]["id"], "m2");
+        drop(resumed);
+
+        for (query, reason) in [
+            (
+                format!("?generation={generation}&afterRevision={revision}&operationEpoch={epoch}&initialSnapshot=state_only"),
+                "initial",
+            ),
+            (
+                format!("?generation=generation-99&afterRevision=1&operationEpoch={epoch}&initialSnapshot=state_only"),
+                "generation",
+            ),
+            (
+                format!("?generation={generation}&afterRevision={revision}&operationEpoch=op-old&initialSnapshot=state_only"),
+                "operation_epoch",
+            ),
+        ] {
+            let mut client = Client::open(&harness, &query, "control");
+            let first = client.next();
+            assert_eq!(first["type"], "snapshot", "{reason}");
+            assert_eq!(first["reason"], reason);
+            assert_eq!(first["itemsOmitted"], true);
+            assert!(first["items"].as_array().expect("items").is_empty());
+            assert_eq!(first["hasMoreBefore"], true);
+            assert_eq!(first["revision"], revision);
+            // A replaced epoch is re-based to the live one.
+            assert_eq!(first["operationEpoch"], epoch.as_str());
+            assert_eq!(first["generation"], generation.as_str());
+        }
+
+        assert!(Client::refused(&harness, "?initialSnapshot=transcript"));
+    })
+    .await
+    .expect("client");
 }
