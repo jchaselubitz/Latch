@@ -427,8 +427,8 @@ async fn session_report(state: &AppState) -> Result<crate::cli::json::ListReport
         let id = ConversationId::new(session.id.as_str());
         session.agent_phase = state
             .conversation_hub
-            .snapshot(&id, 0)
-            .map(|snapshot| phase_wire(snapshot.state.phase).to_owned());
+            .phase(&id)
+            .map(|phase| phase_wire(phase).to_owned());
     }
     Ok(report)
 }
