@@ -16,12 +16,12 @@ mod auth;
 mod contract;
 mod conversation;
 pub(crate) mod directory;
-pub(crate) mod shared_files;
 mod git;
 mod http;
 mod overlord;
 mod pty;
 pub(crate) mod routes;
+pub(crate) mod shared_files;
 mod terminal;
 
 use std::net::SocketAddr;

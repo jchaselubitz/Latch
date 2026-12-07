@@ -571,7 +571,9 @@ fn read_private_bytes(path: &Path) -> anyhow::Result<Vec<u8>> {
     fs::read(path).with_context(|| format!("cannot read {}", path.display()))
 }
 
-pub(super) fn read_json_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> anyhow::Result<T> {
+pub(super) fn read_json_or_default<T: for<'de> Deserialize<'de> + Default>(
+    path: &Path,
+) -> anyhow::Result<T> {
     if path.exists() {
         read_json(path)
     } else {
