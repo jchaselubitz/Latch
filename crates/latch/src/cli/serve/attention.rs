@@ -264,8 +264,7 @@ impl AttentionWatcher {
                 continue;
             }
             if !state.subscriptions.contains_key(&session) {
-                let Some((subscriber, _)) = self.hub.subscribe(&id, DevicePermission::Observe)
-                else {
+                let Some(subscriber) = self.hub.subscribe_attention(&id) else {
                     continue;
                 };
                 state.subscriptions.insert(session.clone(), subscriber);

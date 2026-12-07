@@ -154,6 +154,9 @@ impl Projection {
     pub fn state(&self) -> ConversationState {
         self.state.clone()
     }
+    pub(crate) fn phase(&self) -> ConversationPhase {
+        self.state.phase.clone()
+    }
     fn validate(&self, mutation: &ConnectorMutation) -> Result<(), ProjectionError> {
         if let ConnectorMutation::TruncateAfter(id) = mutation {
             if !self.ids.contains_key(id) {
@@ -265,35 +268,23 @@ impl Projection {
         self.ids.get(id).and_then(|ordinal| self.items.get(ordinal))
     }
     pub fn snapshot_bounded(&self, limit: usize, max_bytes: usize) -> ConversationSnapshot {
-        let len = self.items.len();
-        let count_skip = len.saturating_sub(limit);
-        let candidates: Vec<_> = self.items.values().skip(count_skip).cloned().collect();
-        let envelope_bytes = serde_json::to_vec(&self.state)
-            .map(|value| value.len())
-            .unwrap_or(4096)
-            .saturating_add(1024);
-        let item_budget = max_bytes.saturating_sub(envelope_bytes);
-        let mut used = 0usize;
-        let mut keep = Vec::new();
-        for item in candidates.into_iter().rev() {
-            let bytes = serde_json::to_vec(&item)
+        let envelope_bytes = if limit == 0 {
+            0
+        } else {
+            serde_json::to_vec(&self.state)
                 .map(|value| value.len())
-                .unwrap_or(max_bytes);
-            if !keep.is_empty() && used.saturating_add(bytes) > item_budget {
-                break;
-            }
-            used = used.saturating_add(bytes);
-            keep.push(item);
-        }
-        keep.reverse();
-        let skip = len.saturating_sub(keep.len());
+                .unwrap_or(4096)
+                .saturating_add(1024)
+        };
+        let (items, has_more_before) =
+            bounded_tail(self.items.values().rev(), limit, max_bytes, envelope_bytes);
         ConversationSnapshot {
             generation: self.generation,
             revision: self.revision,
             operation_epoch: self.operation_epoch.clone(),
-            items: keep,
+            items,
             state: self.state.clone(),
-            has_more_before: skip > 0,
+            has_more_before,
         }
     }
     /// Restores the compact, Hub-owned cache representation.  Cache loading is
@@ -331,29 +322,44 @@ impl Projection {
         limit: usize,
         max_bytes: usize,
     ) -> (Vec<ConversationItem>, bool) {
-        let all: Vec<_> = self
-            .items
-            .range(..before)
-            .map(|(_, item)| item.clone())
-            .collect();
-        let count_start = all.len().saturating_sub(limit);
-        let item_budget = max_bytes.saturating_sub(1024);
-        let mut used = 0usize;
-        let mut keep = Vec::new();
-        for item in all[count_start..].iter().rev() {
-            let bytes = serde_json::to_vec(item)
-                .map(|value| value.len())
-                .unwrap_or(max_bytes);
-            if !keep.is_empty() && used.saturating_add(bytes) > item_budget {
-                break;
-            }
-            used = used.saturating_add(bytes);
-            keep.push(item.clone());
-        }
-        keep.reverse();
-        let skipped = all.len().saturating_sub(keep.len());
-        (keep, skipped > 0)
+        bounded_tail(
+            self.items.range(..before).rev().map(|(_, item)| item),
+            limit,
+            max_bytes,
+            1024,
+        )
     }
+}
+
+/// Read from newest to oldest and clone only items that fit the page.
+fn bounded_tail<'a>(
+    newest_first: impl Iterator<Item = &'a ConversationItem>,
+    limit: usize,
+    max_bytes: usize,
+    envelope_bytes: usize,
+) -> (Vec<ConversationItem>, bool) {
+    let item_budget = max_bytes.saturating_sub(envelope_bytes);
+    let mut used = 0usize;
+    let mut items = Vec::new();
+    let mut has_more_before = false;
+    for item in newest_first {
+        if items.len() == limit {
+            has_more_before = true;
+            break;
+        }
+        let bytes = serde_json::to_vec(item)
+            .map(|value| value.len())
+            .unwrap_or(max_bytes);
+        // Always return the first item for a nonzero limit so the cursor can advance.
+        if !items.is_empty() && used.saturating_add(bytes) > item_budget {
+            has_more_before = true;
+            break;
+        }
+        used = used.saturating_add(bytes);
+        items.push(item.clone());
+    }
+    items.reverse();
+    (items, has_more_before)
 }
 
 #[cfg(test)]
@@ -362,6 +368,52 @@ mod tests {
 
     fn state() -> ConversationState {
         ConversationState::starting(None)
+    }
+
+    #[test]
+    fn history_limits_preserve_order_cursor_and_lookahead() {
+        let mut projection = Projection::new(OperationEpoch::new("epoch"), state());
+        for id in ["one", "two", "three", "four", "five"] {
+            projection
+                .apply_connector(message(id, "1", MessageStatus::Complete))
+                .unwrap();
+        }
+
+        let before = Ordinal::boundary(5);
+        let (page, more) = projection.page_before_bounded(before, 2, usize::MAX);
+        assert_eq!(
+            page.iter()
+                .map(|item| item.ordinal.get())
+                .collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+        assert!(more);
+        let (older, more) = projection.page_before_bounded(page[0].ordinal, 2, usize::MAX);
+        assert_eq!(
+            older
+                .iter()
+                .map(|item| item.ordinal.get())
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert!(!more);
+        assert_eq!(projection.page_before_bounded(before, 0, 0), (vec![], true));
+        assert_eq!(
+            projection.page_before_bounded(Ordinal::first(), 2, usize::MAX),
+            (vec![], false)
+        );
+
+        let mut visited = 0;
+        let candidates = projection.items.values().rev().inspect(|_| visited += 1);
+        let (page, more) = bounded_tail(candidates, 100, 0, 1024);
+        assert_eq!(
+            page.iter()
+                .map(|item| item.ordinal.get())
+                .collect::<Vec<_>>(),
+            vec![5]
+        );
+        assert!(more);
+        assert_eq!(visited, 2);
     }
     fn message(id: &str, created_at: &str, status: MessageStatus) -> ConnectorMutation {
         ConnectorMutation::Upsert(ObservedItem {
