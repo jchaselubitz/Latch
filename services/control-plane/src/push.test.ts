@@ -227,7 +227,7 @@ describe('apns sender', () => {
       .export({ type: 'pkcs8', format: 'pem' }).toString();
     let clock = Date.UTC(2026, 8, 7);
     const sender = new Http2ApnsSender(
-      { keyId: 'ABCDE12345', teamId: 'X84RPB4674', privateKeyPem: key, topic: 'dev.cooperativ.latch.mobile', environment: 'sandbox' },
+      { keyId: 'ABCDE12345', teamId: 'X84RPB4674', privateKeyPem: key, topic: 'com.overlord.latch.ios', environment: 'sandbox' },
       () => clock,
     );
     const first = sender.bearer();
@@ -248,9 +248,10 @@ describe('apns sender', () => {
     const configured = loadConfig({
       ...base, APNS_KEY_ID: 'ABCDE12345', APNS_TEAM_ID: 'X84RPB4674',
       APNS_PRIVATE_KEY_PEM: '-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----',
-      APNS_ENVIRONMENT: 'production', APNS_TOPIC: 'dev.cooperativ.latch.mobile',
+      APNS_ENVIRONMENT: 'production',
     });
     assert.equal(configured.apns?.environment, 'production');
+    assert.equal(configured.apns?.topic, 'com.overlord.latch.ios');
     assert.equal(configured.apns?.privateKeyPem.includes('\n'), true);
   });
 });

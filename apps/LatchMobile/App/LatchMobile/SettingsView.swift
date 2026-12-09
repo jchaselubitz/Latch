@@ -1,3 +1,4 @@
+import LatchDictation
 import LatchMobileKit
 import SwiftUI
 
@@ -40,6 +41,10 @@ struct SettingsView: View {
             Form {
                 appearanceSection
                 sessionViewSection
+                // The shared speech model. Local to this phone, so it shows
+                // whatever the link is doing; builds without DictationKit
+                // show nothing here.
+                DictationSettingsSection()
                 newSessionSection
                 remoteAccessSection
 

@@ -1,0 +1,41 @@
+{
+  "originHash" : "d2ee7538b6e3e5b18354153281696ca574b3b8d6610c127bdb6f837be4588837",
+  "pins" : [
+    {
+      "identity" : "dictationkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/cooperativ-labs/DictationKit.git",
+      "state" : {
+        "revision" : "47295f036f6755bb29543ca8ada18b510228eaad"
+      }
+    },
+    {
+      "identity" : "fluidaudio",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/FluidInference/FluidAudio.git",
+      "state" : {
+        "revision" : "e0c6103bc87a88d25276cad491c86e757f58c865",
+        "version" : "0.18.4"
+      }
+    },
+    {
+      "identity" : "swift-argument-parser",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-argument-parser",
+      "state" : {
+        "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
+        "version" : "1.8.2"
+      }
+    },
+    {
+      "identity" : "swiftterm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/migueldeicaza/SwiftTerm.git",
+      "state" : {
+        "revision" : "7691f85b222a67a66b58499e1b2647443cf0dda7",
+        "version" : "1.18.0"
+      }
+    }
+  ],
+  "version" : 3
+}

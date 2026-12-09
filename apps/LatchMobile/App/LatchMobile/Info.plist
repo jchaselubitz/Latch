@@ -5,6 +5,11 @@
 	<!-- The keychain group the notification key lives in; see NotificationKeyStore. -->
 	<key>LatchKeychainAccessGroup</key>
 	<string>$(AppIdentifierPrefix)dev.cooperativ.latch.shared</string>
+	<!-- Dictation (DictationKit builds; apps/LatchMobile/Dictation/README.md). -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Latch uses the microphone to dictate messages. Audio stays on this iPhone.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Latch uses on-device speech recognition to dictate messages when its speech model isn't installed. Audio stays on this iPhone.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
@@ -32,7 +37,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>dev.cooperativ.latch.mobile</string>
+			<string>com.overlord.latch.ios</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>CFBundleURLSchemes</key>

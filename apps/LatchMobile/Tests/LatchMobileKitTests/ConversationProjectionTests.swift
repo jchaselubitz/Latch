@@ -278,7 +278,8 @@ final class ConversationProjectionTests: XCTestCase {
         let groups = result.turns.flatMap(\.entries).filter { if case .activity = $0 { return true } else { return false } }
         XCTAssertGreaterThan(tools, 100)
         XCTAssertLessThan(groups.count, tools / 3)
-        XCTAssertEqual(result.turns.filter { $0.prompt != nil }.count, 14)
+        // Ten typed prompts; background-task notifications are not prompts.
+        XCTAssertEqual(result.turns.filter { $0.prompt != nil }.count, 10)
     }
 
     func testPermissionCaseOffersTheCapturedRequestOnce() throws {

@@ -1,3 +1,4 @@
+import LatchDictation
 import LatchMobileKit
 import SwiftUI
 
@@ -164,9 +165,18 @@ struct ConversationScreen: View {
     var placeholder = "Message"
     var sessionActions = ConversationSessionActions()
     var attachments = ConversationAttachmentControls()
+    /// Which session this is; dictation resets when it changes.
+    var sessionID: String?
+    /// Builds the screen's dictation service, once. Builds without
+    /// DictationKit get one that is never offered, so no mic shows.
+    var makeDictation: @MainActor () -> any ComposerDictationService = LatchDictation.makeComposerService
 
     /// Autofocus is decided once, the first time the screen knows enough.
     @State private var consideredFocus = false
+    /// Speech-to-text for the composer's mic, owned once per screen. Local to
+    /// this phone: it works with the Mac offline and never sends anything;
+    /// its text only lands in the draft.
+    @State private var dictation: (any ComposerDictationService)?
 
     var body: some View {
         ConversationTranscript(
@@ -184,7 +194,19 @@ struct ConversationScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             inputSurface
         }
-        .onAppear(perform: considerFocus)
+        .onAppear {
+            considerFocus()
+            if dictation == nil { dictation = makeDictation() }
+        }
+        // A recording or transcription in flight belongs to the screen that
+        // started it: leaving, or switching session, abandons it.
+        .onDisappear { dictation?.reset() }
+        .onChange(of: sessionID) { _, _ in dictation?.reset() }
+        // A request replacing the composer takes the record bar with it, so
+        // a recording ends there and its text still lands in the draft.
+        .onChange(of: content.transcript.pendingRequest != nil) { _, pending in
+            if pending { dictation?.stop() }
+        }
         .onChange(of: content.viewState) { _, _ in considerFocus() }
     }
 
@@ -259,6 +281,7 @@ struct ConversationScreen: View {
                     canUseSlashCommands: content.canUseSlashCommands,
                     stopTurn: content.canCancelTurn ? actions.cancelTurn : nil,
                     stopStatus: content.cancelStatus,
+                    dictation: dictation.flatMap { ConversationDictationControls(service: $0, draft: $draft) },
                     send: actions.send
                 )
                 // Matches the transcript's readable column on iPad; the fade

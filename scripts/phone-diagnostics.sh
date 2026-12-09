@@ -20,7 +20,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-bundle="${LATCH_PHONE_BUNDLE:-dev.cooperativ.latch.mobile}"
+bundle="${LATCH_PHONE_BUNDLE:-com.overlord.latch.ios}"
 
 device() {
     if [[ -n "${LATCH_PHONE_DEVICE:-}" ]]; then

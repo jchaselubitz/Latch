@@ -131,7 +131,8 @@ struct ChatView: View {
                 composerFocused: $composerFocused,
                 placeholder: session.connector.composerPlaceholder,
                 sessionActions: sessionActions,
-                attachments: attachmentControls(store)
+                attachments: attachmentControls(store),
+                sessionID: session.id
             )
         }
     }

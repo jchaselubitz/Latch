@@ -29,7 +29,7 @@ for appearance, size, suffix in [("light", "large", "light"), ("dark", "accessib
                    SIMCTL_CHILD_LATCH_VERIFY_TOKEN=runtime["token"],
                    SIMCTL_CHILD_LATCH_VERIFY_PATH=runtime["conflict"] if screen == "conflicts" else runtime["repo"],
                    SIMCTL_CHILD_LATCH_VERIFY_SCREEN=screen)
-        sim("launch", "--terminate-running-process", device, "dev.cooperativ.latch.mobile", env=env)
+        sim("launch", "--terminate-running-process", device, "com.overlord.latch.ios", env=env)
         time.sleep(3)
         sim("io", device, "screenshot", str(out / f"{screen}-{suffix}.png"))
         print(f"captured {screen}-{suffix}", flush=True)

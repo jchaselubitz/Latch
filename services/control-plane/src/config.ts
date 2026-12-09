@@ -166,7 +166,7 @@ export function loadConfig(env: Env): Config {
         keyId: apnsKeyId,
         teamId: apnsTeamId,
         privateKeyPem: apnsPrivateKeyPem,
-        topic: optional(env, 'APNS_TOPIC', 'dev.cooperativ.latch.mobile'),
+        topic: optional(env, 'APNS_TOPIC', 'com.overlord.latch.ios'),
         environment: apnsEnvironment,
       }
       : null,

@@ -42,6 +42,10 @@
 		ABCDEF0123456789ABCD0080 /* ConversationNotices.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD007F /* ConversationNotices.swift */; };
 		ABCDEF0123456789ABCD0084 /* ConversationPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */; };
 		ABCDEF0123456789ABCD0102 /* FloatingControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0101 /* FloatingControl.swift */; };
+		ABCDEF0123456789ABCD0402 /* ComposerGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0401 /* ComposerGlass.swift */; };
+		ABCDEF0123456789ABCD0404 /* TranscriptionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0403 /* TranscriptionService.swift */; };
+		ABCDEF0123456789ABCD0406 /* ConversationDictationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0405 /* ConversationDictationViews.swift */; };
+		ABCDEF0123456789ABCD0412 /* LatchDictation in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0411 /* LatchDictation */; };
 		ABCDEF0123456789ABCD0205 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0200 /* NotificationService.swift */; };
 		ABCDEF0123456789ABCD020E /* LatchNotificationKit in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD020D /* LatchNotificationKit */; };
 		ABCDEF0123456789ABCD0210 /* LatchNotificationKit in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD020F /* LatchNotificationKit */; };
@@ -115,6 +119,9 @@
 		ABCDEF0123456789ABCD007F /* ConversationNotices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationNotices.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationPreviews.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0101 /* FloatingControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingControl.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0401 /* ComposerGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerGlass.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0403 /* TranscriptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptionService.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0405 /* ConversationDictationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationDictationViews.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0200 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0201 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0202 /* LatchNotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LatchNotificationService.entitlements; sourceTree = "<group>"; };
@@ -137,6 +144,7 @@
 				ABCDEF0123456789ABCD0024 /* LatchTransportNative in Frameworks */,
 				ABCDEF0123456789ABCD0038 /* SwiftTerm in Frameworks */,
 				ABCDEF0123456789ABCD0210 /* LatchNotificationKit in Frameworks */,
+				ABCDEF0123456789ABCD0412 /* LatchDictation in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -212,6 +220,8 @@
 				ABCDEF0123456789ABCD0079 /* ConversationActivityDisclosure.swift */,
 				ABCDEF0123456789ABCD007B /* ConversationRequestCard.swift */,
 				ABCDEF0123456789ABCD007D /* ConversationComposer.swift */,
+				ABCDEF0123456789ABCD0403 /* TranscriptionService.swift */,
+				ABCDEF0123456789ABCD0405 /* ConversationDictationViews.swift */,
 				ABCDEF0123456789ABCD00F0 /* ConversationAttachmentViews.swift */,
 				ABCDEF0123456789ABCD007F /* ConversationNotices.swift */,
 				ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */,
@@ -237,6 +247,7 @@
 			isa = PBXGroup;
 			children = (
 				ABCDEF0123456789ABCD0101 /* FloatingControl.swift */,
+				ABCDEF0123456789ABCD0401 /* ComposerGlass.swift */,
 			);
 			path = Support;
 			sourceTree = "<group>";
@@ -274,6 +285,7 @@
 				ABCDEF0123456789ABCD0023 /* LatchTransportNative */,
 				ABCDEF0123456789ABCD0037 /* SwiftTerm */,
 				ABCDEF0123456789ABCD020F /* LatchNotificationKit */,
+				ABCDEF0123456789ABCD0411 /* LatchDictation */,
 			);
 			productName = LatchMobile;
 			productReference = ABCDEF0123456789ABCD0003 /* Latch.app */;
@@ -334,6 +346,7 @@
 			packageReferences = (
 				ABCDEF0123456789ABCD0019 /* XCLocalSwiftPackageReference ".." */,
 				ABCDEF0123456789ABCD0036 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
+				ABCDEF0123456789ABCD0410 /* XCLocalSwiftPackageReference "../Dictation" */,
 			);
 			productRefGroup = ABCDEF0123456789ABCD0006 /* Products */;
 			projectDirPath = "";
@@ -404,6 +417,9 @@
 				ABCDEF0123456789ABCD0051 /* FolderPickerView.swift in Sources */,
 				ABCDEF0123456789ABCD00E1 /* SessionChrome.swift in Sources */,
 				ABCDEF0123456789ABCD0102 /* FloatingControl.swift in Sources */,
+				ABCDEF0123456789ABCD0402 /* ComposerGlass.swift in Sources */,
+				ABCDEF0123456789ABCD0404 /* TranscriptionService.swift in Sources */,
+				ABCDEF0123456789ABCD0406 /* ConversationDictationViews.swift in Sources */,
 				ABCDEF0123456789ABCD0021 /* PairingView.swift in Sources */,
 				ABCDEF0123456789ABCD0022 /* QRScannerView.swift in Sources */,
 			);
@@ -491,7 +507,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.cooperativ.latch.mobile;
+				PRODUCT_BUNDLE_IDENTIFIER = com.overlord.latch.ios;
 				PRODUCT_NAME = Latch;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -515,7 +531,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.cooperativ.latch.mobile;
+				PRODUCT_BUNDLE_IDENTIFIER = com.overlord.latch.ios;
 				PRODUCT_NAME = Latch;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -537,7 +553,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "dev.cooperativ.latch.mobile.notification-service";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.overlord.latch.ios.notification-service";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -560,7 +576,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "dev.cooperativ.latch.mobile.notification-service";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.overlord.latch.ios.notification-service";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -605,6 +621,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ..;
 		};
+		ABCDEF0123456789ABCD0410 /* XCLocalSwiftPackageReference "../Dictation" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../Dictation;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
@@ -639,6 +659,10 @@
 		ABCDEF0123456789ABCD020F /* LatchNotificationKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = LatchNotificationKit;
+		};
+		ABCDEF0123456789ABCD0411 /* LatchDictation */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = LatchDictation;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

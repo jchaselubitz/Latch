@@ -30,35 +30,49 @@ struct LatchMobileApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(model)
-                .environment(pairing)
-                .environment(diagnostics)
-                .task {
-                    pushDelegate.pairing = pairing
-                    pushDelegate.model = model
-                    await pairing.restore()
-                    // The Mac may have changed this grant while the phone was
-                    // closed. Read it before the paired route snapshots the
-                    // record, so the first session tap is never based on the
-                    // permission saved at pairing time.
-                    await pairing.refreshPermission()
-                    let launch = DiagnosticsLaunchOptions.current
-                    if let skip = launch.skipLAN { await model.setDiagnosticsSkipLAN(skip) }
-                    await model.connectPairedDevice(pairing.record)
-                    await PushDelegate.requestRegistration()
-                    if launch.autoRuns, pairing.record != nil {
-                        diagnostics.settings = launch.applied(to: diagnostics.settings)
-                        diagnostics.run(subject: model)
-                    }
-                }
-                .onChange(of: diagnostics.isRunning) { _, running in
-                    // A measured run needs the screen on; the phone is on USB
-                    // for these runs, so the idle timer is the only thing that
-                    // would end it early.
-                    UIApplication.shared.isIdleTimerDisabled = running
-                }
+#if DEBUG
+            // Screenshot harness for the composer's dictation states; Debug
+            // builds only (see `DictationHarness`).
+            if let harness = DictationHarness.current {
+                harness
+            } else {
+                app
+            }
+#else
+            app
+#endif
         }
+    }
+
+    private var app: some View {
+        RootView()
+            .environment(model)
+            .environment(pairing)
+            .environment(diagnostics)
+            .task {
+                pushDelegate.pairing = pairing
+                pushDelegate.model = model
+                await pairing.restore()
+                // The Mac may have changed this grant while the phone was
+                // closed. Read it before the paired route snapshots the
+                // record, so the first session tap is never based on the
+                // permission saved at pairing time.
+                await pairing.refreshPermission()
+                let launch = DiagnosticsLaunchOptions.current
+                if let skip = launch.skipLAN { await model.setDiagnosticsSkipLAN(skip) }
+                await model.connectPairedDevice(pairing.record)
+                await PushDelegate.requestRegistration()
+                if launch.autoRuns, pairing.record != nil {
+                    diagnostics.settings = launch.applied(to: diagnostics.settings)
+                    diagnostics.run(subject: model)
+                }
+            }
+            .onChange(of: diagnostics.isRunning) { _, running in
+                // A measured run needs the screen on; the phone is on USB
+                // for these runs, so the idle timer is the only thing that
+                // would end it early.
+                UIApplication.shared.isIdleTimerDisabled = running
+            }
     }
 }
 

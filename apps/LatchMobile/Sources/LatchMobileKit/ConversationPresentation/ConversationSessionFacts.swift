@@ -27,10 +27,12 @@ public enum ConversationSessionFacts {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// `claude-haiku-5-5` reads as "Haiku 5.5"; anything else as given.
+    /// A `vendor-family-major-minor` id such as `acme-haiku-5-5` reads as
+    /// "Haiku 5.5"; anything else as given. The vendor is never matched by
+    /// name, so the presentation layer stays provider-neutral.
     static func modelName(_ model: String) -> String {
         let pieces = model.split(separator: "-").map(String.init)
-        guard pieces.count >= 3, pieces[0] == "claude", let family = pieces.dropFirst().first,
+        guard pieces.count >= 3, pieces[0].allSatisfy(\.isLetter), let family = pieces.dropFirst().first,
               family.allSatisfy(\.isLetter) else { return model }
         let version = pieces.dropFirst(2).prefix { $0.count <= 2 && $0.allSatisfy(\.isNumber) }
         guard !version.isEmpty else { return model }

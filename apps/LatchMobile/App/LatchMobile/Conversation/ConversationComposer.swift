@@ -20,9 +20,15 @@ struct ConversationSessionActions {
 
 /// The ordinary composer, and the one thing the chat screen is built around.
 ///
+/// One glass shell in two rows: the text field on top, growing upward as it
+/// fills, and a footer row of buttons below it,
+/// `[+] … [mic] [send/queue] [stop]`. Staged files sit inside the shell above
+/// the field; command suggestions and the quiet notices sit above the shell.
+///
 /// The field stays editable whatever the host says, including while offline.
 /// While the host cannot take a message the send button queues it instead,
-/// and the reason reads as a quiet line above the field, not an error.
+/// and the reason reads as a quiet line above the shell, not an error. Which
+/// buttons show is `ConversationComposerLayout`'s decision.
 struct ConversationComposer: View {
     @Binding var draft: String
     @FocusState.Binding var focused: Bool
@@ -37,64 +43,99 @@ struct ConversationComposer: View {
     /// returns to its left once there is something to send.
     var stopTurn: (() -> Void)?
     var stopStatus: String?
+    /// The mic slot. Nil (a build without dictation) shows no mic.
+    var dictation: ConversationDictationControls?
     let send: (String) -> Void
 
     /// The picker the "+" menu asked for, presented by the modifier below.
     @State private var attachmentSource: ConversationAttachmentSource?
-
-    /// The field's resting height; the circular buttons match it. It grows
-    /// with Dynamic Type and never falls below the 44pt hit target.
-    @ScaledMetric(relativeTo: .body) private var scaledFieldHeight: CGFloat = 48
-    /// Capped where the floating buttons stop growing, so the field keeps
-    /// its width between them; longer text still grows the field upward.
-    private var fieldHeight: CGFloat { min(scaledFieldHeight, 48 * FloatingControlMetrics.largestScale) }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !commandPicker.commands.isEmpty {
-                commandSuggestions
-            }
-            if draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"),
-               !canUseSlashCommands, presentation.canSend {
-                ConversationSendNoticeView(notice: .init(
-                    kind: .agentState, title: "Slash commands need an idle turn", detail: nil
-                ))
-                .padding(.horizontal, fieldHeight + 8)
-            }
-            if let notice = presentation.notice {
-                ConversationSendNoticeView(notice: notice)
-                    .padding(.horizontal, fieldHeight + 8)
-            }
-            if let status = stopStatus {
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, fieldHeight + 8)
-            }
-            if !attachments.items.isEmpty || attachments.phase != .idle {
-                ConversationAttachmentStrip(controls: attachments)
-                    .padding(.leading, fieldHeight + 8)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                moreMenu
-                field
-                if stopTurn == nil || hasContent {
-                    sendButton
+        ComposerGlassGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                if !commandPicker.commands.isEmpty {
+                    commandSuggestions
                 }
-                if let stopTurn {
-                    stopButton(stopTurn)
-                }
+                notices
+                shell
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, ComposerMetrics.horizontalMargin)
         .padding(.top, 8)
         .padding(.bottom, 8)
         .conversationAttachmentPickers(source: $attachmentSource, add: attachments.add)
     }
 
+    private var layout: ConversationComposerLayout {
+        ConversationComposerLayout(
+            draft: draft,
+            presentation: presentation,
+            stagedFileCount: attachments.items.count,
+            isUploading: attachments.isUploading,
+            canUseSlashCommands: canUseSlashCommands,
+            canStop: stopTurn != nil,
+            dictation: dictation?.layoutState ?? .notOffered
+        )
+    }
+
     private var commandPicker: ConversationCommandPickerPresentation {
         .init(draft: draft, catalog: commands, canSelect: canUseSlashCommands)
+    }
+
+    /// Quiet lines above the shell, inset to line up with the field's text.
+    @ViewBuilder
+    private var notices: some View {
+        Group {
+            if layout.blocksSlashCommand {
+                ConversationSendNoticeView(notice: .init(
+                    kind: .agentState, title: "Slash commands need an idle turn", detail: nil
+                ))
+            }
+            if let notice = presentation.notice {
+                ConversationSendNoticeView(notice: notice)
+            }
+            if let status = stopStatus {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            // Dictation is local, so its lines are about this phone, never
+            // the Mac: a failure (a tap on the mic retries), or the fallback
+            // to Apple's recognizer when the shared model is missing.
+            if let failure = dictation?.failure {
+                ConversationSendNoticeView(
+                    notice: .init(kind: .unavailable, title: failure, detail: nil),
+                    symbol: "mic.slash",
+                    identifier: "conversation.composer.dictationNotice"
+                )
+            } else if let notice = dictation?.notice {
+                ConversationSendNoticeView(
+                    notice: .init(kind: .agentState, title: notice, detail: nil),
+                    symbol: "waveform",
+                    identifier: "conversation.composer.dictationNotice"
+                )
+            }
+        }
+        .padding(.horizontal, ComposerMetrics.contentInset + Self.fieldTextInset)
+    }
+
+    /// How far the field's text sits inside the content inset; the notices
+    /// above the shell line up with it.
+    private static let fieldTextInset: CGFloat = 4
+
+    /// The glass container: staged files, the field, then the footer.
+    private var shell: some View {
+        VStack(alignment: .leading, spacing: ComposerMetrics.rowSpacing) {
+            if !attachments.items.isEmpty || attachments.phase != .idle {
+                ConversationAttachmentStrip(controls: attachments)
+            }
+            field
+            footer
+        }
+        .padding(ComposerMetrics.contentInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .composerGlassShell()
     }
 
     /// A bounded list in the input inset keeps suggestions above the keyboard
@@ -118,7 +159,7 @@ struct ConversationComposer: View {
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, ComposerMetrics.contentInset + 4)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
@@ -131,32 +172,68 @@ struct ConversationComposer: View {
                     .accessibilityIdentifier("conversation.composer.command." + command.name)
                 }
             }
+            .padding(.vertical, 6)
         }
         .frame(maxHeight: 220)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .composerGlassShell(cornerRadius: 20)
         .accessibilityIdentifier("conversation.composer.commands")
     }
 
+    /// The top row. It has no fill of its own: the shell is its background.
+    /// One line at rest, growing upward as text is typed.
     private var field: some View {
-        TextField(placeholder, text: $draft, axis: .vertical)
-            .lineLimit(1...6)
-            .textFieldStyle(.plain)
-            .focused($focused)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(minHeight: fieldHeight)
-            .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: fieldHeight / 2, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: fieldHeight / 2, style: .continuous)
-                    .strokeBorder(focused ? Color.accentColor.opacity(0.6) : Color(.separator), lineWidth: 1)
+        TextField(
+            text: $draft,
+            prompt: Text(placeholder).foregroundStyle(.secondary),
+            axis: .vertical
+        ) {
+            Text(placeholder)
+        }
+        .lineLimit(ComposerMetrics.fieldLineLimit)
+        .textFieldStyle(.plain)
+        .focused($focused)
+        .padding(.horizontal, Self.fieldTextInset)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // The whole row is the target: a tap anywhere in it raises the
+        // keyboard. Simultaneous, so cursor placement and selection inside
+        // the text still work.
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { focused = true })
+        .accessibilityIdentifier("conversation.composer.field")
+    }
+
+    /// The bottom row: `[+] … [mic] [send/queue] [stop]`, or the record bar
+    /// in its place while dictation listens. It reaches out by the buttons'
+    /// hit slop so their circles, not their 44pt targets, line up with the
+    /// content inset.
+    private var footer: some View {
+        let layout = layout
+        return ComposerFooterSlot(
+            isRecording: layout.showsRecordBar,
+            level: dictation?.level ?? 0,
+            stopRecording: { dictation?.stop() }
+        ) {
+            HStack(spacing: 0) {
+                moreMenu
+                Spacer(minLength: 0)
+                if layout.showsMic, let dictation {
+                    ComposerMicButton(
+                        controls: dictation,
+                        isBusy: layout.micIsBusy,
+                        isUnavailable: layout.micIsUnavailable
+                    )
+                    .composerMicAnchor()
+                }
+                if layout.showsSend {
+                    sendButton(layout)
+                }
+                if let stopTurn, layout.showsStop {
+                    stopButton(stopTurn)
+                }
             }
-            .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
-            // The padding is part of the target: a tap anywhere in the
-            // capsule raises the keyboard. Simultaneous, so cursor placement
-            // and selection inside the text still work.
-            .contentShape(Rectangle())
-            .simultaneousGesture(TapGesture().onEnded { focused = true })
-            .accessibilityIdentifier("conversation.composer.field")
+        }
+        .padding(-ComposerMetrics.hitSlop)
     }
 
     private var moreMenu: some View {
@@ -208,9 +285,10 @@ struct ConversationComposer: View {
                 .disabled(sessionActions.isStopping)
             }
         } label: {
-            FloatingControl(systemImage: "plus", size: 48)
-                .foregroundStyle(.primary)
+            Image(systemName: "plus")
         }
+        .menuStyle(.button)
+        .buttonStyle(ComposerFooterButtonStyle())
         // A menu label otherwise takes the accent colour.
         .tint(.primary)
         .disabled(sessionActions.isEmpty && !attachments.isAvailable)
@@ -218,59 +296,35 @@ struct ConversationComposer: View {
         .accessibilityIdentifier("conversation.composer.more")
     }
 
-    private var sendButton: some View {
+    private func sendButton(_ layout: ConversationComposerLayout) -> some View {
         Button {
             let text = draft
             draft = ""
             send(text)
         } label: {
-            // Accent-filled only when a send would go through; otherwise
-            // the plain floating fill with a quiet glyph.
-            FloatingControl(shape: .circle, size: 48, tint: canSubmit ? .accentColor : nil) {
-                if attachments.isUploading {
-                    ProgressView()
-                } else {
-                    FloatingControlGlyph(systemImage: queues ? "clock.arrow.circlepath" : "arrow.up")
-                }
+            if attachments.isUploading {
+                ProgressView()
+            } else {
+                Image(systemName: layout.sendSymbol)
             }
-            .foregroundStyle(canSubmit ? Color.white : Color.secondary)
         }
-        .buttonStyle(.plain)
-        .disabled(!canSubmit)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: canSubmit)
-        .accessibilityLabel(attachments.isUploading ? "Sending attachments" : queues ? "Queue message" : "Send")
+        // Accent-filled only when a send would go through; otherwise the
+        // subtle fill with a quiet glyph.
+        .buttonStyle(ComposerFooterButtonStyle(prominent: layout.canSubmit))
+        .disabled(!layout.canSubmit)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: layout.canSubmit)
+        .accessibilityLabel(layout.sendAccessibilityLabel(isUploading: attachments.isUploading))
         .accessibilityHint(presentation.notice?.title ?? "")
         .accessibilityIdentifier("conversation.composer.send")
     }
 
     private func stopButton(_ stop: @escaping () -> Void) -> some View {
         Button(action: stop) {
-            FloatingControl(shape: .circle, size: 48, tint: nil) {
-                FloatingControlGlyph(systemImage: "stop.fill")
-            }
-            .foregroundStyle(Color.primary)
+            Image(systemName: "stop.fill")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ComposerFooterButtonStyle())
         .accessibilityLabel("Stop current turn")
         .accessibilityIdentifier("conversation.stopTurn")
-    }
-
-    private var hasContent: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.items.isEmpty
-    }
-
-    /// Whether the button queues the message rather than sending it now.
-    /// Files are never queued, so with any attached the button waits.
-    private var queues: Bool {
-        !presentation.canSend && presentation.canQueue && attachments.items.isEmpty
-    }
-
-    /// A file alone is a message; text is not required alongside it.
-    private var canSubmit: Bool {
-        (presentation.canSend || queues)
-            && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") || canUseSlashCommands)
-            && !attachments.isUploading
-            && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.items.isEmpty)
     }
 }
 
@@ -279,11 +333,14 @@ struct ConversationComposer: View {
 /// warning symbol.
 struct ConversationSendNoticeView: View {
     let notice: ConversationSendNotice
+    /// Overrides the kind's symbol, for lines that are not about sending.
+    var symbol: String?
+    var identifier = "conversation.composer.notice"
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Image(systemName: symbol)
+            Image(systemName: symbol ?? kindSymbol)
             Group {
                 if let detail = notice.detail {
                     Text(notice.title).fontWeight(.medium) + Text(" · ") + Text(detail)
@@ -298,10 +355,10 @@ struct ConversationSendNoticeView: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("conversation.composer.notice")
+        .accessibilityIdentifier(identifier)
     }
 
-    private var symbol: String {
+    private var kindSymbol: String {
         switch notice.kind {
         case .agentState: "hourglass"
         case .connection: "wifi.slash"
