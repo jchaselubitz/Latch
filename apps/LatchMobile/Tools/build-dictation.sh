@@ -16,7 +16,7 @@ revision="$(sed -n 's/^let dictationKitRevision = "\([0-9a-f]*\)"$/\1/p' "$here/
 
 if ! GIT_TERMINAL_PROMPT=0 git ls-remote "$url" >/dev/null 2>&1; then
     echo "error: cannot read $url with your git credentials." >&2
-    echo "Public builds need no access: build LatchMobile.xcodeproj instead." >&2
+    echo "Public builds need no access: build with LATCH_DICTATIONKIT=0." >&2
     exit 1
 fi
 echo "DictationKit $revision"

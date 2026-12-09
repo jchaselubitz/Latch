@@ -33,6 +33,6 @@ __pycache__/
 .env
 .env.prod
 
-# Latch Mobile dictation opt-in (apps/LatchMobile/Dictation/README.md)
-apps/LatchMobile/Dictation/DictationKit.enabled
+# Latch Mobile dictation opt-out (apps/LatchMobile/Dictation/README.md)
+apps/LatchMobile/Dictation/DictationKit.disabled
 apps/LatchMobile/Dictation/Package.resolved

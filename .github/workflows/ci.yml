@@ -40,6 +40,10 @@ jobs:
       - name: Test
         run: swift test --package-path apps/LatchMobile
       - name: Build the app
+        # The public build: CI has no read access to the private DictationKit
+        # package (apps/LatchMobile/Dictation/README.md).
+        env:
+          LATCH_DICTATIONKIT: "0"
         run: |
           xcodebuild build \
             -project apps/LatchMobile/App/LatchMobile.xcodeproj \

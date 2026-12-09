@@ -212,10 +212,11 @@ xcodebuild -project apps/LatchMobile/App/LatchMobile.xcodeproj \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-That is the public build: it needs no private packages and has no dictation.
-The dictation build links the private DictationKit package. To build it, use
-`apps/LatchMobile/Tools/build-dictation.sh`, which needs authenticated GitHub
-access. See `apps/LatchMobile/Dictation/README.md`.
+That build links the private DictationKit package by default, for the
+composer's dictation mic, and needs git read access to
+`cooperativ-labs/DictationKit`. Without access, set `LATCH_DICTATIONKIT=0`
+for the public build with no dictation, as CI does. See
+`apps/LatchMobile/Dictation/README.md`.
 
 The Swift suites cover pairing validation, exact encrypted receipts, current
 grant behavior, capability enforcement, request bounds, cancellation, gateway

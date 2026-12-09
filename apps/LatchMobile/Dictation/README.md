@@ -7,8 +7,12 @@ LatchMobile app target links it. LatchMobileKit, LatchNotificationService and
 
 | Build | What it resolves | Composer | Settings |
 | --- | --- | --- | --- |
-| Public (default, CI) | nothing private | no mic | no Dictation section |
-| DictationKit (opt-in) | DictationKit at the exact pin below, plus FluidAudio 0.18.4 | mic, record bar | Dictation section |
+| Default | DictationKit at the exact pin below, plus FluidAudio 0.18.4 | mic, record bar | Dictation section |
+| Public (opt-out, CI) | nothing private | no mic | no Dictation section |
+
+DictationKit is on by default, so opening `App/LatchMobile.xcodeproj` and
+building gives the mic. That needs git read access to
+`cooperativ-labs/DictationKit` (see below). Without access, opt out.
 
 ## Pin
 
@@ -19,41 +23,48 @@ Overlord Mobile's pin, because both apps install one shared copy of the speech
 model per DictationKit model revision. When a `vX.Y.Z` tag of the same code
 exists, you can switch to `exact:` that tag.
 
-## Public build
+## Access
 
-You need no access. Nothing names the private repository unless you opt in:
+Give git read access to `cooperativ-labs/DictationKit` with your own
+credentials, for example `gh auth setup-git`, the osxkeychain helper, or an
+SSH key with a `url.git@github.com:.insteadOf https://github.com/` rule in
+your global git config. Keep credentials out of this repository. In Xcode,
+adding your GitHub account under Settings › Accounts also works. In CI, put
+a read-only token in the runner's git config or credential helper from a
+secret.
+
+## Default (DictationKit) build
+
+In Xcode, open `App/LatchMobile.xcodeproj` (or
+`App/LatchMobileDictation.xcworkspace`) and build. If Xcode resolved packages
+while dictation was off, use File › Packages › Reset Package Caches.
+
+From the command line, `apps/LatchMobile/Tools/build-dictation.sh` checks
+access first and builds with `-scmProvider system`, so SwiftPM uses the same
+git credential helpers:
 
 ```sh
-xcodebuild -project apps/LatchMobile/App/LatchMobile.xcodeproj \
+apps/LatchMobile/Tools/build-dictation.sh                    # Debug, iOS Simulator
+apps/LatchMobile/Tools/build-dictation.sh -destination 'generic/platform=iOS' \
+  -configuration Release archive -archivePath build/Latch.xcarchive
+```
+
+## Public build (opt-out)
+
+You need no access. Set `LATCH_DICTATIONKIT=0` and nothing names the private
+repository. This is what CI does:
+
+```sh
+LATCH_DICTATIONKIT=0 xcodebuild -project apps/LatchMobile/App/LatchMobile.xcodeproj \
   -scheme LatchMobile -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-## DictationKit build
-
-1. Give git read access to `cooperativ-labs/DictationKit` with your own
-   credentials, for example `gh auth setup-git`, the osxkeychain helper, or an
-   SSH key with a `url.git@github.com:.insteadOf https://github.com/` rule in
-   your global git config. Keep credentials out of this repository. In CI, put
-   a read-only token in the runner's git config or credential helper from a
-   secret.
-2. Build with the script. It checks access, sets `LATCH_DICTATIONKIT=1` and
-   builds `App/LatchMobileDictation.xcworkspace` with `-scmProvider system`:
-
-   ```sh
-   apps/LatchMobile/Tools/build-dictation.sh                    # Debug, iOS Simulator
-   apps/LatchMobile/Tools/build-dictation.sh -destination 'generic/platform=iOS' \
-     -configuration Release archive -archivePath build/Latch.xcarchive
-   ```
-
-   That workspace keeps its own `Package.resolved` with the private pins. The
-   public project's resolved file never sees them.
-3. To work in Xcode, run `touch apps/LatchMobile/Dictation/DictationKit.enabled`
-   (the file is git-ignored) and open `App/LatchMobileDictation.xcworkspace`.
-   Then use File › Packages › Resolve Package Versions. Remove the file to go
-   back to the public build. Each build keeps its own DerivedData, and the
-   `LATCH_DICTATIONKIT` compile condition stops a DictationKit module left
-   over from an enabled build from turning on a public build.
+In Xcode, run `touch apps/LatchMobile/Dictation/DictationKit.disabled` (the
+file is git-ignored), then use File › Packages › Resolve Package Versions.
+Remove the file to turn dictation back on. The `LATCH_DICTATIONKIT` compile
+condition stops a DictationKit module left over from an earlier build from
+turning on a public build.
 
 The app ID `com.overlord.latch.ios` (team X84RPB4674) carries the App Group
 `group.overlord.dictation`. That is where DictationKit keeps the model shared

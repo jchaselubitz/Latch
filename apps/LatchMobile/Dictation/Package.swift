@@ -3,15 +3,16 @@
 // LatchDictation: the one seam between the Latch Mobile app target and the
 // private DictationKit package.
 //
-// The public build (the default, and what unauthenticated CI runs) has no
-// dependencies at all: `LatchDictation.makeComposerService()` returns a
-// service that is never offered, so the composer shows no mic and Settings
-// shows no Dictation section.
+// DictationKit is linked by default, so the composer shows the mic and
+// Settings shows the Dictation section. That needs git read access to the
+// private repository, pinned below to one exact revision.
 //
-// The authenticated build opts in, and only then does this manifest name the
-// private repository, pinned to one exact revision. Opt in with either:
-//   - the environment variable LATCH_DICTATIONKIT=1 (scripts, xcodebuild), or
-//   - an empty file `DictationKit.enabled` beside this manifest (Xcode GUI;
+// Builds without that access (the public CI job, outside contributors) opt
+// out, and then this manifest names nothing private and
+// `LatchDictation.makeComposerService()` returns a service that is never
+// offered (no mic, no Dictation section). Opt out with either:
+//   - the environment variable LATCH_DICTATIONKIT=0 (scripts, xcodebuild), or
+//   - an empty file `DictationKit.disabled` beside this manifest (Xcode GUI;
 //     the file is git-ignored).
 // See README.md in this directory for the build instructions.
 //
@@ -28,9 +29,9 @@ let dictationKitRevision = "47295f036f6755bb29543ca8ada18b510228eaad"
 
 let usesDictationKit: Bool = {
     if let flag = Context.environment["LATCH_DICTATIONKIT"] {
-        return flag == "1"
+        return flag != "0"
     }
-    return FileManager.default.fileExists(atPath: Context.packageDirectory + "/DictationKit.enabled")
+    return !FileManager.default.fileExists(atPath: Context.packageDirectory + "/DictationKit.disabled")
 }()
 
 let package = Package(

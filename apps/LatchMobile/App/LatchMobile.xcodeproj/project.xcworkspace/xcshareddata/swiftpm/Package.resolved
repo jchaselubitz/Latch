@@ -1,6 +1,23 @@
 {
-  "originHash" : "82bcfa1c744d21e4f2251e1d0a0c463d1f6b4774aa7962dee3c9bd72f1adefcf",
+  "originHash" : "d2ee7538b6e3e5b18354153281696ca574b3b8d6610c127bdb6f837be4588837",
   "pins" : [
+    {
+      "identity" : "dictationkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/cooperativ-labs/DictationKit.git",
+      "state" : {
+        "revision" : "47295f036f6755bb29543ca8ada18b510228eaad"
+      }
+    },
+    {
+      "identity" : "fluidaudio",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/FluidInference/FluidAudio.git",
+      "state" : {
+        "revision" : "e0c6103bc87a88d25276cad491c86e757f58c865",
+        "version" : "0.18.4"
+      }
+    },
     {
       "identity" : "swift-argument-parser",
       "kind" : "remoteSourceControl",
