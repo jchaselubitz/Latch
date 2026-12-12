@@ -102,6 +102,10 @@ final class ConversationComposerLayoutTests: XCTestCase {
         XCTAssertFalse(queuedSlash.canSubmit, "A slash command is never queued")
         XCTAssertFalse(queuedSlash.blocksSlashCommand, "The send notice already explains a busy host")
 
+        let midTurn = layout("/compact", .init(canSend: false, canQueue: true, notice: nil), slash: false)
+        XCTAssertFalse(midTurn.canSubmit)
+        XCTAssertTrue(midTurn.blocksSlashCommand, "A running turn has no send notice, so the gate says so")
+
         let plain = layout("hello /compact", sendable, slash: false)
         XCTAssertTrue(plain.canSubmit, "Only a leading slash is a command")
         XCTAssertFalse(plain.blocksSlashCommand)

@@ -52,6 +52,12 @@
     "cancelTurn": {
       "$ref": "#/$defs/availability"
     },
+    "steerTurnId": {
+      "description": "The active turn accepting steering. Omitted when steering is unavailable.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
     "turnOutcome": {
       "description": "Why the agent closed its newest turn, in its own vocabulary, carried only while no turn is open. Absent or null when the connector has no outcome to report.",
       "enum": [

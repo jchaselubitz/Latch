@@ -18,6 +18,19 @@ impl JsonlConnector {
         let at = record["timestamp"].as_str().unwrap_or(EPOCH);
         let payload = &record["payload"];
         let parent = record["latchParentSubagentId"].as_str();
+        // A newly attached observer can miss turn/started before it subscribes.
+        // A live item from the bound thread can supply the id for an active turn.
+        let discovered_turn = self.codex_turn_id.is_none()
+            && self.turn_open
+            && parent.is_none()
+            && matches!(
+                record["method"].as_str(),
+                Some("item/started" | "item/completed")
+            );
+        if discovered_turn {
+            let params = &record["params"];
+            self.codex_turn_id = self.hosted_codex_turn(params, true, params["turnId"].as_str());
+        }
         let mut items = match record["method"].as_str() {
             Some("latch/codex/request/open") => {
                 let Some(view) = crate::observer::codex::decode_presentation(&record["params"])
@@ -86,25 +99,43 @@ impl JsonlConnector {
                 _ => Vec::new(),
             },
         };
-        if matches!(
-            record["method"]
-                .as_str()
-                .or_else(|| payload["type"].as_str()),
-            Some(
-                "turn/started"
-                    | "turn/completed"
-                    | "task_started"
-                    | "task_complete"
-                    | "turn_aborted"
-                    | "latch/codex/status"
-                    | "latch/codex/request/open"
-                    | "latch/codex/request/closed"
-            )
-        ) && parent.is_none()
+        if (discovered_turn && self.codex_turn_id.is_some()
+            || matches!(
+                record["method"]
+                    .as_str()
+                    .or_else(|| payload["type"].as_str()),
+                Some(
+                    "turn/started"
+                        | "turn/completed"
+                        | "task_started"
+                        | "task_complete"
+                        | "turn_aborted"
+                        | "latch/codex/status"
+                        | "latch/codex/request/open"
+                        | "latch/codex/request/closed"
+                )
+            ))
+            && parent.is_none()
         {
             self.publish_codex_state(&mut items);
         }
         items
+    }
+
+    fn hosted_codex_turn(&self, data: &Value, live: bool, turn_id: Option<&str>) -> Option<String> {
+        let turn_id = turn_id.filter(|id| !id.is_empty() && id.len() <= 256)?;
+        let thread_id = data["threadId"].as_str()?;
+        if !live || self.agent_session_id.as_deref() != Some(thread_id) {
+            return None;
+        }
+        let journal = self
+            .home
+            .session(&self.session)
+            .dir()
+            .canonicalize()
+            .ok()?
+            .join(crate::observer::codex::ACTIVITY_JOURNAL);
+        (self.source.as_deref() == Some(journal.as_path())).then(|| turn_id.to_owned())
     }
 
     fn announce_codex_request(&mut self, request: PendingRequest) -> Vec<ConnectorMutation> {
@@ -159,9 +190,11 @@ impl JsonlConnector {
             "turn/started" | "task_started" if parent.is_none() => {
                 self.turn_open = true;
                 self.turn_outcome = None;
+                self.codex_turn_id = self.hosted_codex_turn(data, live, turn_id);
             }
             "turn/completed" | "task_complete" | "turn_aborted" if parent.is_none() => {
                 self.turn_open = false;
+                self.codex_turn_id = None;
                 let outcome = match data["turn"]["status"].as_str().unwrap_or(event) {
                     "interrupted" | "turn_aborted" => TurnOutcome::Aborted,
                     "failed" => TurnOutcome::Error,
@@ -195,6 +228,7 @@ impl JsonlConnector {
                 }
                 Some("idle" | "systemError" | "notLoaded") => {
                     self.turn_open = false;
+                    self.codex_turn_id = None;
                     return self.finish_codex_tools(at, None);
                 }
                 _ => {}

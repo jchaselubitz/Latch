@@ -191,6 +191,12 @@ impl JsonlConnector {
                 reason: None,
             },
             ActionDescriptor {
+                id: crate::conversation::ACTION_STEER_MESSAGE.to_owned(),
+                required_grant: Grant::Interact,
+                enabled: true,
+                reason: None,
+            },
+            ActionDescriptor {
                 id: ACTION_SEND_MESSAGE.to_owned(),
                 required_grant: Grant::Interact,
                 enabled: true,
@@ -206,6 +212,28 @@ impl JsonlConnector {
     }
 
     fn apply_action(&mut self, action: ConnectorAction, deadline: Duration) -> Result<ApplyResult> {
+        if action.id == crate::conversation::ACTION_STEER_MESSAGE {
+            let text = action.payload["text"].as_str().unwrap_or_default();
+            if text.trim().is_empty() || text.trim_start().starts_with('/') {
+                return Ok(ApplyResult::Refused {
+                    reason: "Steering requires a plain text message.".into(),
+                });
+            }
+            if let (Some(turn), Some(thread)) = (self.steer_turn_id(), &self.agent_session_id) {
+                if action.payload["expectedTurnId"].as_str() == Some(turn) {
+                    return crate::observer::codex::steer(
+                        &self.home.session(&self.session),
+                        thread,
+                        turn,
+                        text,
+                        deadline,
+                    );
+                }
+            }
+            return Ok(ApplyResult::Refused {
+                reason: "The selected turn can no longer be steered.".into(),
+            });
+        }
         if action.id == crate::conversation::ACTION_CANCEL_TURN {
             return self.cancel_turn(deadline);
         }

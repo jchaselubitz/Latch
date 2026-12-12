@@ -111,6 +111,7 @@ impl Connector for ScriptedConnector {
             ACTION_SEND_MESSAGE,
             ACTION_RESOLVE_REQUEST,
             crate::conversation::ACTION_CANCEL_TURN,
+            crate::conversation::ACTION_STEER_MESSAGE,
         ]
         .into_iter()
         .map(|id| ActionDescriptor {
@@ -1115,6 +1116,65 @@ async fn state_only_handshake_composes_with_resume_positions() {
         }
 
         assert!(Client::refused(&harness, "?initialSnapshot=transcript"));
+    })
+    .await
+    .expect("client");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steering_requires_interact_and_the_current_turn_and_is_deduplicated() {
+    let harness = harness(true).await;
+    let mut state = crate::conversation::ConversationState::starting(None);
+    state.phase = crate::conversation::ConversationPhase::Working;
+    state.steer_turn_id = Some("turn-a".into());
+    harness
+        .script
+        .lock()
+        .unwrap()
+        .push_back(ConnectorMutation::State(state));
+    tokio::task::spawn_blocking(move || {
+        let mut client = Client::open(&harness, "", "interact");
+        let snapshot = client.next_of("snapshot");
+        if snapshot["state"]["steerTurnId"] != "turn-a" {
+            assert_eq!(
+                client.next_of("state_changed")["state"]["steerTurnId"],
+                "turn-a"
+            );
+        }
+        let mut observer = Client::open(&harness, "", "observe");
+        let observer_epoch = observer.next_of("snapshot")["operationEpoch"].clone();
+        observer.send(json!({
+            "type": "steer_message", "operationEpoch": observer_epoch,
+            "operationId": "observer-steer", "expectedTurnId": "turn-a", "text": "Adjust course"
+        }));
+        let forbidden = observer.next_of("operation_result");
+        assert_eq!(forbidden["status"], "refused");
+        assert!(forbidden["reason"].as_str().unwrap().contains("grant"));
+
+        let steer = json!({
+            "type": "steer_message", "operationEpoch": snapshot["operationEpoch"],
+            "operationId": "steer-a", "expectedTurnId": "turn-a", "text": "Adjust course"
+        });
+        let mut oversized = steer.clone();
+        oversized["operationId"] = json!("steer-oversized");
+        oversized["text"] = json!("a".repeat(MAX_TEXT + 1));
+        client.send(oversized);
+        let rejected = client.next_of("operation_result");
+        assert_eq!(rejected["operationId"], "steer-oversized");
+        assert_eq!(rejected["status"], "refused");
+        let mut stale = steer.clone();
+        stale["operationId"] = json!("steer-old");
+        stale["expectedTurnId"] = json!("old-turn");
+        client.send(stale);
+        assert_eq!(client.next_of("operation_result")["status"], "refused");
+        assert_eq!(harness.applies.load(Ordering::SeqCst), 0);
+
+        client.send(steer.clone());
+        let result = client.next_of("operation_result");
+        assert_eq!(result["status"], "accepted");
+        client.send(steer);
+        assert_eq!(client.next_of("operation_result"), result);
+        assert_eq!(harness.applies.load(Ordering::SeqCst), 1);
     })
     .await
     .expect("client");

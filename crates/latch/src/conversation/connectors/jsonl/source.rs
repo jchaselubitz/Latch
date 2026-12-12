@@ -128,6 +128,7 @@ impl JsonlConnector {
             self.tool_summaries.clear();
             self.tool_running = false;
             self.turn_open = false;
+            self.codex_turn_id = None;
             self.turn_outcome = None;
             self.activity.forget_source();
             mutations.push(ConnectorMutation::Rebuild {
@@ -137,6 +138,7 @@ impl JsonlConnector {
         self.source_identity = identity;
         let length = metadata.map(|meta| meta.len()).unwrap_or(0);
         if length < self.offset {
+            self.codex_turn_id = None;
             self.offset = 0;
             self.forget_chain();
             self.activity.forget_source();

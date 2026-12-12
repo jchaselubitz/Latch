@@ -1,5 +1,5 @@
 //! Generated from `schemas/remote-access/v2/*.schema.json`; do not edit by hand.
-//! Canonical schema set SHA-256: 0f5f594485fa66948b20c8bf1d9426c1bf67eb16cfc8c8a7eb2d13f7ca792fe7
+//! Canonical schema set SHA-256: 2771a9d9c5881bb53f3e45d3f2fa43f38f66b83af53aaa4e81d172f254e7ae14
 
 use serde::{Deserialize, Serialize};
 
@@ -1053,6 +1053,8 @@ pub struct ConversationState {
     pub resolve_request: OperationAvailability,
     #[serde(default = "unavailable_cancel_turn")]
     pub cancel_turn: OperationAvailability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer_turn_id: Option<String>,
     /// The agent's reason for closing its newest turn, while no turn is open.
     /// Absent when the connector has no outcome to report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1171,6 +1173,15 @@ pub enum ConversationClientMessage {
         operation_epoch: String,
         #[serde(rename = "operationId")]
         operation_id: String,
+        text: String,
+    },
+    SteerMessage {
+        #[serde(rename = "operationEpoch")]
+        operation_epoch: String,
+        #[serde(rename = "operationId")]
+        operation_id: String,
+        #[serde(rename = "expectedTurnId")]
+        expected_turn_id: String,
         text: String,
     },
     CancelTurn {

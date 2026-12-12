@@ -144,12 +144,13 @@ public struct ConversationComposerPresentation: Equatable, Sendable {
             return blocked(.agentState, "Agent starting", hostReason)
         }
         // The host refuses a send while a request is pending or a tool runs.
-        // Both are the agent doing its job, and are said that way.
+        // Both are the agent doing its job, and are not shown as errors.
         if state?.pendingRequest != nil || viewState == .awaitingInput {
             return blocked(.agentState, "Waiting for your answer", "Answer the pending request to continue.")
         }
         if viewState == .working {
-            return blocked(.agentState, "The agent is working", "Messages you send now are queued and go out when it is ready.")
+            // No notice: the composer's Stop and Queue buttons say enough.
+            return ConversationComposerPresentation(canSend: false, canQueue: true, notice: nil)
         }
         if viewState == .interrupted {
             return blocked(.agentState, "The agent has exited", hostReason)
@@ -204,17 +205,17 @@ public struct ConversationOperationPresentation: Identifiable, Equatable, Sendab
             kind = .refused
             title = "Not sent"
             detail = reason ?? "The host did not accept this message."
-            actions = [.edit, .sendAgain, .dismiss]
+            actions = operation.steerTurnId == nil ? [.edit, .sendAgain, .dismiss] : [.edit, .dismiss]
         case .ambiguous:
             kind = .uncertain
             title = "May have been delivered"
             detail = (reason.map { $0 + " " } ?? "") + "Check the transcript before sending it again."
-            actions = [.sendAgain, .dismiss]
+            actions = operation.steerTurnId == nil ? [.sendAgain, .dismiss] : [.edit, .dismiss]
         case .manualReview:
             kind = .needsReview
             title = "Not confirmed"
             detail = reason ?? "Review this message before sending it again."
-            actions = [.edit, .sendAgain, .dismiss]
+            actions = operation.steerTurnId == nil ? [.edit, .sendAgain, .dismiss] : [.edit, .dismiss]
         }
     }
 

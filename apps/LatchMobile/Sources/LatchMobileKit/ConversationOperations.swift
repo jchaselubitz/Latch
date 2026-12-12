@@ -15,6 +15,7 @@ public struct ConversationOperation: Codable, Equatable, Identifiable, Sendable 
     public let id: String
     public let text: String
     public let operationEpoch: String
+    public let steerTurnId: String?
     public let createdAt: Date
     public var status: ConversationOperationStatus
     public var reason: String?
@@ -24,6 +25,7 @@ public struct ConversationOperation: Codable, Equatable, Identifiable, Sendable 
         id: String,
         text: String,
         operationEpoch: String,
+        steerTurnId: String? = nil,
         createdAt: Date = .now,
         status: ConversationOperationStatus = .sending,
         reason: String? = nil,
@@ -32,6 +34,7 @@ public struct ConversationOperation: Codable, Equatable, Identifiable, Sendable 
         self.id = id
         self.text = text
         self.operationEpoch = operationEpoch
+        self.steerTurnId = steerTurnId
         self.createdAt = createdAt
         self.status = status
         self.reason = reason

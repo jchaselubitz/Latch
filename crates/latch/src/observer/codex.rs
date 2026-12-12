@@ -21,6 +21,7 @@ use crate::session::{
     paths::{LatchHome, SessionId, SessionPaths, SESSION_ID_ENV},
 };
 
+pub(crate) const ACTIVITY_JOURNAL: &str = "codex-activity.jsonl";
 const MAX_RECORD: usize = 1024 * 1024;
 const MAX_FRAME: usize = 8 * MAX_RECORD;
 const IO_TIMEOUT: Duration = Duration::from_millis(250);
@@ -202,6 +203,64 @@ fn receive(socket: &mut Socket) -> Result<Option<Value>> {
     }
 }
 
+/// Send an in-turn message through the private session server. The server
+/// compares the turn id atomically, even if the TUI has moved on since
+/// Latch last observed it.
+pub(crate) fn steer(
+    paths: &SessionPaths,
+    thread_id: &str,
+    turn_id: &str,
+    text: &str,
+    timeout: Duration,
+) -> Result<crate::conversation::ApplyResult> {
+    use crate::conversation::ApplyResult;
+
+    let deadline = Instant::now() + timeout;
+    let Ok(mut socket) = connect(&paths.dir().join("codex.sock")) else {
+        return Ok(ApplyResult::Refused {
+            reason: "The Codex app-server is unavailable.".into(),
+        });
+    };
+    if deadline.saturating_duration_since(Instant::now()) <= IO_TIMEOUT {
+        return Ok(ApplyResult::Refused {
+            reason: "Connecting to Codex took too long.".into(),
+        });
+    }
+    send(
+        &mut socket,
+        json!({"id": 2, "method": "turn/steer", "params": {
+            "threadId": thread_id,
+            "expectedTurnId": turn_id,
+            "input": [{"type": "text", "text": text, "text_elements": []}],
+        }}),
+    )?;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        socket
+            .get_mut()
+            .set_read_timeout(Some(IO_TIMEOUT.min(remaining)))?;
+        let Some(reply) = receive(&mut socket)? else {
+            continue;
+        };
+        if reply["id"] != 2 || reply.get("method").is_some() {
+            continue;
+        }
+        if reply["result"]["turnId"].as_str() == Some(turn_id) {
+            return Ok(ApplyResult::Accepted { correlation: None });
+        }
+        if reply.get("error").is_some() {
+            return Ok(ApplyResult::Refused {
+                reason: "Codex could not steer the selected turn.".into(),
+            });
+        }
+        bail!("Codex returned an unexpected steering acknowledgement");
+    }
+    bail!("Codex did not acknowledge steering before the deadline")
+}
+
 struct Relay {
     home: LatchHome,
     session: SessionId,
@@ -227,7 +286,7 @@ impl Relay {
         if home.session(&session).dir() != dir {
             bail!("Codex launch directory does not match its session");
         }
-        let journal_path = dir.join("codex-activity.jsonl");
+        let journal_path = dir.join(ACTIVITY_JOURNAL);
         Ok(Self {
             home,
             session,
@@ -715,6 +774,68 @@ fn observed_method(method: &str) -> bool {
 mod tests {
     use super::*;
     use crate::session::manifest::{self, AgentKind, LaunchRequest, TerminalSize};
+
+    #[test]
+    fn steering_sends_only_one_turn_bound_request_and_requires_acknowledgement() {
+        // AF_UNIX's path limit is shorter than some test workspaces.
+        let dir = tempfile::Builder::new()
+            .prefix("latch-steer-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let paths = SessionPaths::new(dir.path());
+        let socket_path = paths.dir().join("codex.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let server = thread::spawn(move || {
+            for reply in [
+                json!({"id": 2, "result": {"turnId": "turn-1"}}),
+                json!({"id": 2, "error": {"code": -32602, "message": "turn changed"}}),
+            ] {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut socket = tungstenite::accept(stream).unwrap();
+                assert_eq!(
+                    receive(&mut socket).unwrap().unwrap()["method"],
+                    "initialize"
+                );
+                send(&mut socket, json!({"id": 1, "result": {}})).unwrap();
+                assert_eq!(
+                    receive(&mut socket).unwrap().unwrap()["method"],
+                    "initialized"
+                );
+                assert_eq!(
+                    receive(&mut socket).unwrap().unwrap(),
+                    json!({"id": 2, "method": "turn/steer", "params": {
+                        "threadId": "thread-1", "expectedTurnId": "turn-1",
+                        "input": [{"type": "text", "text": "Finish the tests", "text_elements": []}],
+                    }})
+                );
+                send(&mut socket, reply).unwrap();
+            }
+        });
+        let steer = || {
+            steer(
+                &paths,
+                "thread-1",
+                "turn-1",
+                "Finish the tests",
+                Duration::from_secs(2),
+            )
+        };
+        assert!(matches!(
+            steer().unwrap(),
+            crate::conversation::ApplyResult::Accepted { .. }
+        ));
+        assert!(matches!(
+            steer().unwrap(),
+            crate::conversation::ApplyResult::Refused { .. }
+        ));
+        server.join().unwrap();
+    }
 
     #[test]
     fn hosted_model_and_configuration_survive_the_private_launch_handoff() {

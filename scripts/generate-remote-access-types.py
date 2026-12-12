@@ -1070,6 +1070,8 @@ pub struct ConversationState {
     pub resolve_request: OperationAvailability,
     #[serde(default = "unavailable_cancel_turn")]
     pub cancel_turn: OperationAvailability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer_turn_id: Option<String>,
     /// The agent's reason for closing its newest turn, while no turn is open.
     /// Absent when the connector has no outcome to report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1166,6 +1168,15 @@ pub enum ConversationClientMessage {
         operation_epoch: String,
         #[serde(rename = "operationId")]
         operation_id: String,
+        text: String,
+    },
+    SteerMessage {
+        #[serde(rename = "operationEpoch")]
+        operation_epoch: String,
+        #[serde(rename = "operationId")]
+        operation_id: String,
+        #[serde(rename = "expectedTurnId")]
+        expected_turn_id: String,
         text: String,
     },
     CancelTurn {

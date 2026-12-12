@@ -34,6 +34,37 @@ extension ConversationStore {
         flushQueuedMessages()
     }
 
+    public var steerableTurnID: String? {
+        guard state?.phase == "working" && state?.pendingRequest == nil
+            && state?.steerTurnId != nil && operationEpoch != nil && socketState == .open
+            && !operations.contains(where: { $0.status == .sending || $0.status == .queued })
+        else { return nil }
+        return state?.steerTurnId
+    }
+
+    /// Sends the current draft to the selected turn. Keep it editable if
+    /// steering became unavailable before the tap was handled.
+    public func steerDraft(expectedTurnID: String) {
+        guard attachments.isEmpty, steer(text: draft, expectedTurnID: expectedTurnID) else { return }
+        draft = ""
+    }
+
+    public func steerQueuedMessage(_ id: String, expectedTurnID: String) {
+        guard let index = queuedMessages.firstIndex(where: { $0.id == id }),
+              steer(text: queuedMessages[index].text, expectedTurnID: expectedTurnID)
+        else { return }
+        queuedMessages.remove(at: index)
+    }
+
+    private func steer(text: String, expectedTurnID: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard steerableTurnID == expectedTurnID, let operationEpoch,
+              !text.isEmpty, !text.hasPrefix("/")
+        else { return false }
+        enqueue(text: text, operationEpoch: operationEpoch, steerTurnId: expectedTurnID)
+        return true
+    }
+
     /// Returns a queued message's text to the composer, after anything
     /// already typed, and takes it out of the queue. Sending it again puts
     /// it at the back.
@@ -71,8 +102,10 @@ extension ConversationStore {
         }
     }
 
-    func enqueue(text: String, operationEpoch: String) {
-        let operation = ConversationOperation(id: UUID().uuidString, text: text, operationEpoch: operationEpoch)
+    func enqueue(text: String, operationEpoch: String, steerTurnId: String? = nil) {
+        let operation = ConversationOperation(
+            id: UUID().uuidString, text: text, operationEpoch: operationEpoch, steerTurnId: steerTurnId
+        )
         operations.append(operation)
         appendOptimisticItem(for: operation)
         persistNow()
@@ -86,7 +119,7 @@ extension ConversationStore {
     public func retry(_ operationID: String) {
         guard let operation = operations.first(where: { $0.id == operationID }),
               operation.status != .sending, operation.status != .queued,
-              canSend
+              operation.steerTurnId == nil, canSend
         else { return }
         dismissOperation(operationID)
         send(text: operation.text)
@@ -254,11 +287,22 @@ extension ConversationStore {
     private func send(operation: ConversationOperation) {
         Task {
             do {
-                try await socket?.send(.sendMessage(
-                    operationEpoch: operation.operationEpoch,
-                    operationId: operation.id,
-                    text: operation.text
-                ))
+                let message: ConversationClientMessage
+                if let turn = operation.steerTurnId {
+                    message = .steerMessage(
+                        operationEpoch: operation.operationEpoch,
+                        operationId: operation.id,
+                        expectedTurnId: turn,
+                        text: operation.text
+                    )
+                } else {
+                    message = .sendMessage(
+                        operationEpoch: operation.operationEpoch,
+                        operationId: operation.id,
+                        text: operation.text
+                    )
+                }
+                try await socket?.send(message)
             } catch let error as ConversationSocketError where error == .notConnected {
                 // The reconnect path will replay this ID only while retention
                 // permits it. It stays visible immediately either way.

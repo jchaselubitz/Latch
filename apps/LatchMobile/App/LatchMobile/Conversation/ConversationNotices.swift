@@ -61,6 +61,7 @@ struct ConversationOperationRows: View {
 /// themselves, oldest first.
 struct ConversationQueuedRows: View {
     let messages: [ConversationQueuedMessage]
+    let steerableTurnID: String?
     let actions: ConversationScreenActions
 
     var body: some View {
@@ -75,6 +76,12 @@ struct ConversationQueuedRows: View {
                         .font(.callout)
                         .lineLimit(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if let steerableTurnID {
+                        Button("Steer") { actions.steerQueued(message.id, steerableTurnID) }
+                            .buttonStyle(.bordered)
+                            .accessibilityHint("Sends this message into the current turn.")
+                            .accessibilityIdentifier("conversation.queued.steer")
+                    }
                     Button("Edit") { actions.editQueued(message.id) }
                         .buttonStyle(.bordered)
                         .accessibilityHint("Moves this message back into the composer.")

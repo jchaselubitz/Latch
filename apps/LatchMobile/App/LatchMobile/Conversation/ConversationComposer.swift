@@ -27,8 +27,9 @@ struct ConversationSessionActions {
 ///
 /// The field stays editable whatever the host says, including while offline.
 /// While the host cannot take a message the send button queues it instead,
-/// and the reason reads as a quiet line above the shell, not an error. Which
-/// buttons show is `ConversationComposerLayout`'s decision.
+/// and the reason reads as a quiet line above the shell, not an error. A
+/// running turn has no such line: the buttons alone show it. Which buttons
+/// show is `ConversationComposerLayout`'s decision.
 struct ConversationComposer: View {
     @Binding var draft: String
     @FocusState.Binding var focused: Bool
@@ -45,6 +46,7 @@ struct ConversationComposer: View {
     var stopStatus: String?
     /// The mic slot. Nil (a build without dictation) shows no mic.
     var dictation: ConversationDictationControls?
+    var steer: (() -> Void)?
     let send: (String) -> Void
 
     /// The picker the "+" menu asked for, presented by the modifier below.
@@ -75,6 +77,7 @@ struct ConversationComposer: View {
             isUploading: attachments.isUploading,
             canUseSlashCommands: canUseSlashCommands,
             canStop: stopTurn != nil,
+            canSteer: steer != nil,
             dictation: dictation?.layoutState ?? .notOffered
         )
     }
@@ -224,6 +227,19 @@ struct ConversationComposer: View {
                         isUnavailable: layout.micIsUnavailable
                     )
                     .composerMicAnchor()
+                }
+                if layout.canSteer, let steer {
+                    Button(action: steer) {
+                        Text("Steer")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHint("Sends this message into the current turn.")
+                    .accessibilityIdentifier("conversation.composer.steer")
                 }
                 if layout.showsSend {
                     sendButton(layout)

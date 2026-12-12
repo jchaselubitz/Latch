@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 use super::{ConnectorIdentity, ConnectorMutation, ConversationItemId};
 use crate::cli::serve::routes::Grant;
 
-/// Action ids every connector must recognise. They are the three structured
+/// Action ids every connector must recognise. They are the structured
 /// operations the v2 WebSocket can carry, so they are named here rather than in
 /// the gateway, which must stay agent-neutral.
 pub const ACTION_SEND_MESSAGE: &str = "send_message";
+pub const ACTION_STEER_MESSAGE: &str = "steer_message";
 pub const ACTION_CANCEL_TURN: &str = "cancel_turn";
 pub const ACTION_RESOLVE_REQUEST: &str = "resolve_request";
 

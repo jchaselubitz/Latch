@@ -44,9 +44,10 @@ public struct ConversationComposerLayout: Equatable, Sendable {
     public let queues: Bool
     /// The primary button would do something if pressed.
     public let canSubmit: Bool
-    /// The draft starts a slash command that cannot be used right now, while
-    /// ordinary messages could still be sent. The composer says so above the
-    /// field.
+    public let canSteer: Bool
+    /// The draft starts a slash command that cannot be used right now, and no
+    /// send notice already explains why: ordinary messages could still be
+    /// sent, or the agent is mid-turn. The composer says so above the field.
     public let blocksSlashCommand: Bool
     public let showsSend: Bool
     public let showsStop: Bool
@@ -65,6 +66,7 @@ public struct ConversationComposerLayout: Equatable, Sendable {
         isUploading: Bool,
         canUseSlashCommands: Bool,
         canStop: Bool,
+        canSteer: Bool = false,
         dictation: Dictation = .notOffered
     ) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,7 +80,8 @@ public struct ConversationComposerLayout: Equatable, Sendable {
             && !isUploading
             && hasContent
             && !dictationHoldsDraft
-        blocksSlashCommand = isSlashCommand && !canUseSlashCommands && presentation.canSend
+        self.canSteer = canSteer && queues && canSubmit && !isSlashCommand
+        blocksSlashCommand = isSlashCommand && !canUseSlashCommands && presentation.notice == nil
         showsStop = canStop
         showsSend = !canStop || hasContent
         showsMic = dictation != .notOffered

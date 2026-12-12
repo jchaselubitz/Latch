@@ -354,6 +354,8 @@ pub struct ConversationState {
     pub resolve_request: Availability,
     #[serde(default)]
     pub cancel_turn: Availability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer_turn_id: Option<String>,
     pub pending_request: Option<String>,
     pub connector: Option<ConnectorIdentity>,
     /// Absent until a bridged turn closes, and while a turn is open.
@@ -386,6 +388,7 @@ impl ConversationState {
                 reason: Some("no pending request".into()),
             },
             cancel_turn: Availability::default(),
+            steer_turn_id: None,
             pending_request: None,
             connector,
             turn_outcome: None,
@@ -411,6 +414,7 @@ impl ConversationState {
                 reason: Some(reason),
             },
             cancel_turn: Availability::default(),
+            steer_turn_id: None,
             pending_request: None,
             connector,
             turn_outcome: None,

@@ -12,6 +12,7 @@ struct ConversationScreenContent {
     var commands: [AdvertisedCommand] = []
     var canUseSlashCommands = false
     var canCancelTurn = false
+    var steerableTurnID: String?
     var cancelStatus: String? = nil
     var backgroundTaskCount: UInt32 = 0
     /// Model, effort, permission mode and context usage, when known.
@@ -46,6 +47,8 @@ struct ConversationScreenActions {
     var loadOlder: () -> Void = {}
     var showNewer: () -> Void = {}
     var send: (String) -> Void = { _ in }
+    var steerDraft: (String) -> Void = { _ in }
+    var steerQueued: (String, String) -> Void = { _, _ in }
     /// Sends an operation's text again as a new operation.
     var retry: (String) -> Void = { _ in }
     /// Returns an operation's text to the draft.
@@ -99,6 +102,7 @@ extension ConversationScreenContent {
         backgroundTaskCount = store.state?.backgroundWork?.count ?? 0
         sessionFacts = ConversationSessionFacts.line(store.state)
         canCancelTurn = store.canCancelTurn
+        steerableTurnID = store.steerableTurnID
         commands = store.commands
         canUseSlashCommands = ConversationComposerChrome.canUseSlashCommands(
             viewState: viewState, state: store.state, canSend: store.canSend && store.socketState == .open
@@ -135,6 +139,8 @@ extension ConversationScreenActions {
             loadOlder: { store.loadOlder() },
             showNewer: { store.showNewer() },
             send: { store.send(text: $0) },
+            steerDraft: { store.steerDraft(expectedTurnID: $0) },
+            steerQueued: { store.steerQueuedMessage($0, expectedTurnID: $1) },
             retry: { store.retry($0) },
             edit: { store.editOperation($0) },
             dismiss: { store.dismissOperation($0) },
@@ -253,7 +259,7 @@ struct ConversationScreen: View {
                 ConversationOperationRows(operations: content.operations, actions: actions)
             }
             if !content.queued.isEmpty {
-                ConversationQueuedRows(messages: content.queued, actions: actions)
+                ConversationQueuedRows(messages: content.queued, steerableTurnID: content.steerableTurnID, actions: actions)
                     .frame(maxWidth: ConversationTranscript.maxColumnWidth)
                     .frame(maxWidth: .infinity)
             }
@@ -282,6 +288,7 @@ struct ConversationScreen: View {
                     stopTurn: content.canCancelTurn ? actions.cancelTurn : nil,
                     stopStatus: content.cancelStatus,
                     dictation: dictation.flatMap { ConversationDictationControls(service: $0, draft: $draft) },
+                    steer: content.steerableTurnID.map { turnID in { actions.steerDraft(turnID) } },
                     send: actions.send
                 )
                 // Matches the transcript's readable column on iPad; the fade

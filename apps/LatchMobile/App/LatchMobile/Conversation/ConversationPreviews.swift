@@ -331,8 +331,7 @@ struct ComposerPreviewGallery: View {
     var dictationOnly = false
 
     private static let working = ConversationComposerPresentation(
-        canSend: false, canQueue: true,
-        notice: .init(kind: .agentState, title: "Agent working", detail: "Messages you send now are queued.")
+        canSend: false, canQueue: true, notice: nil
     )
 
     var body: some View {

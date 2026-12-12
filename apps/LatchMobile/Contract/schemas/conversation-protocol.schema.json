@@ -327,6 +327,38 @@
         "type",
         "operationEpoch",
         "operationId",
+        "expectedTurnId",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "steer_message"
+        },
+        "operationEpoch": {
+          "$ref": "#/$defs/operationEpoch"
+        },
+        "operationId": {
+          "$ref": "#/$defs/operationId"
+        },
+        "expectedTurnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "operationEpoch",
+        "operationId",
         "requestId"
       ],
       "oneOf": [

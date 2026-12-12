@@ -863,6 +863,7 @@ impl ConversationHub {
         // report on, and a session that exited took its work with it.
         state.background_work = None;
         state.send_message.enabled = false;
+        state.steer_turn_id = None;
         state.cancel_turn.enabled = false;
         state.cancel_turn.reason = Some(reason.clone());
         state.send_message.reason = Some(reason);
@@ -940,6 +941,18 @@ impl ConversationHub {
                 reason: descriptor
                     .reason
                     .unwrap_or_else(|| "action unavailable".into()),
+            });
+        }
+        if action.id == super::ACTION_STEER_MESSAGE
+            && !actor
+                .projection
+                .state()
+                .steer_turn_id
+                .as_deref()
+                .is_some_and(|id| action.payload["expectedTurnId"].as_str() == Some(id))
+        {
+            return Ok(OperationOutcome::Refused {
+                reason: "The selected turn can no longer be steered.".into(),
             });
         }
         if action.id == super::ACTION_RESOLVE_REQUEST {
@@ -1061,10 +1074,12 @@ impl ConversationHub {
                 let outcome = match connector_outcome {
                     OperationOutcome::Accepted { correlation: None }
                     | OperationOutcome::Queued { correlation: None }
-                        if record
-                            .action
-                            .as_ref()
-                            .is_some_and(|action| action.id == super::ACTION_SEND_MESSAGE) =>
+                        if record.action.as_ref().is_some_and(|action| {
+                            matches!(
+                                action.id.as_str(),
+                                super::ACTION_SEND_MESSAGE | super::ACTION_STEER_MESSAGE
+                            )
+                        }) =>
                     {
                         let item_id =
                             ConversationItemId::derived("hub", record.epoch.as_str(), &record.id);

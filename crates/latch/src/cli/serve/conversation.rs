@@ -443,6 +443,51 @@ async fn handle(
             );
             true
         }
+        ConversationClientMessage::SteerMessage {
+            operation_epoch,
+            operation_id,
+            expected_turn_id,
+            text,
+        } => {
+            if operation_id.is_empty()
+                || operation_id.len() > MAX_ID
+                || expected_turn_id.is_empty()
+                || expected_turn_id.len() > MAX_ID
+            {
+                return send(
+                    socket,
+                    protocol_error("invalid_message", "steer_message is out of bounds"),
+                )
+                .await
+                .is_ok();
+            }
+            if text.trim().is_empty() || text.len() > MAX_TEXT {
+                return send(
+                    socket,
+                    ConversationServerMessage::OperationResult {
+                        operation_id,
+                        status: OperationResultStatus::Refused,
+                        item_id: None,
+                        reason: Some(format!("Steering requires 1 to {MAX_TEXT} bytes of text.")),
+                    },
+                )
+                .await
+                .is_ok();
+            }
+            dispatch(
+                hub,
+                id,
+                subscriber,
+                operation_epoch,
+                operation_id,
+                ConnectorAction {
+                    id: crate::conversation::ACTION_STEER_MESSAGE.to_owned(),
+                    payload: serde_json::json!({ "expectedTurnId": expected_turn_id, "text": text }),
+                },
+                results,
+            );
+            true
+        }
         ConversationClientMessage::ResolveRequest {
             operation_epoch,
             operation_id,

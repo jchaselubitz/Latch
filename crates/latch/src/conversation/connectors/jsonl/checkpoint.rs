@@ -72,6 +72,8 @@ pub(super) struct RuntimeCheckpoint {
     /// tool-running/screen inference is the only signal, unchanged.
     #[serde(default)]
     pub(super) turn_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) codex_turn_id: Option<String>,
     /// The `latch_observer_version` last stamped on any hook record read for
     /// this session, or `None` before any hook has been observed.
     #[serde(default)]
@@ -116,6 +118,7 @@ impl JsonlConnector {
             tool_summaries: self.tool_summaries.clone(),
             tool_running: self.tool_running,
             turn_open: self.turn_open,
+            codex_turn_id: self.codex_turn_id.clone(),
             hook_observer_version: self.hook_observer_version,
             bridge_version: self.bridge_version,
             last_turn_close: self.last_turn_close.clone(),
@@ -143,6 +146,7 @@ impl JsonlConnector {
         self.tool_summaries = runtime.tool_summaries;
         self.tool_running = runtime.tool_running;
         self.turn_open = runtime.turn_open;
+        self.codex_turn_id = runtime.codex_turn_id;
         self.hook_observer_version = runtime.hook_observer_version;
         self.bridge_version = runtime.bridge_version;
         self.last_turn_close = runtime.last_turn_close;

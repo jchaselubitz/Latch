@@ -268,6 +268,7 @@ pub(super) fn wire_state(
             enabled: state.cancel_turn.enabled,
             reason: state.cancel_turn.reason.clone(),
         },
+        steer_turn_id: state.steer_turn_id.clone(),
         pending_request: state.pending_request.clone(),
         connector: state.connector.as_ref().map(|c| wire::ConnectorIdentity {
             id: c.id.clone(),

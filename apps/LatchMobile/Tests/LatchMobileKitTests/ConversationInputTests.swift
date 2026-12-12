@@ -51,6 +51,39 @@ final class ConversationInputTests: XCTestCase {
         return store
     }
 
+    func testSteeringBypassesTheQueueAndKeepsTheSelectedTurn() throws {
+        var running = state(phase: "working", canSend: false)
+        running.steerTurnId = "turn-1"
+        let store = try store(state: running)
+        store.receive(.state(.open))
+        store.send(text: "first follow-up")
+        store.send(text: "second follow-up")
+        let second = try XCTUnwrap(store.queuedMessages.last)
+
+        store.draft = "draft"
+        store.steerDraft(expectedTurnID: "older-turn")
+        XCTAssertEqual(store.draft, "draft")
+
+        store.steerQueuedMessage(second.id, expectedTurnID: "turn-1")
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["first follow-up"])
+        let steering = try XCTUnwrap(store.operations.first)
+        XCTAssertEqual(steering.text, "second follow-up")
+        XCTAssertEqual(steering.steerTurnId, "turn-1")
+        XCTAssertNil(store.steerableTurnID, "wait for the in-flight action")
+
+        let encoded = try JSONEncoder().encode(steering)
+        XCTAssertEqual(try JSONDecoder().decode(ConversationOperation.self, from: encoded), steering)
+        store.receive(.message(.operationResult(operationId: steering.id, status: "refused", itemId: nil, reason: nil)))
+        let row = try XCTUnwrap(ConversationOperationPresentation.rows(for: store.operations).first)
+        XCTAssertEqual(row.actions, [.edit, .dismiss])
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["first follow-up"])
+
+        store.steerDraft(expectedTurnID: "turn-1")
+        XCTAssertEqual(store.draft, "")
+        XCTAssertEqual(store.operations.last?.text, "draft")
+        XCTAssertEqual(store.operations.last?.steerTurnId, "turn-1")
+    }
+
     // MARK: Answering a request
 
     func testAnAnswerTargetsTheExactPendingRequestAndIsOfferedOnce() throws {
@@ -387,8 +420,8 @@ final class ConversationInputTests: XCTestCase {
             canSend: false, sendReason: "agent is working", connectionError: nil
         )
         XCTAssertFalse(working.canSend)
-        XCTAssertEqual(working.notice?.kind, .agentState)
-        XCTAssertEqual(working.notice?.title, "The agent is working")
+        XCTAssertTrue(working.canQueue)
+        XCTAssertNil(working.notice, "a running turn is shown by the composer's buttons alone")
 
         let awaiting = ConversationComposerPresentation.derive(
             viewState: .awaitingInput,

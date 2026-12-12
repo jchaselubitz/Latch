@@ -14,6 +14,45 @@ fn only_the_recognized_harness_markers_select_a_connector() {
 }
 
 #[test]
+fn steering_is_advertised_only_for_the_bound_hosted_codex_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut connector = JsonlConnector::fixture("codex", dir.path().join("rollout.jsonl"));
+    connector.home = LatchHome::new(dir.path());
+    let session_dir = connector.home.session(&connector.session).dir().to_owned();
+    fs::create_dir_all(&session_dir).unwrap();
+    let start = serde_json::json!({
+        "method": "turn/started",
+        "params": {"threadId": "fixture", "turn": {"id": "turn-1"}}
+    });
+
+    connector.record(start.clone(), 1);
+    assert_eq!(connector.state().steer_turn_id, None);
+
+    connector.source = Some(
+        session_dir
+            .canonicalize()
+            .unwrap()
+            .join(crate::observer::codex::ACTIVITY_JOURNAL),
+    );
+    connector.record(start, 2);
+    assert_eq!(connector.state().steer_turn_id.as_deref(), Some("turn-1"));
+
+    let checkpoint = connector.runtime_checkpoint();
+    connector.codex_turn_id = None;
+    connector.restore_runtime(checkpoint);
+    assert_eq!(connector.state().steer_turn_id.as_deref(), Some("turn-1"));
+
+    connector.record(
+        serde_json::json!({
+            "method": "turn/completed",
+            "params": {"threadId": "fixture", "turn": {"id": "turn-1", "status": "completed"}}
+        }),
+        3,
+    );
+    assert_eq!(connector.state().steer_turn_id, None);
+}
+
+#[test]
 fn restoring_a_checkpoint_adopts_a_binding_written_after_the_connector_was_built() {
     let dir = tempfile::tempdir().unwrap();
     let session = SessionId::parse("ses_fixture").unwrap();

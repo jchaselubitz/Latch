@@ -156,6 +156,7 @@ pub struct JsonlConnector {
     tool_summaries: HashMap<String, String>,
     tool_running: bool,
     turn_open: bool,
+    codex_turn_id: Option<String>,
     hook_observer_version: Option<u32>,
     bridge_version: Option<u32>,
     last_turn_close: Option<String>,
@@ -213,6 +214,7 @@ impl JsonlConnector {
             tool_summaries: HashMap::new(),
             tool_running: false,
             turn_open: false,
+            codex_turn_id: None,
             hook_observer_version: None,
             bridge_version: None,
             last_turn_close: None,
@@ -315,10 +317,17 @@ impl JsonlConnector {
         // for this Latch session, not the specific source file currently
         // bound.
         self.turn_open = cursor_turn_open;
+        self.codex_turn_id = None;
         self.last_state = None;
         self.screen_can_send = None;
         self.last_screen_refresh = None;
         replacing
+    }
+
+    fn steer_turn_id(&self) -> Option<&str> {
+        (self.turn_open && self.pending_request.is_none())
+            .then_some(self.codex_turn_id.as_deref())
+            .flatten()
     }
 
     fn state(&self) -> ConversationState {
@@ -417,6 +426,7 @@ impl JsonlConnector {
                 reason: (!(self.bridge_version.is_some() && self.turn_open))
                     .then(|| "no running turn with a live bridge".to_owned()),
             },
+            steer_turn_id: self.steer_turn_id().map(str::to_owned),
             pending_request: self
                 .pending_request
                 .as_ref()
