@@ -422,12 +422,10 @@ fn start_gateway(harness: &Harness) -> Gateway {
 
 /// One bounded HTTP request against the running gateway.
 ///
-/// The gateway's creation route is ordinary HTTP with a small JSON body, so a
-/// hand-written request is enough and keeps the parity suite free of a client
-/// dependency.
-fn gateway_post(gateway: &Gateway, target: &str, body: &str) -> (u16, Value) {
+/// A hand-written request keeps the parity suite free of a client dependency.
+fn gateway_request(gateway: &Gateway, method: &str, target: &str, body: &str) -> (u16, Value) {
     let request = format!(
-        "POST {target} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}",
+        "{method} {target} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}",
         host = gateway.addr,
         token = gateway.token,
         len = body.len(),
@@ -957,6 +955,44 @@ fn network_gateway_and_local_surface_steal_work_on_latchd() {
     });
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn gateway_sessions_keep_launch_directory_while_git_uses_current_directory() {
+    with_kernel("session and Git directories", |harness| {
+        let repo = harness.temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        assert_success(
+            &Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&repo)
+                .output()
+                .unwrap(),
+        );
+        let id = harness.create("cd repo && printf cwd-ready && exec /bin/sleep 30");
+        harness.wait_visible(&id, "cwd-ready");
+        let gateway = start_gateway(harness);
+
+        let (list_status, list) = gateway_request(&gateway, "GET", "/v2/sessions", "");
+        let (git_status, repositories) =
+            gateway_request(&gateway, "GET", "/v2/git/repositories", "");
+        harness.remove(&id);
+
+        assert_eq!(list_status, 200, "{list}");
+        assert_eq!(list["sessions"][0]["id"], id);
+        let launch_dir = Path::new(list["sessions"][0]["cwd"].as_str().unwrap());
+        assert_eq!(
+            launch_dir.canonicalize().unwrap(),
+            harness.temp.path().canonicalize().unwrap()
+        );
+        assert_eq!(git_status, 200, "{repositories}");
+        assert_eq!(
+            repositories["fromSessions"][0]["root"],
+            json!(repo.canonicalize().unwrap())
+        );
+        assert_eq!(repositories["fromSessions"][0]["sessions"][0]["id"], id);
+    });
+}
+
 /// The phone's whole creation contract on the real kernel: one request starts
 /// one unattached login shell in the directory it named, a retry of the same
 /// request id returns that same session instead of a second one, and reusing
@@ -973,7 +1009,7 @@ fn a_gateway_creation_starts_one_unattached_shell_and_is_idempotent() {
         let request_id = "8cba5d78-79a0-4a55-9047-f77e57e463c7";
         let body = json!({"requestId": request_id, "cwd": canonical}).to_string();
 
-        let (status, created) = gateway_post(&gateway, "/v2/sessions", &body);
+        let (status, created) = gateway_request(&gateway, "POST", "/v2/sessions", &body);
         assert_eq!(status, 200, "{created}");
         let id = created["session"]["id"]
             .as_str()
@@ -1001,7 +1037,7 @@ fn a_gateway_creation_starts_one_unattached_shell_and_is_idempotent() {
         );
 
         // The response the phone never received, asked for again.
-        let (status, retried) = gateway_post(&gateway, "/v2/sessions", &body);
+        let (status, retried) = gateway_request(&gateway, "POST", "/v2/sessions", &body);
         assert_eq!(status, 200, "{retried}");
         assert_eq!(retried["session"]["id"], json!(id));
         assert_eq!(
@@ -1015,7 +1051,7 @@ fn a_gateway_creation_starts_one_unattached_shell_and_is_idempotent() {
         let conflicting =
             json!({"requestId": request_id, "cwd": fs::canonicalize(&elsewhere).unwrap()})
                 .to_string();
-        let (status, refused) = gateway_post(&gateway, "/v2/sessions", &conflicting);
+        let (status, refused) = gateway_request(&gateway, "POST", "/v2/sessions", &conflicting);
         assert_eq!(status, 409, "{refused}");
         assert_eq!(refused["error"], "request_id_conflict");
         assert_eq!(
@@ -1037,7 +1073,8 @@ fn a_gateway_stop_ends_the_shell_keeps_its_record_and_repeats_safely() {
         let id = h.create("printf 'ready\\n'; sleep 60");
         h.wait_visible(&id, "ready");
 
-        let (status, stopped) = gateway_post(&gateway, &format!("/v2/sessions/{id}/stop"), "");
+        let (status, stopped) =
+            gateway_request(&gateway, "POST", &format!("/v2/sessions/{id}/stop"), "");
         assert_eq!(status, 200, "{stopped}");
         assert_eq!(stopped["id"], json!(id));
         assert_eq!(stopped["state"], "exited");
@@ -1056,11 +1093,12 @@ fn a_gateway_stop_ends_the_shell_keeps_its_record_and_repeats_safely() {
         );
 
         // The answer a phone never received, asked for again.
-        let (status, again) = gateway_post(&gateway, &format!("/v2/sessions/{id}/stop"), "");
+        let (status, again) =
+            gateway_request(&gateway, "POST", &format!("/v2/sessions/{id}/stop"), "");
         assert_eq!(status, 200, "{again}");
         assert_eq!(again["state"], "exited");
 
-        let (status, missing) = gateway_post(&gateway, "/v2/sessions/ses_gone/stop", "");
+        let (status, missing) = gateway_request(&gateway, "POST", "/v2/sessions/ses_gone/stop", "");
         assert_eq!(status, 404, "{missing}");
         assert_eq!(missing["error"], "session_not_found");
 

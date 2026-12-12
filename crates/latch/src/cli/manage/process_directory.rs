@@ -1,30 +1,9 @@
-//! Live session directories for repository grouping. The public session
-//! list retains its launch-directory contract; Git grouping uses the
-//! kernel-owned child's current directory when the OS can report it.
+//! Read the current working directory of the session's terminal child.
 
 use std::path::PathBuf;
 
-use crate::cli::json::SessionSummary;
-use crate::session::paths::LatchHome;
-
-pub(crate) fn refresh_directories(home: &LatchHome, sessions: &mut [SessionSummary]) {
-    let Ok(live) = crate::engine::list(home) else {
-        return;
-    };
-    for session in sessions
-        .iter_mut()
-        .filter(|session| session.state == "running")
-    {
-        if let Some(info) = live.iter().find(|info| info.id == session.id) {
-            if let Some(cwd) = process_directory(info.pane_pid) {
-                session.cwd = cwd;
-            }
-        }
-    }
-}
-
 #[cfg(target_os = "macos")]
-fn process_directory(pid: i32) -> Option<PathBuf> {
+pub(super) fn process_directory(pid: i32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     if pid <= 1 {
         return None;
@@ -59,14 +38,14 @@ fn process_directory(pid: i32) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn process_directory(pid: i32) -> Option<PathBuf> {
+pub(super) fn process_directory(pid: i32) -> Option<PathBuf> {
     (pid > 1)
         .then(|| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
         .flatten()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn process_directory(_pid: i32) -> Option<PathBuf> {
+pub(super) fn process_directory(_pid: i32) -> Option<PathBuf> {
     None
 }
 
