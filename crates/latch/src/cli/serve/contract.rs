@@ -1,5 +1,5 @@
 //! Generated from `schemas/remote-access/v2/*.schema.json`; do not edit by hand.
-//! Canonical schema set SHA-256: 23941267fd5187e7c09faf5ef08af70aa31082abdd7e768a37e571c4d883d572
+//! Canonical schema set SHA-256: 5d62f01d5ba76b5c4ec1a3659465000f09692f0938423b24be1d3ef03c26eff9
 
 use serde::{Deserialize, Serialize};
 

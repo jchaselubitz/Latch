@@ -30,7 +30,7 @@ pub(crate) mod saved_chat;
 /// Local discovery for chats whose most recent terminal has ended.
 pub fn list_saved_chats(home: &LatchHome) -> anyhow::Result<crate::cli::serve::SavedChatList> {
     Ok(crate::cli::serve::SavedChatList {
-        chats: saved_chat::list(home, saved_chat::Scope::Host)?,
+        chats: saved_chat::list(home)?,
     })
 }
 
@@ -1025,6 +1025,26 @@ fn find_remote_session(
     home: &LatchHome,
     request_id: &str,
 ) -> anyhow::Result<Option<RemoteSession>> {
+    find_session_by_external_run(home, request_id, &[MOBILE_SOURCE_KIND])
+}
+
+fn find_resumed_session(
+    home: &LatchHome,
+    request_id: &str,
+) -> anyhow::Result<Option<RemoteSession>> {
+    // Older versions used the mobile source for resumed generations.
+    find_session_by_external_run(
+        home,
+        request_id,
+        &[saved_chat::RESUME_SOURCE_KIND, MOBILE_SOURCE_KIND],
+    )
+}
+
+fn find_session_by_external_run(
+    home: &LatchHome,
+    request_id: &str,
+    source_kinds: &[&str],
+) -> anyhow::Result<Option<RemoteSession>> {
     for id in home.session_ids()? {
         let paths = home.session(&id);
         // A session directory without readable metadata is either mid-creation
@@ -1032,7 +1052,7 @@ fn find_remote_session(
         let Ok(meta) = meta::read(&paths) else {
             continue;
         };
-        if meta.source.kind != MOBILE_SOURCE_KIND
+        if !source_kinds.contains(&meta.source.kind.as_str())
             || meta.source.external_run_id.as_deref() != Some(request_id)
         {
             continue;
@@ -1238,7 +1258,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_saved_chat_is_discoverable_on_host_and_by_its_pairing() {
+    fn removed_saved_chat_is_discoverable_on_the_host() {
         let (_temp, home, cwd) = home();
         let mut original = claude_request(&home, &cwd);
         original.device = Some("original-phone".to_owned());
@@ -1276,15 +1296,6 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("native history"));
-        assert_eq!(
-            saved_chat::list(&home, saved_chat::Scope::Pairing("original-phone")).unwrap(),
-            local,
-        );
-        assert!(
-            saved_chat::list(&home, saved_chat::Scope::Pairing("different-phone"))
-                .unwrap()
-                .is_empty()
-        );
     }
 
     #[test]
@@ -1308,20 +1319,7 @@ mod tests {
         .unwrap();
 
         assert!(saved_chat::observe(&home, &session, "claude", Some(native_id), &source).unwrap());
-        assert!(matches!(
-            saved_chat::status(
-                &home,
-                &original.request_id,
-                saved_chat::Scope::Pairing("different-phone")
-            ),
-            Err(saved_chat::ResumeError::Unknown)
-        ));
-        let status = saved_chat::status(
-            &home,
-            &original.request_id,
-            saved_chat::Scope::Pairing("original-phone"),
-        )
-        .unwrap();
+        let status = saved_chat::status(&home, &original.request_id).unwrap();
         assert_eq!(status.target.unwrap().native_id, native_id);
 
         assert!(saved_chat::observe(
@@ -1333,12 +1331,7 @@ mod tests {
         )
         .unwrap());
         assert!(saved_chat::observe(&home, &session, "claude", Some(native_id), &source).unwrap());
-        let status = saved_chat::status(
-            &home,
-            &original.request_id,
-            saved_chat::Scope::Pairing("original-phone"),
-        )
-        .unwrap();
+        let status = saved_chat::status(&home, &original.request_id).unwrap();
         assert!(status.target.is_none());
         assert!(!status.can_resume);
 

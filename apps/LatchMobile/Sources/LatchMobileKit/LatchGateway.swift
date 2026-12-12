@@ -178,7 +178,7 @@ public actor LatchGateway {
         return try await request(method: "POST", path: "/v2/sessions", body: body)
     }
 
-    /// Discovers stopped chats owned by this control-grant pairing.
+    /// Discovers stopped chats on a host paired with a control grant.
     public func savedChats() async throws -> SavedChatList {
         try await require(.savedChats)
         return try await get(path: "/v2/saved-chats")

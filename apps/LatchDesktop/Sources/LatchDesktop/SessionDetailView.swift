@@ -25,7 +25,7 @@ struct SessionDetailView: View {
                         sessionID: session.id,
                         isEnabled: store.canOpen(session.state)
                     )
-                } else {
+                } else if store.showsResume(session.id, state: session.state) {
                     ResumeSessionButton(store: store, sessionID: session.id)
                 }
 

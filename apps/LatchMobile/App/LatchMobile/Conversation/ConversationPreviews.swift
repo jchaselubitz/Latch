@@ -5,9 +5,10 @@ import SwiftUI
 
 /// View-state previews for the chat screen: one per `ConversationViewState`.
 ///
-/// Items are decoded from wire JSON, the same way the socket receives them,
-/// so a preview cannot show a shape the contract does not allow. The prose is
-/// abbreviated from the captured fixture corpus.
+/// The synthetic conversations live in `PreviewConversations.json`, which
+/// Overlord Mobile can load too. Items there are wire JSON, decoded the same
+/// way the socket receives them, so a preview cannot show a shape the contract
+/// does not allow. The prose is abbreviated from the captured fixture corpus.
 enum ConversationPreviewFixtures {
     static func content(_ viewState: ConversationViewState, envelopes: Bool = false) -> ConversationScreenContent {
         let items: [ConversationItem]
@@ -24,27 +25,25 @@ enum ConversationPreviewFixtures {
             canSend = viewState != .loading
             sendReason = viewState == .loading ? "Waiting for conversation state" : nil
         case .ready:
-            items = envelopes ? envelopeConversation : conversation
-            operations = envelopes ? [] : [
-                ConversationOperation(id: "op-1", text: "retry this", operationEpoch: "e", status: .refused, reason: "The agent is working; try again when it is idle."),
-                ConversationOperation(id: "op-2", text: "and this", operationEpoch: "e", status: .ambiguous, reason: "The Mac did not confirm delivery."),
-            ]
+            items = envelopes ? file.conversations.envelopes : conversation
+            operations = envelopes ? [] : file.ready.operations.map {
+                ConversationOperation(id: $0.id, text: $0.text, operationEpoch: "e", status: $0.status, reason: $0.reason)
+            }
         case .working:
-            items = conversation + [tool("t9", 20, name: "Bash", status: "running")]
+            items = conversation + file.working.appended
             canSend = false
             sendReason = "agent is working"
         case .awaitingInput:
             // One earlier request settled after this phone's answer was
             // refused; the pending one shows only a marker in the transcript.
-            items = conversation + [
-                request("r0", 18, requestId: "req-0", status: "dismissed"),
-                request("r1", 20, requestId: "req-1"),
-            ]
-            pending = "req-1"
-            attempts = [ConversationResolveAttempt(
-                id: "op-r0", requestId: "req-0", choice: "Yes", status: .refused,
-                reason: "the requested prompt is no longer visible"
-            )]
+            items = conversation + file.awaitingInput.appended
+            pending = file.awaitingInput.pendingRequest
+            attempts = file.awaitingInput.resolveAttempts.map {
+                ConversationResolveAttempt(
+                    id: $0.id, requestId: $0.requestId, choice: $0.choice,
+                    status: $0.status == "refused" ? .refused : .sending, reason: $0.reason
+                )
+            }
             canSend = false
             sendReason = "resolve the pending request first"
         case .interrupted:
@@ -65,10 +64,9 @@ enum ConversationPreviewFixtures {
             items: items, state: state, operations: operations, resolveAttempts: attempts
         )
         return ConversationScreenContent(
-            queued: viewState == .working ? [
-                ConversationQueuedMessage(id: "q-1", text: "Also run the migration tests once that passes."),
-                ConversationQueuedMessage(id: "q-2", text: "Then open a PR.", failure: "This message was already delivered."),
-            ] : [],
+            queued: viewState == .working ? file.working.queued.map {
+                ConversationQueuedMessage(id: $0.id, text: $0.text, failure: $0.failure)
+            } : [],
             steerableTurnID: viewState == .working ? "turn-1" : nil,
             viewState: viewState,
             transcript: transcript,
@@ -88,91 +86,64 @@ enum ConversationPreviewFixtures {
         )
     }
 
-    static var conversation: [ConversationItem] {
-        [
-            message("u1", 1, role: "user", text: "the desktop app says it has paired, but the phone says the connection closed. Expected?"),
-            message("a1", 2, role: "assistant", text: """
-            Found it. The backend's startup log is unambiguous:
+    static var conversation: [ConversationItem] { file.conversations.standard }
 
-            ```
-            [webapp] web server listening on :::8080
-            ```
+    private static let file: File = {
+        let url = Bundle.main.url(forResource: "PreviewConversations", withExtension: "json")!
+        return try! JSONDecoder().decode(File.self, from: Data(contentsOf: url))
+    }()
 
-            - `:::8080` means it **is** bound dual-stack, so binding was never the problem.
-            - The port it listens on is **8080**, not **4310**.
+    private struct File: Decodable {
+        struct Conversations: Decodable {
+            let standard: [ConversationItem]
+            /// Harness markup the agent files as user turns, as it arrives:
+            /// each is drawn as a card, never as raw tags in the person's
+            /// bubble.
+            let envelopes: [ConversationItem]
+        }
 
-            ## The fix
+        struct Ready: Decodable {
+            struct Operation: Decodable {
+                let id: String
+                let text: String
+                let status: ConversationOperationStatus
+                let reason: String?
+            }
 
-            | Service | Variable | Value |
-            | --- | --- | --- |
-            | gateway | `BACKEND_URL` | `:8080` |
+            let operations: [Operation]
+        }
 
-            ```bash
-            node -e "fetch('http://backend.example.internal:8080/').then(r=>console.log('OK',r.status)).catch(e=>console.error('ERR',e.cause?.code||e))"
-            ```
-            """),
-            tool("t1", 3, name: "Read"),
-            tool("t2", 4, name: "Read"),
-            tool("t3", 5, name: "Bash", status: "failed", summary: "Exit code 1"),
-            message("a2", 6, role: "assistant", text: "Both files read. Want me to re-check the deploy logs once you've redeployed?"),
-            message("u2", 7, role: "user", text: "yes please", status: "submitted"),
-        ]
-    }
+        struct Working: Decodable {
+            struct Queued: Decodable {
+                let id: String
+                let text: String
+                let failure: String?
+            }
 
-    /// Harness markup the agent files as user turns, as it arrives: each is
-    /// drawn as a card, never as raw tags in the person's bubble.
-    static var envelopeConversation: [ConversationItem] {
-        [
-            message("e1", 1, role: "user", text: "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>"),
-            message("e2", 2, role: "user", text: "<local-command-stdout>Set model to opus</local-command-stdout>"),
-            message("e3", 3, role: "user", text: "split the refactor into three forks and run them in the background"),
-            tool("t1", 4, name: "Agent", status: "running", summary: "P6b fork C: shifts/orders/ranges"),
-            tool("t2", 5, name: "mcp__issue-tracker__create_comment", summary: "Posted progress"),
-            message("e4", 6, role: "user", text: """
-            <task-notification>
-            <task-id>a753f1967a1f2b6d3</task-id>
-            <tool-use-id>toolu_018ig2PzS7YeFtNz8K1zGKKA</tool-use-id>
-            <output-file>/private/tmp/tasks/a753f1967a1f2b6d3.output</output-file>
-            <status>failed</status>
-            <summary>Agent "P6b fork C: shifts/orders/ranges" failed: Agent terminated early due to an API error: You've hit your session limit · resets 4pm (error type rate_limit, HTTP 429)</summary>
-            <note>A task-notification fires each time this agent stops with no live background children of its own.</note>
-            <result>Fork C: shifts/orders/stats range pickers, hydration, lead chip, routes (items 1-11).</result>
-            </task-notification>
-            """),
-            message("a1", 7, role: "assistant", text: "Fork C hit the session limit. I'll restart it after the reset."),
-            message("e5", 8, role: "user", text: """
-            <task-notification>
-            <task-id>br0hdlnq7</task-id>
-            <status>completed</status>
-            <summary>Background command "Run the test suite" completed (exit code 0)</summary>
-            </task-notification>
-            """),
-            message("e6", 9, role: "user", text: "<teammate-message teammate_id=\"researcher\" summary=\"Root cause found\">The range picker reads the stale store; see `RangeStore.swift:42`.</teammate-message>"),
-            message("e7", 10, role: "user", text: "<bash-input>git status --short</bash-input><bash-stdout> M Sources/RangeStore.swift</bash-stdout><bash-stderr></bash-stderr>"),
-        ]
-    }
+            let appended: [ConversationItem]
+            let queued: [Queued]
+        }
 
-    private static func message(_ id: String, _ ordinal: Int, role: String, text: String, status: String = "complete") -> ConversationItem {
-        item(id, ordinal, ["type": "message", "role": role, "text": text, "status": status])
-    }
+        /// One earlier request settled after this phone's answer was refused;
+        /// the pending one shows only a marker in the transcript.
+        struct AwaitingInput: Decodable {
+            struct Attempt: Decodable {
+                let id: String
+                let requestId: String
+                let choice: String
+                let status: String
+                let reason: String?
+            }
 
-    private static func tool(_ id: String, _ ordinal: Int, name: String, status: String = "succeeded", summary: String = "completed") -> ConversationItem {
-        item(id, ordinal, ["type": "tool", "name": name, "summary": summary, "status": status])
-    }
+            let appended: [ConversationItem]
+            let pendingRequest: String
+            let resolveAttempts: [Attempt]
+        }
 
-    private static func request(_ id: String, _ ordinal: Int, requestId: String, status: String = "pending") -> ConversationItem {
-        item(id, ordinal, [
-            "type": "request",
-            "requestId": requestId,
-            "requestType": "permission",
-            "prompt": "Allow Bash to run `cargo test -p latch`?",
-            "choices": ["Yes", "Yes, and don't ask again", "No"],
-            "status": status,
-        ])
-    }
-
-    private static func item(_ id: String, _ ordinal: Int, _ kind: [String: Any]) -> ConversationItem {
-        decode(["id": id, "ordinal": ordinal, "createdAt": "2026-09-21T00:00:00Z", "kind": kind])
+        let conversations: Conversations
+        let ready: Ready
+        let working: Working
+        let awaitingInput: AwaitingInput
     }
 
     private static func state(pendingRequest: String?) -> ConversationState {

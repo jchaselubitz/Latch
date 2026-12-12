@@ -30,19 +30,25 @@ struct ResumeSessionButton: View {
     let sessionID: String
 
     var body: some View {
-        Button {
-            Task { await store.resume(sessionID) }
-        } label: {
-            Label(
-                store.resumingSessionIDs.contains(sessionID) ? "Resuming…" : "Resume Chat",
-                systemImage: "arrow.clockwise"
-            )
-            .frame(maxWidth: .infinity)
+        let isResuming = store.resumingSessionIDs.contains(sessionID)
+        let isEnabled = store.canResume(sessionID)
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                Task { await store.resume(sessionID) }
+            } label: {
+                Label(isResuming ? "Resuming…" : "Resume Chat", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity)
+            }
+            .latchProminentButtonStyle()
+            .controlSize(.large)
+            .disabled(!isEnabled)
+
+            if !isEnabled && !isResuming {
+                Text(store.resumeExplanation(sessionID))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
-        .latchProminentButtonStyle()
-        .controlSize(.large)
-        .disabled(!store.canResume(sessionID))
-        .help(store.resumeExplanation(sessionID))
     }
 }
 

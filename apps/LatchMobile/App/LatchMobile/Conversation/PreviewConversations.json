@@ -1,0 +1,285 @@
+{
+  "conversations": {
+    "standard": [
+      {
+        "id": "u1",
+        "ordinal": 1,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "user",
+          "text": "the desktop app says it has paired, but the phone says the connection closed. Expected?",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "a1",
+        "ordinal": 2,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "assistant",
+          "text": "Found it. The backend's startup log is unambiguous:\n\n```\n[webapp] web server listening on :::8080\n```\n\n- `:::8080` means it **is** bound dual-stack, so binding was never the problem.\n- The port it listens on is **8080**, not **4310**.\n\n## The fix\n\n| Service | Variable | Value |\n| --- | --- | --- |\n| gateway | `BACKEND_URL` | `:8080` |\n\n```bash\nnode -e \"fetch('http://backend.example.internal:8080/').then(r=>console.log('OK',r.status)).catch(e=>console.error('ERR',e.cause?.code||e))\"\n```",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "t1",
+        "ordinal": 3,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "tool",
+          "name": "Read",
+          "summary": "completed",
+          "status": "succeeded"
+        }
+      },
+      {
+        "id": "t2",
+        "ordinal": 4,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "tool",
+          "name": "Read",
+          "summary": "completed",
+          "status": "succeeded"
+        }
+      },
+      {
+        "id": "t3",
+        "ordinal": 5,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "tool",
+          "name": "Bash",
+          "summary": "Exit code 1",
+          "status": "failed"
+        }
+      },
+      {
+        "id": "a2",
+        "ordinal": 6,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "assistant",
+          "text": "Both files read. Want me to re-check the deploy logs once you've redeployed?",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "u2",
+        "ordinal": 7,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "user",
+          "text": "yes please",
+          "status": "submitted"
+        }
+      }
+    ],
+    "envelopes": [
+      {
+        "id": "e1",
+        "ordinal": 1,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "user",
+          "text": "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "e2",
+        "ordinal": 2,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "user",
+          "text": "<local-command-stdout>Set model to opus</local-command-stdout>",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "e3",
+        "ordinal": 3,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "user",
+          "text": "split the refactor into three forks and run them in the background",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "t1",
+        "ordinal": 4,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "tool",
+          "name": "Agent",
+          "summary": "P6b fork C: shifts/orders/ranges",
+          "status": "running"
+        }
+      },
+      {
+        "id": "t2",
+        "ordinal": 5,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "tool",
+          "name": "mcp__issue-tracker__create_comment",
+          "summary": "Posted progress",
+          "status": "succeeded"
+        }
+      },
+      {
+        "id": "e4",
+        "ordinal": 6,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "user",
+          "text": "<task-notification>\n<task-id>a753f1967a1f2b6d3</task-id>\n<tool-use-id>toolu_018ig2PzS7YeFtNz8K1zGKKA</tool-use-id>\n<output-file>/private/tmp/tasks/a753f1967a1f2b6d3.output</output-file>\n<status>failed</status>\n<summary>Agent \"P6b fork C: shifts/orders/ranges\" failed: Agent terminated early due to an API error: You've hit your session limit · resets 4pm (error type rate_limit, HTTP 429)</summary>\n<note>A task-notification fires each time this agent stops with no live background children of its own.</note>\n<result>Fork C: shifts/orders/stats range pickers, hydration, lead chip, routes (items 1-11).</result>\n</task-notification>",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "a1",
+        "ordinal": 7,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "assistant",
+          "text": "Fork C hit the session limit. I'll restart it after the reset.",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "e5",
+        "ordinal": 8,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "user",
+          "text": "<task-notification>\n<task-id>br0hdlnq7</task-id>\n<status>completed</status>\n<summary>Background command \"Run the test suite\" completed (exit code 0)</summary>\n</task-notification>",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "e6",
+        "ordinal": 9,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "user",
+          "text": "<teammate-message teammate_id=\"researcher\" summary=\"Root cause found\">The range picker reads the stale store; see `RangeStore.swift:42`.</teammate-message>",
+          "status": "complete"
+        }
+      },
+      {
+        "id": "e7",
+        "ordinal": 10,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "message",
+          "role": "user",
+          "text": "<bash-input>git status --short</bash-input><bash-stdout> M Sources/RangeStore.swift</bash-stdout><bash-stderr></bash-stderr>",
+          "status": "complete"
+        }
+      }
+    ]
+  },
+  "ready": {
+    "operations": [
+      {
+        "id": "op-1",
+        "text": "retry this",
+        "status": "refused",
+        "reason": "The agent is working; try again when it is idle."
+      },
+      {
+        "id": "op-2",
+        "text": "and this",
+        "status": "ambiguous",
+        "reason": "The Mac did not confirm delivery."
+      }
+    ]
+  },
+  "working": {
+    "appended": [
+      {
+        "id": "t9",
+        "ordinal": 20,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "tool",
+          "name": "Bash",
+          "summary": "completed",
+          "status": "running"
+        }
+      }
+    ],
+    "queued": [
+      {
+        "id": "q-1",
+        "text": "Also run the migration tests once that passes."
+      },
+      {
+        "id": "q-2",
+        "text": "Then open a PR.",
+        "failure": "This message was already delivered."
+      }
+    ]
+  },
+  "awaitingInput": {
+    "appended": [
+      {
+        "id": "r0",
+        "ordinal": 18,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "request",
+          "requestId": "req-0",
+          "requestType": "permission",
+          "prompt": "Allow Bash to run `cargo test -p latch`?",
+          "choices": [
+            "Yes",
+            "Yes, and don't ask again",
+            "No"
+          ],
+          "status": "dismissed"
+        }
+      },
+      {
+        "id": "r1",
+        "ordinal": 20,
+        "createdAt": "2026-09-21T00:00:00Z",
+        "kind": {
+          "type": "request",
+          "requestId": "req-1",
+          "requestType": "permission",
+          "prompt": "Allow Bash to run `cargo test -p latch`?",
+          "choices": [
+            "Yes",
+            "Yes, and don't ask again",
+            "No"
+          ],
+          "status": "pending"
+        }
+      }
+    ],
+    "pendingRequest": "req-1",
+    "resolveAttempts": [
+      {
+        "id": "op-r0",
+        "requestId": "req-0",
+        "choice": "Yes",
+        "status": "refused",
+        "reason": "the requested prompt is no longer visible"
+      }
+    ]
+  }
+}

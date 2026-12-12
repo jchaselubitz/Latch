@@ -572,11 +572,7 @@ fn capture_record(
         bail!("conversation hook belongs to unknown Latch session {id}");
     }
     if let Some(source) = binding_from_record(object) {
-        let agent_session_id = object
-            .get("session_id")
-            .or_else(|| object.get("sessionId"))
-            .or_else(|| object.get("conversation_id"))
-            .and_then(Value::as_str);
+        let agent_session_id = native_id_from_record(object);
         if !crate::cli::create::saved_chat::observe(home, id, connector, agent_session_id, &source)?
         {
             return Ok(());
@@ -605,7 +601,15 @@ fn capture_record(
     Ok(())
 }
 
-fn binding_from_record(object: &serde_json::Map<String, Value>) -> Option<PathBuf> {
+pub(crate) fn native_id_from_record(object: &serde_json::Map<String, Value>) -> Option<&str> {
+    object
+        .get("session_id")
+        .or_else(|| object.get("sessionId"))
+        .or_else(|| object.get("conversation_id"))
+        .and_then(Value::as_str)
+}
+
+pub(crate) fn binding_from_record(object: &serde_json::Map<String, Value>) -> Option<PathBuf> {
     [
         "transcript_path",
         "thread_path",

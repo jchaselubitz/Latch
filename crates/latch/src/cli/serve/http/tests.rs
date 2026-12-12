@@ -12,12 +12,17 @@ fn every_registered_handler_comes_from_the_shared_route_table() {
 }
 
 #[tokio::test]
-async fn saved_chat_resume_requires_control_and_an_original_pairing() {
+async fn saved_chat_resume_requires_control_and_a_pairing() {
     let harness = harness().await;
     let path = "/v2/saved-chats/2f1c8a0e-6a1b-4f7e-9d2c-5b8e7a6c4d31/resume";
-    for method in ["GET", "POST"] {
-        let (denied, _) = send(&harness, method, path, Some("interact"), "").await;
-        assert_eq!(denied, 403);
+    let body = r#"{"requestId":"47bfd1dc-fc35-4c0c-9036-aaa62cf799de"}"#;
+    for (method, body) in [("GET", ""), ("POST", body)] {
+        for grant in ["observe", "interact"] {
+            let (denied, _) = send(&harness, method, path, Some(grant), body).await;
+            assert_eq!(denied, 403);
+        }
+        let (unpaired, _) = send(&harness, method, path, Some("control"), body).await;
+        assert_eq!(unpaired, 404);
     }
     let (missing, result) = send_as_device(&harness, "GET", path, "other-phone", "").await;
     assert_eq!(missing, 404);

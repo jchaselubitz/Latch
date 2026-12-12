@@ -202,11 +202,19 @@ pub fn remove(request: RemoveRequest) -> anyhow::Result<RemoveReport> {
         }
         engine::kill_session(&request.home, &id)?;
     }
-    request.home.session(&id).remove()?;
+    remove_session_files(&request.home, &id)?;
     Ok(RemoveReport {
         id: id.to_string(),
         removed: true,
     })
+}
+
+fn remove_session_files(home: &LatchHome, id: &SessionId) -> anyhow::Result<()> {
+    if let Err(error) = super::create::saved_chat::preserve_before_remove(home, id) {
+        eprintln!("latch: cannot preserve saved chat for {id}: {error}");
+    }
+    home.session(id).remove()?;
+    Ok(())
 }
 
 /// Rename request.
@@ -331,7 +339,7 @@ pub fn prune(options: PruneOptions) -> anyhow::Result<PruneReport> {
             if info.is_some() {
                 engine::kill_session(&options.home, &id)?;
             }
-            options.home.session(&id).remove()?;
+            remove_session_files(&options.home, &id)?;
         }
     }
     reclaimed.sort();

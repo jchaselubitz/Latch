@@ -90,11 +90,11 @@
         },
         "savedChats": {
           "type": "boolean",
-          "description": "Discover stopped saved chats owned by the active control-grant pairing. Absence means unavailable."
+          "description": "Paired control devices can discover stopped saved chats on the host. Absence means unavailable."
         },
         "savedChatResume": {
           "type": "boolean",
-          "description": "Read device-owned saved chat status and request exact resume at the control grant. Per-chat canResume requires a qualified installed harness and verified history."
+          "description": "Paired control devices can read host saved chat status and request exact resume. Per-chat canResume requires a qualified installed harness and verified history."
         },
         "stopSession": {
           "type": "boolean",

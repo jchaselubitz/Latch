@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		ABCDEF0123456789ABCD0502 /* PreviewConversations.json in Resources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0501 /* PreviewConversations.json */; };
 		ABCDEF0123456789ABCD0015 /* LatchMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0010 /* LatchMobileApp.swift */; };
 		ABCDEF0123456789ABCD0016 /* SessionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0011 /* SessionsView.swift */; };
 		ABCDEF0123456789ABCD0111 /* ChatUnavailableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0110 /* ChatUnavailableView.swift */; };
@@ -84,6 +85,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		ABCDEF0123456789ABCD0501 /* PreviewConversations.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = PreviewConversations.json; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0003 /* Latch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Latch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		ABCDEF0123456789ABCD0010 /* LatchMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LatchMobileApp.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0011 /* SessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionsView.swift; sourceTree = "<group>"; };
@@ -225,6 +227,7 @@
 				ABCDEF0123456789ABCD00F0 /* ConversationAttachmentViews.swift */,
 				ABCDEF0123456789ABCD007F /* ConversationNotices.swift */,
 				ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */,
+				ABCDEF0123456789ABCD0501 /* PreviewConversations.json */,
 			);
 			path = Conversation;
 			sourceTree = "<group>";
@@ -364,6 +367,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				ABCDEF0123456789ABCD001D /* Assets.xcassets in Resources */,
+				ABCDEF0123456789ABCD0502 /* PreviewConversations.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -480,6 +484,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				EXCLUDED_SOURCE_FILE_NAMES = PreviewConversations.json;
 				GCC_NO_COMMON_BLOCKS = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = NO;

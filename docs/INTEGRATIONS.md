@@ -105,58 +105,82 @@ PATH, declare it and let Latch build the shell wrapper:
 
 ### Saved freeform chat resume
 
-A native harness joining the paired freeform chat surface declares its resume
-status and evidence. To advertise support, prove all of the following using the
-installed version:
+Latch registers Claude Code and Codex agent sessions launched by Desktop, the
+CLI, Overlord, or a paired device. Existing terminals can recover a saved chat
+from an exact native conversation ID and transcript path in their stored
+conversation binding. Plain shells have no saved chat.
 
-- Capture an exact native ID and transcript source from the launched process.
-  Record ambiguity if that terminal later witnesses another identity.
-- Use adapter-owned argv to resume that exact ID in the original working
-  directory. A missing path, replaced worktree, missing transcript or unknown
-  identity must refuse the request.
-- Pass the close-and-resume fixture. End and remove the first terminal, restart
-  the gateway/client, confirm the same native ID in the new terminal, restore
-  the old message through the Hub and observe a new response.
+- The launch observer must capture the exact native ID and transcript path.
+  A terminal that reports a second identity or transcript is ambiguous.
+  Codex's plain rollout and its same-path `.zst` sibling identify the same
+  transcript.
+- Resume uses adapter-owned arguments and the original working directory.
+  The original path must exist, resolve to itself and be a directory. A
+  directory recreated at the same path is valid. A symlink redirecting that
+  path, missing history or unknown identity makes resume unavailable.
+- The close-and-resume fixture verifies the native ID after the old terminal
+  is removed, checks that the Hub restores earlier messages, and observes a
+  follow-up response.
 
-A paired client discovers `endpoints.savedChatResume`. When available,
-`GET /v2/saved-chats/{chatId}/resume` returns the owning device's original
-target and current terminal. `canResume` is true only for an ended terminal
-with recoverable history and a qualified installed version. The chat ID is
-the original gateway create request ID.
+A paired client discovers `endpoints.savedChatResume`. With a control grant,
+`GET /v2/saved-chats/{chatId}/resume` returns the original target and current
+terminal. `canResume` requires a confirmed stopped terminal, recoverable
+history and a supported installed harness version. For sessions created by the
+gateway, the chat ID is the original create request ID. Other chat IDs are
+assigned by the host and available in the catalog.
 
-`POST /v2/saved-chats/{chatId}/resume` accepts only a UUID `requestId` for the
-operation. Both methods require the original device and control grant. Use
-the same operation ID after a lost response. Latch records the acceptance
-before dispatch and refuses a second launch while an accepted outcome is
-unresolved. Overlord Compose checks `verified` against its saved target and waits
-for restored Hub history before it exposes the replacement terminal as the
-same chat. Native identity metadata contains no transcript content.
+`POST /v2/saved-chats/{chatId}/resume` accepts a UUID `requestId` for the
+operation. Any paired device with a control grant can read status and resume
+any saved chat on that host. Use the same operation ID after a lost response.
+Latch persists acceptance before launch and refuses a second launch while an
+accepted outcome is unresolved. The launch observer verifies the replacement
+terminal against the original native ID and transcript. Overlord Compose
+checks that identity against its saved target and waits for restored Hub
+history before showing the replacement terminal as the same chat.
 
-Latch Desktop and the host CLI discover stopped chats even after their terminal
-records are removed. Run `latch saved-chats` to find a chat ID, then
-`latch resume <chat-id>` to resume it and attach to the new terminal. For
-automation, `--json` returns the verified replacement terminal and
-`--request-id <uuid>` lets the caller recover the same operation.
+Latch Desktop and the host CLI discover stopped chats across launchers, even
+after registered terminals are removed. Run `latch saved-chats` to find a chat
+ID, then `latch resume <chat-id>` to resume it and attach. For automation,
+`--json` returns the verified replacement terminal and `--request-id <uuid>`
+lets the caller recover the same operation.
 
 A paired client that discovers `endpoints.savedChats` can use
-`GET /v2/saved-chats` to list stopped chats from its own control-grant pairing.
-The list includes display metadata and availability without the native ID or
-transcript path. Latch Mobile asks before restarting a saved chat.
+`GET /v2/saved-chats` to list the host's stopped saved chats with a control
+grant. The catalog includes display metadata and availability. The status
+endpoint exposes the original native ID and working directory to the same
+grant. The transcript path is kept on the host. Latch Mobile asks before
+restarting a saved chat.
 
 #### Claude Code
 
-Supported on Claude Code 2.1.330. The launch-scoped observer supplies the
-SessionStart native ID and transcript path. The adapter uses
-`claude --resume <session-id>`. The fixture exercised a fresh paired-device
-launch, exact resume after removing the old terminal and restarting the
-gateway, restored Hub history, and a Hub follow-up.
+Supported on Claude Code 2.1.330 and newer, subject to a blocklist for known
+broken versions. Latch compares numeric version components. The launch-scoped
+observer supplies the SessionStart native ID and transcript path, and the
+adapter invokes `claude --resume <session-id>`.
+
+The live fixture passed with Claude Code 2.1.346 for a phone-created session
+and an Overlord launch manifest. It recreated the working directory at the
+same path, restarted the gateway, resumed through a second control pairing,
+and verified the original conversation and a follow-up through the Hub.
 
 #### Codex CLI
 
-Unverified for saved freeform chat. Codex 0.171.0 accepted
-`codex resume <thread-id>` and displayed prior terminal history. Qualification
-could not confirm the resumed observer binding and a complete Hub round trip
-on this version. The gateway does not offer Codex resume.
+Supported on Codex CLI 0.177.3 and newer, subject to a blocklist for known
+broken versions. Latch reopens the exact thread with `codex resume <thread-id>`
+using its private app-server observer to bind the new terminal and replay
+its Conversation Hub history. On a graceful stop, Latch waits for the private server
+to exit and release the thread's writer lock.
+
+Latch checks the original `rollout-*.jsonl` first. If it is missing, Latch
+reads the same-path `.jsonl.zst` sibling in memory. It checks up to 8 MiB of
+decoded history for the original thread ID and a prior user turn. This check
+leaves the archive intact. In live testing, Codex itself restored the
+original `.jsonl` and removed the compressed file during resume, before the
+follow-up turn. [Codex rollout compression source](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/rollout/src/compression.rs)
+
+Live Codex 0.177.3 qualification used plain and compressed history. Both
+cases verified the same native thread ID after a gateway restart, restored
+earlier Hub messages, and received a follow-up reply through the Hub.
 
 #### Cursor
 
@@ -181,7 +205,14 @@ agent. It uses an empty scratch checkout and two short model requests.
 ```sh
 cargo build -p latch -p latchd
 node scripts/verify-saved-chat-resume.mjs claude target/debug/latch "$OVERLORD_TMPDIR"
+node scripts/verify-saved-chat-resume.mjs codex target/debug/latch "$OVERLORD_TMPDIR" mobile plain
+node scripts/verify-saved-chat-resume.mjs codex target/debug/latch "$OVERLORD_TMPDIR" mobile compressed
 ```
+
+Choose `overlord` or `desktop` in the launcher argument to exercise a host
+launch manifest. The compressed case requires Node 22.15 or newer with zstd
+support. The Codex fixture uses an isolated Codex home and copies file-based
+authentication when present. [Node.js zstd API](https://nodejs.org/download/release/latest-jod/docs/api/zlib.html#zlibzstdcompresssyncbuffer-options)
 
 ### Create at most once: `--request-id`
 

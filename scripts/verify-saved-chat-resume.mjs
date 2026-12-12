@@ -2,15 +2,20 @@
 // signed-in native CLI. Makes two short model requests.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
+import * as zlib from 'node:zlib';
 
-const [agent, binary, scratch] = process.argv.slice(2);
-assert(['claude', 'codex'].includes(agent) && binary && scratch,
-  'Usage: node scripts/verify-saved-chat-resume.mjs claude|codex /path/to/latch /path/to/scratch');
-const root = mkdtempSync(resolve(scratch, 'saved-chat-'));
+const [agent, binary, scratch, launcher = 'mobile', storage = 'plain'] = process.argv.slice(2);
+assert(['claude', 'codex'].includes(agent) && binary && scratch && ['mobile', 'desktop', 'overlord'].includes(launcher) &&
+  (storage === 'plain' || (agent === 'codex' && storage === 'compressed')),
+  'Usage: node scripts/verify-saved-chat-resume.mjs claude|codex /path/to/latch /path/to/scratch [mobile|desktop|overlord] [plain|compressed]');
+const compressed = storage === 'compressed';
+assert(!compressed || typeof zlib.zstdCompressSync === 'function', 'Compressed fixture requires Node with zstd support');
+const root = realpathSync(mkdtempSync(resolve(scratch, 'saved-chat-')));
 const cwd = resolve(root, 'work');
 mkdirSync(cwd);
 const env = { ...process.env, LATCH_HOME: resolve(root, 'latch') };
@@ -25,6 +30,7 @@ const oldReply = 'LATCH_OLD_' + randomUUID().slice(0, 8);
 const newReply = 'LATCH_NEW_' + randomUUID().slice(0, 8);
 const tokenFile = resolve(root, 'token');
 const readyFile = resolve(root, 'ready');
+writeFileSync(tokenFile, randomBytes(32).toString('hex') + '\n', { mode: 0o600 });
 let gateway;
 let origin;
 let token;
@@ -36,10 +42,15 @@ function local(...args) {
 function launchGateway() {
   rmSync(readyFile, { force: true });
   gateway = spawn(latch, ['serve', '--bind', '127.0.0.1:0', '--token-file', tokenFile, '--ready-file', readyFile],
-    { env, cwd, stdio: ['ignore', 'ignore', 'ignore'] });
+    { env, cwd, stdio: ['ignore', 'ignore', 'inherit'] });
 }
 async function awaitGateway() {
-  await until(() => existsSync(readyFile), 'gateway readiness');
+  await until(() => {
+    if (gateway.exitCode !== null || gateway.signalCode !== null) {
+      throw Error('Gateway exited before readiness: ' + (gateway.exitCode ?? gateway.signalCode));
+    }
+    return existsSync(readyFile);
+  }, 'gateway readiness');
   const readiness = JSON.parse(readFileSync(readyFile));
   origin = readiness.gatewayUrl ?? readiness.url ?? ('http://' + readiness.bind);
   token = readFileSync(tokenFile, 'utf8').trim();
@@ -79,10 +90,16 @@ async function trustEmptyWorkspace(session) {
   const attachError = resolve(root, 'attach-error');
   const command = 'env LATCH_HOME=' + quote(env.LATCH_HOME) + ' ' + quote(latch) +
     ' attach ' + session + ' 2>' + quote(attachError);
-  execFileSync('tmux', [...tmux, 'new-session', '-d', '-s', pane, '-c', cwd, '-x', '100', '-y', '25', command]);
+  execFileSync('tmux', [
+    ...tmux, 'new-session', '-d', '-s', pane, '-c', cwd, '-x', '100', '-y', '25', command,
+    ';', 'set-option', '-w', 'remain-on-exit', 'on'
+  ]);
   const screen = () => execFileSync('tmux', [...tmux, 'capture-pane', '-p', '-t', pane], { encoding: 'utf8' });
   const trustState = () => {
     const output = screen();
+    if (output.includes("Claude Code didn't start because this folder isn't trusted.")) {
+      throw Error('Claude Code rejected the scratch workspace trust confirmation.');
+    }
     if (output.includes('Quick safety check') && output.includes('No, exit')) {
       return /❯\s*Yes, I trust this folder/.test(output) ? 'claude-confirm' : 'claude-select';
     }
@@ -98,7 +115,13 @@ async function trustEmptyWorkspace(session) {
         press('Down');
         await until(() => trustState() === 'claude-confirm', 'selected scratch workspace trust', 5);
       }
+      if (trust.startsWith('claude-')) {
+        await sleep(250);
+        assert.equal(trustState(), 'claude-confirm', 'Claude workspace trust selection changed before confirmation');
+      }
       press('Enter');
+      // Let the TUI repaint before treating another selection as a new prompt.
+      await sleep(350);
       trust = await until(() => {
         const next = trustState();
         return next === 'ready' || (trust.startsWith('claude-') && next === 'claude-select') ? next : null;
@@ -155,19 +178,39 @@ function connect(session) {
       await until(() => this.sawReply(marker), 'Hub assistant response ' + marker, 70);
     },
     sawReply(marker) {
-      return [...items.values()].some(item => item.type === 'message' && item.role === 'assistant' && item.text.includes(marker));
+      return this.sawMessage('assistant', marker);
+    },
+    sawMessage(role, text) {
+      return [...items.values()].some(item => item.type === 'message' && item.role === role && item.text.includes(text));
     },
     close() { socket.close(); }
   };
 }
 
 try {
+  if (agent === 'codex') {
+    const auth = resolve(env.CODEX_HOME ?? resolve(homedir(), '.codex'), 'auth.json');
+    env.CODEX_HOME = resolve(root, 'codex');
+    mkdirSync(env.CODEX_HOME, { mode: 0o700 });
+    if (existsSync(auth)) {
+      writeFileSync(resolve(env.CODEX_HOME, 'auth.json'), readFileSync(auth), { mode: 0o600 });
+    }
+  }
   launchGateway();
   await awaitGateway();
   console.error('Gateway started for ' + agent);
-  const chatId = randomUUID();
-  const path = '/v2/saved-chats/' + chatId + '/resume';
-  const original = (await request('/v2/sessions', { body: { requestId: chatId, cwd, agent } })).session.id;
+  let chatId = randomUUID();
+  const catalog = '/v2/saved-chats';
+  const original = launcher === 'mobile'
+    ? (await request('/v2/sessions', { body: { requestId: chatId, cwd, agent } })).session.id
+    : JSON.parse(execFileSync(latch, ['create', '--manifest-file', '-', '--json'], {
+        env, cwd, encoding: 'utf8',
+        input: JSON.stringify({
+          format_version: 1,
+          launch: { argv: [agent], cwd, agent, size: { cols: 80, rows: 24 } },
+          display: { source: { kind: launcher, external_run_id: randomUUID() } }
+        })
+      })).session.id;
   sessionIDs.add(original);
   await trustEmptyWorkspace(original);
   const first = connect(original);
@@ -175,40 +218,58 @@ try {
     await first.reply(oldReply);
   } finally { first.close(); }
   console.error('Original response observed through the Hub');
-  const originalState = await until(async () => {
-    const state = await request(path);
-    return state.verified && state;
+  const observationPath = resolve(env.LATCH_HOME, 'saved-chats', 'observations', original + '.json');
+  const originalBinding = await until(() => {
+    return existsSync(observationPath) && JSON.parse(readFileSync(observationPath)).Bound;
   }, 'original native ID');
-  assert.equal(originalState.target.agent, agent);
-  assert.equal(originalState.target.cwd, cwd);
-  assert.equal(originalState.canResume, false);
-  assert.deepEqual((await request("/v2/saved-chats")).chats, []);
-  await request(path, { grant: 'interact', status: 403 });
-  await request(path, { device: 'another-phone', status: 404 });
-  await request(path, { body: { requestId: randomUUID() }, status: 409 });
+  const expectedTarget = { nativeId: originalBinding.native_id, cwd, agent };
+  assert.deepEqual((await request(catalog)).chats, []);
+  if (launcher === 'mobile') {
+    const activePath = '/v2/saved-chats/' + chatId + '/resume';
+    const originalState = await request(activePath);
+    assert.deepEqual(originalState.target, expectedTarget);
+    assert.equal(originalState.canResume, false);
+    assert.deepEqual(await request(activePath, { device: 'another-phone' }), originalState);
+    await request(activePath, { body: { requestId: randomUUID() }, status: 409 });
+  }
   await request('/v2/sessions/' + original + '/stop', { body: {} });
   execFileSync(latch, ['remove', original], { env, cwd });
   await stopGateway();
   launchGateway();
   await awaitGateway();
   console.error('Closed terminal removed and gateway restarted');
+  const [saved] = (await request(catalog)).chats;
+  if (launcher === 'mobile') assert.equal(saved.chatId, chatId);
+  chatId = saved.chatId;
+  const path = '/v2/saved-chats/' + chatId + '/resume';
+  await request(path, { grant: 'interact', status: 403 });
+  await request(path, { device: null, status: 404 });
+  await request(path, { body: { requestId: randomUUID() }, device: 'another-phone', grant: 'interact', status: 403 });
   const ended = await request(path);
   assert.equal(ended.canResume, true, ended.reason);
-  assert.deepEqual(ended.target, originalState.target);
-  const catalog = '/v2/saved-chats';
-  const [saved] = (await request(catalog)).chats;
-  assert.equal(saved.chatId, chatId);
+  assert.deepEqual(ended.target, expectedTarget);
   assert.equal(saved.sessionId, original);
   assert.equal(saved.canResume, true);
   assert.equal(saved.nativeId, undefined);
   assert.deepEqual(local('saved-chats', '--json').chats, [saved]);
-  assert.deepEqual((await request(catalog, { device: 'another-phone' })).chats, []);
+  assert.deepEqual((await request(catalog, { device: 'another-phone' })).chats, [saved]);
   await request(catalog, { grant: 'interact', status: 403 });
   await request(catalog, { device: null, status: 404 });
   // Rename only the freshly created fixture's transcript. Restore it even
   // if the assertion fails, so the host's native store stays consistent.
-  const observation = JSON.parse(readFileSync(resolve(env.LATCH_HOME, 'saved-chats', 'observations', original + '.json')));
-  const history = observation.Bound.history;
+  const history = originalBinding.history;
+  const archive = history + '.zst';
+  const compressFixtureHistory = () => {
+    const bytes = zlib.zstdCompressSync(readFileSync(history));
+    writeFileSync(archive, bytes, { flag: 'wx', mode: 0o600 });
+    rmSync(history);
+    return bytes;
+  };
+  if (compressed) {
+    const fixturePath = relative(realpathSync(env.CODEX_HOME), realpathSync(history));
+    assert.ok(fixturePath.startsWith('sessions/'),
+      'Compress only a rollout inside the fixture Codex home');
+  }
   const hiddenHistory = history + '.fixture-hidden';
   renameSync(history, hiddenHistory);
   try {
@@ -218,57 +279,89 @@ try {
   } finally {
     renameSync(hiddenHistory, history);
   }
+  if (compressed) {
+    const bytes = compressFixtureHistory();
+    assert.equal((await request(path)).canResume, true, 'Compressed history should be eligible');
+    assert.equal(existsSync(history), false, 'Latch preflight must leave history compressed');
+    assert.deepEqual(readFileSync(archive), bytes, 'Latch preflight must leave the archive unchanged');
+  }
   const workMoved = cwd + '-moved';
   renameSync(cwd, workMoved);
   assert.equal((await request(path)).canResume, false);
-  renameSync(workMoved, cwd);
+  mkdirSync(cwd);
+  assert.equal((await request(path)).canResume, true, 'A recreated directory at the original path can resume');
   const operation = randomUUID();
-  const replies = await Promise.all([request(path, { body: { requestId: operation } }),
-    request(path, { body: { requestId: operation } })]);
+  const replies = await Promise.all([
+    request(path, { body: { requestId: operation }, device: 'another-phone' }),
+    request(path, { body: { requestId: operation }, device: 'another-phone' })
+  ]);
   const resumed = replies[0].session.id;
+  sessionIDs.add(resumed);
+  console.error('Replacement terminal opened for ' + storage + ' history');
   assert.equal(replies[1].session.id, resumed);
   assert.notEqual(resumed, original);
   assert.deepEqual(replies.map(reply => reply.reused).sort(), [false, true]);
   assert.deepEqual((await request(catalog)).chats, []);
-  const replay = local('resume', chatId, '--request-id', operation, '--json');
-  assert.equal(replay.session.id, resumed);
-  assert.equal(replay.reused, true);
-  sessionIDs.add(resumed);
+  const replacement = local('list', '--json').sessions.find(session => session.id === resumed);
+  assert.equal(replacement.source.kind, launcher === 'mobile' ? 'mobile' : 'saved-chat-resume');
+  assert.equal(replacement.source.externalRunId, operation);
   await request(path, { body: { requestId: randomUUID() }, status: 409 });
   const resumedState = await until(async () => {
     const state = await request(path);
     return state.sessionId === resumed && state.verified && state;
   }, 'resumed native ID');
-  assert.deepEqual(resumedState.target, originalState.target);
+  assert.deepEqual(resumedState.target, expectedTarget);
+  console.error('Replacement terminal verified the original native ID');
+  const replay = local('resume', chatId, '--request-id', operation, '--json');
+  assert.equal(replay.session.id, resumed);
+  assert.equal(replay.reused, true);
+  const resumedBinding = JSON.parse(readFileSync(resolve(env.LATCH_HOME, 'saved-chats', 'observations', resumed + '.json'))).Bound;
+  const nativeHistory = compressed ? {
+    reportedOriginalPath: resumedBinding.history === history,
+    reportedArchivePath: resumedBinding.history === archive,
+    plainBeforeFollowUp: existsSync(history),
+    archiveBeforeFollowUp: existsSync(archive)
+  } : undefined;
   const next = connect(resumed);
   try {
     await until(() => next.sawReply(oldReply), 'restored Hub assistant message');
+    if (agent === 'codex') {
+      await until(() => next.sawMessage('user', oldReply), 'restored Hub user message');
+    }
     await next.reply(newReply);
   } finally { next.close(); }
+  if (nativeHistory) {
+    nativeHistory.plainAfterFollowUp = existsSync(history);
+    nativeHistory.archiveAfterFollowUp = existsSync(archive);
+  }
   // Launch from the CLI after removing a second generation, then recover
-  // the same operation over the original remote pairing.
+  // the same operation over a different control-grant pairing.
   await request('/v2/sessions/' + resumed + '/stop', { body: {} });
   execFileSync(latch, ['remove', resumed], { env, cwd });
+  if (compressed) compressFixtureHistory();
   assert.equal(local('saved-chats', '--json').chats[0].sessionId, resumed);
   const localOperation = randomUUID();
   const restored = local('resume', chatId, '--request-id', localOperation, '--json');
   assert.equal(restored.reused, false);
   sessionIDs.add(restored.session.id);
   assert.notEqual(restored.session.id, resumed);
-  const remoteReplay = await request(path, { body: { requestId: localOperation } });
+  const remoteReplay = await request(path, { body: { requestId: localOperation }, device: 'another-phone' });
   assert.equal(remoteReplay.session.id, restored.session.id);
   assert.equal(remoteReplay.reused, true);
-  assert.deepEqual((await request(path)).target, originalState.target);
+  assert.deepEqual((await request(path)).target, expectedTarget);
   const display = execFileSync(agent === 'claude' ? 'claude' : 'codex', ['--version'], { encoding: 'utf8', env });
   const version = display.match(/\b\d+\.\d+\.\d+\b/)[0];
   console.log(JSON.stringify({
-    fixtureVersion: 1, kind: 'saved-chat-resume', adapter: agent, version,
+    fixtureVersion: 1, kind: 'saved-chat-resume', adapter: agent, version, launcher, storage, nativeHistory,
     original: { terminal: 'original-terminal', nativeId: 'native-id', hubMessages: ['original-assistant'] },
     resumed: { terminal: 'resumed-terminal', nativeId: 'native-id', hubMessages: ['original-assistant', 'follow-up-assistant'] },
-    gatewayRestarted: true, followUp: 'follow-up-assistant'
+    gatewayRestarted: true, directoryRecreated: true, resumedBySecondPairing: true, followUp: 'follow-up-assistant'
   }, null, 2));
 } finally {
   await stopGateway();
+  try {
+    for (const session of local('list', '--json').sessions) sessionIDs.add(session.id);
+  } catch {}
   for (const session of sessionIDs) {
     try { execFileSync(latch, ['stop', session, '--force'], { env, cwd, stdio: 'ignore' }); } catch {}
   }

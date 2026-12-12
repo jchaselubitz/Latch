@@ -157,9 +157,10 @@ struct SessionsView: View {
             .contextMenu {
                 let canOpen = !store.isSavedOnly(session.id) && store.canOpen(session.state)
                 let otherLiveIDs = store.otherLiveSessionIDs(keeping: session.id)
-                if !session.state.isLive {
+                if store.showsResume(session.id, state: session.state) {
                     Button("Resume Chat") { Task { await store.resume(session.id) } }
                         .disabled(!store.canResume(session.id))
+                        .help(store.resumeExplanation(session.id))
                 }
                 Button("Open in \(store.preferredTerminal.rawValue)") {
                     Task { await store.open(session.id) }

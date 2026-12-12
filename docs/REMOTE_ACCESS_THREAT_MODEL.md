@@ -62,6 +62,13 @@ structured actions, and `control` adds terminal input and resize. Terminal
 access also requires iOS device-owner authentication and always takes the
 session's exclusive human surface.
 
+An authenticated pairing with a `control` grant can discover stopped saved
+chats across launchers, read their saved native IDs and working directories,
+and ask the host to resume them. The host selects the saved directory and
+conversation and verifies the new observer against the original binding.
+The request supplies only a chat ID and an operation ID. This is host-wide
+authority for each control-grant pairing; the transcript path remains local.
+
 The Mac rechecks current device state every 250 ms on active routes. A
 downgrade closes only streams whose route now exceeds the grant; revocation
 closes all streams. The control-plane grant revision prevents a stale admission

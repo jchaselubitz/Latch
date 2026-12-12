@@ -8,6 +8,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -27,6 +28,8 @@ const MAX_FRAME: usize = 8 * MAX_RECORD;
 const IO_TIMEOUT: Duration = Duration::from_millis(250);
 const SUBSCRIBE_INTERVAL: Duration = Duration::from_millis(350);
 const MAX_SUBAGENTS: usize = 128;
+const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(40);
+static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
 type Socket = WebSocket<UnixStream>;
 
 mod answers;
@@ -35,7 +38,7 @@ mod requests;
 pub(crate) use answers::submit as submit_answer;
 pub(crate) use requests::decode_presentation;
 
-/// Prepares a fresh hosted Codex TUI to use its own app-server.
+/// Prepares a hosted Codex TUI to use its own app-server.
 pub(crate) fn wrap_launch(paths: &SessionPaths, manifest: &mut LaunchManifest) -> Result<bool> {
     if crate::session::meta::launch_harness(&manifest.launch) != Some("codex")
         || manifest.launch.env.contains_key(super::CODEX_SOURCE_ENV)
@@ -61,9 +64,14 @@ pub(crate) fn wrap_launch(paths: &SessionPaths, manifest: &mut LaunchManifest) -
 }
 
 /// Fresh hosted TUIs use session config overrides and an optional model.
-/// Leave alternate commands, resumes and explicitly remote clients on the
-/// existing launch path, where their CLI argument semantics are preserved.
+/// Exact-ID resumes use the same observer as fresh sessions. Other subcommands
+/// and explicitly remote clients keep their existing CLI argument semantics.
 fn server_config_flags(args: &[String]) -> Option<Vec<String>> {
+    if let [command, thread] = args {
+        if command == "resume" && crate::cli::create::is_request_id(thread) {
+            return Some(Vec::new());
+        }
+    }
     let mut remaining = args;
     let mut config = Vec::new();
     while !remaining.is_empty() {
@@ -89,7 +97,19 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
     let config = server_config_flags(args).context("unsupported Codex server launch")?;
     let socket = dir.join("codex.sock");
     let address = format!("unix://{}", socket.display());
-    // Both children inherit the session process group for kernel shutdown.
+    // Keep the supervisor alive through a graceful group stop. Codex may
+    // handle SIGTERM asynchronously, while Latch considers the session stopped
+    // as soon as its leader exits. Reap the server before reporting that exit
+    // so the next terminal can acquire the same thread's native writer lock.
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        anyhow::ensure!(
+            unsafe { libc::signal(signal, request_stop as *const () as libc::sighandler_t) }
+                != libc::SIG_ERR,
+            "cannot install Codex shutdown handler"
+        );
+    }
+
+    // Both children inherit the session process group for forced shutdown.
     // The server has no PTY streams and gets no external listener.
     let server = Command::new(program)
         .args(["app-server", "--listen", &address])
@@ -99,9 +119,13 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
         .stderr(Stdio::null())
         .spawn();
     if let Ok(server) = server {
-        let mut server = Server(server);
+        let mut server = ManagedChild(server);
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && server.0.try_wait()?.is_none() {
+            let signal = STOP_SIGNAL.load(Ordering::Relaxed);
+            if signal != 0 {
+                return Ok(128 + signal);
+            }
             if let Ok(connection) = connect(&socket) {
                 if let Ok(mut relay) = Relay::new(dir) {
                     let endpoint = answers::Endpoint::bind(&relay.home, &relay.session).ok();
@@ -113,28 +137,47 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
                         .spawn(move || relay.observe(connection, &socket, listener.as_ref()))
                         .is_ok()
                     {
-                        let exit = Command::new(program)
-                            .args(["--remote", &address])
-                            .args(args)
-                            .status()
-                            .context("launch remote Codex terminal")?;
-                        return Ok(exit
-                            .code()
-                            .unwrap_or_else(|| 128 + exit.signal().unwrap_or(0)));
+                        let mut terminal = ManagedChild(
+                            Command::new(program)
+                                .args(["--remote", &address])
+                                .args(args)
+                                .spawn()
+                                .context("launch remote Codex terminal")?,
+                        );
+                        loop {
+                            let signal = STOP_SIGNAL.load(Ordering::Relaxed);
+                            if signal != 0 {
+                                return Ok(128 + signal);
+                            }
+                            if let Some(exit) = terminal.0.try_wait()? {
+                                return Ok(exit
+                                    .code()
+                                    .unwrap_or_else(|| 128 + exit.signal().unwrap_or(0)));
+                            }
+                            thread::sleep(CHILD_POLL_INTERVAL);
+                        }
                     }
                 }
                 break;
             }
-            thread::sleep(Duration::from_millis(40));
+            thread::sleep(CHILD_POLL_INTERVAL);
         }
+    }
+    let signal = STOP_SIGNAL.load(Ordering::Relaxed);
+    if signal != 0 {
+        return Ok(128 + signal);
     }
     // Older Codex versions and unavailable listeners keep the original TUI.
     super::install_codex_hook(&mut argv)?;
     Err(Command::new(&argv[0]).args(&argv[1..]).exec()).context("launch local Codex terminal")
 }
 
-struct Server(Child);
-impl Drop for Server {
+extern "C" fn request_stop(signal: libc::c_int) {
+    STOP_SIGNAL.store(signal, Ordering::Relaxed);
+}
+
+struct ManagedChild(Child);
+impl Drop for ManagedChild {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -442,7 +485,8 @@ impl Relay {
             write_private(PrivateWrite {
                 path: &self.binding,
                 contents: &serde_json::to_vec(&json!({
-                    "connector":"codex","source":self.journal_path,"agentSessionId":thread
+                    "connector":"codex","source":self.journal_path,"agentSessionId":thread,
+                    "nativeTranscriptPath":self.rollout
                 }))?,
                 mode: FILE_MODE,
             })?;
@@ -869,5 +913,17 @@ mod tests {
         let mut fifo_contents = Vec::new();
         manifest::write(&mut fifo_contents, &manifest).unwrap();
         assert_eq!(manifest::read(&fifo_contents[..]).unwrap(), manifest);
+    }
+
+    #[test]
+    fn hosts_only_exact_id_codex_resumes() {
+        let flags = |args: &[&str]| {
+            server_config_flags(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+        };
+        let id = "a62041a7-aabc-4cc8-ae96-18464e2d5a5a";
+        assert_eq!(flags(&["resume", id]), Some(Vec::new()));
+        assert!(flags(&["resume", "--last"]).is_none());
+        assert!(flags(&["resume", id, "prompt"]).is_none());
+        assert!(flags(&["resume", "a named chat"]).is_none());
     }
 }

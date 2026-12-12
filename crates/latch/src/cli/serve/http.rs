@@ -680,13 +680,15 @@ async fn create_session(
     .into_response())
 }
 
-fn saved_chat_scope(
+// The route table requires control. The authenticated device must also
+// identify a pairing, but saved chats are shared across control pairings.
+fn require_saved_chat_pairing(
     device: &DeviceContext,
-) -> Result<create::saved_chat::Scope<'_>, create::saved_chat::ResumeError> {
+) -> Result<(), create::saved_chat::ResumeError> {
     device
         .0
-        .as_deref()
-        .map(create::saved_chat::Scope::Pairing)
+        .as_ref()
+        .map(|_| ())
         .ok_or(create::saved_chat::ResumeError::Unknown)
 }
 
@@ -695,10 +697,8 @@ async fn saved_chats(
     Extension(device): Extension<DeviceContext>,
 ) -> Result<Response, ApiError> {
     let chats = tokio::task::spawn_blocking(move || {
-        Ok::<_, create::saved_chat::ResumeError>(create::saved_chat::list(
-            &state.home,
-            saved_chat_scope(&device)?,
-        )?)
+        require_saved_chat_pairing(&device)?;
+        Ok::<_, create::saved_chat::ResumeError>(create::saved_chat::list(&state.home)?)
     })
     .await
     .map_err(|_| internal("list saved chats"))?
@@ -713,11 +713,8 @@ async fn saved_chat_status(
 ) -> Result<Response, ApiError> {
     validate_saved_chat_id(&chat_id)?;
     let result = tokio::task::spawn_blocking(move || {
-        create::saved_chat::status(
-            &state.home,
-            &chat_id.to_ascii_lowercase(),
-            saved_chat_scope(&device)?,
-        )
+        require_saved_chat_pairing(&device)?;
+        create::saved_chat::status(&state.home, &chat_id.to_ascii_lowercase())
     })
     .await
     .map_err(|_| internal("read saved chat"))?
@@ -748,11 +745,11 @@ async fn resume_saved_chat(
     })?;
     validate_saved_chat_id(&request.request_id)?;
     let outcome = tokio::task::spawn_blocking(move || {
+        require_saved_chat_pairing(&device)?;
         create::saved_chat::resume(
             &state.home,
             &chat_id.to_ascii_lowercase(),
             &request.request_id.to_ascii_lowercase(),
-            saved_chat_scope(&device)?,
         )
     })
     .await
@@ -789,7 +786,7 @@ fn map_saved_chat_error(error: create::saved_chat::ResumeError) -> ApiError {
         ResumeError::Unknown => ApiError::coded(
             StatusCode::NOT_FOUND,
             "saved_chat_unavailable",
-            "This saved chat could not be found for this pairing.",
+            "This saved chat could not be found on this host.",
         ),
         ResumeError::Unavailable(reason) => {
             ApiError::coded(StatusCode::CONFLICT, "saved_chat_unavailable", reason)

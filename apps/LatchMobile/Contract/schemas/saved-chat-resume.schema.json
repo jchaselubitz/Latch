@@ -1,7 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://latch.cooperativ.dev/schemas/remote-access/v2/saved-chat-resume.schema.json",
-  "title": "Device-owned saved freeform chat resume",
+  "title": "Host saved chat resume",
+  "description": "Authenticated control-grant pairings can discover and resume the host’s saved chats across launchers.",
   "$defs": {
     "ResumeSavedChatRequest": {
       "type": "object",

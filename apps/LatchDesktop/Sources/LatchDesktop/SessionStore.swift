@@ -165,6 +165,11 @@ final class SessionStore: ObservableObject {
         savedChats[id] != nil && !retainedSessionIDs.contains(id)
     }
 
+    func showsResume(_ id: String, state: SessionState) -> Bool {
+        guard !state.isLive else { return false }
+        return savedChats[id] != nil || sessions.first(where: { $0.id == id })?.connector != nil
+    }
+
     func canResume(_ id: String) -> Bool {
         savedChats[id]?.canResume == true && canAttachSessions && !resumingSessionIDs.contains(id)
     }
@@ -174,7 +179,16 @@ final class SessionStore: ObservableObject {
         if cliCapabilities?.capabilities.extensions.contains("saved-chats") != true {
             return "Update the Latch CLI to resume saved chats."
         }
+        if let session = sessions.first(where: { $0.id == id }) {
+            if session.state == .lost && savedChats[id] == nil {
+                return "Latch could not confirm that the previous terminal stopped."
+            }
+            if let connector = session.connector, connector != "claude", connector != "codex" {
+                return "Resume is unavailable for this harness."
+            }
+        }
         if savedChats[id] == nil { return "This session has no verified saved conversation." }
+        if !canAttachSessions { return "The local Latch CLI cannot attach to sessions." }
         return "Resume the saved conversation and open its terminal."
     }
 

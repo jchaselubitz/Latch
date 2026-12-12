@@ -17,6 +17,7 @@ use crate::session::paths::{LatchHome, SessionId, SessionPaths, FILE_MODE, SESSI
 use crate::session::{timing, viewer};
 
 mod latchd_kernel;
+pub(crate) use latchd_kernel::retained_exit;
 pub use latchd_kernel::{latchd_binary, latchd_version, BUNDLED_LATCHD_NAME};
 
 /// The one session kernel, as reports name it.

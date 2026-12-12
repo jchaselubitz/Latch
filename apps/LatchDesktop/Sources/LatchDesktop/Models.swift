@@ -19,9 +19,10 @@ struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
     let createdAt: String
     let lastActivityAt: String?
     let idleMs: UInt64?
+    var connector: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, title, state, cwd
+        case id, name, title, state, cwd, connector
         case commandLabel = "command_label"
         case createdAt = "created_at"
         case lastActivityAt = "last_activity_at"
@@ -60,6 +61,7 @@ struct SessionSummary: Codable, Identifiable, Hashable, Sendable {
             && state == other.state
             && cwd == other.cwd
             && commandLabel == other.commandLabel
+            && connector == other.connector
             && createdAt == other.createdAt
             && displayIdleLabel == other.displayIdleLabel
     }
