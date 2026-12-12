@@ -349,6 +349,39 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 16384
+        },
+        "queuedItemId": {
+          "description": "Steers the queued message shown as this item instead of sending a new one. The host sends the text it holds.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "operationEpoch",
+        "operationId",
+        "itemId"
+      ],
+      "properties": {
+        "type": {
+          "const": "withdraw_message"
+        },
+        "operationEpoch": {
+          "$ref": "#/$defs/operationEpoch"
+        },
+        "operationId": {
+          "$ref": "#/$defs/operationId"
+        },
+        "itemId": {
+          "description": "The queued message to take back before the agent reads it.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "additionalProperties": false

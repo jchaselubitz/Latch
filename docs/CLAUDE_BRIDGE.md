@@ -34,7 +34,7 @@ and passes each to Claude with `--plugin-dir`:
 | Plugin | Kind | Role |
 | --- | --- | --- |
 | `latch-conversation-observer-v2` | command hooks | Source binding, permission requests, `Stop`. Unchanged. |
-| `latch-conversation-bridge-v2` | function hooks | Everything below. |
+| `latch-conversation-bridge-v6` | function hooks | Everything below. |
 
 They are separate on purpose. A Claude build that cannot load a hooks module
 skips the bridge and still runs the observer. Set `LATCH_CLAUDE_BRIDGE=0` in
@@ -92,10 +92,33 @@ reopening a closed turn.
 
 | `kind` | Payload | Engine call |
 | --- | --- | --- |
-| `submit_prompt` | `text` | `$.prompt.submit({ text, asUser: true })`. The model reads it as the person's own words. Entered while a turn runs, it is reported `queued`. |
+| `submit_prompt` | `text`, `prompt_id` | `$.prompt.submit({ text, asUser: true })`. The model reads it as the person's own words. While a turn runs the module holds the text itself and reports `queued`; see [Messages sent mid-turn](#messages-sent-mid-turn). |
+| `withdraw_prompt` | `prompt_id` | Drops a held message. Refused once it has been submitted. |
+| `steer_prompt` | `turn_id`, and `prompt_id` (a held message) or `text` | Submits with `wait: false`, so the message enters the running turn after the tool calls under way. Refused if `turn_id` is no longer the running turn. Offered from Claude Code 2.1.333. |
 | `abort_turn` | none | `$.turn.abort` on the running turn. |
 | `answer_question` | `tool_use_id`, `answers` (question text to answer) | Settles the open `AskUserQuestion` call with that id. |
 | `answer_permission` | `tool_use_id`, `decision` (`allow` or `deny`) | Settles the open permission dialog for the call with that id. |
+
+### Messages sent mid-turn
+
+The engine's own prompt queue cannot give a prompt back, so the module does not
+use it while a main-loop turn runs. It holds the messages in order, under the
+item id clients see, and submits the oldest when the turn ends. The rest wait
+for the turn that message starts, so they can still be edited, deleted, or
+steered. Held messages go out whether or not a phone is connected. They live in
+the module's memory: ending the Claude process or reloading the module loses
+them, and the terminal does not show them until they are submitted. For that
+reason the plugin's manifest carries the bridge version, not Latch's, so a
+release does not rewrite the folder under a running session.
+
+The greeting's `capabilities` name what the loaded module can do. The Hub
+advertises `steerTurnId` only with `steer_prompt` and `withdrawMessage` only
+with `withdraw_prompt`, so a session started by an older Latch keeps the old
+behaviour until Claude is restarted.
+
+A prompt that enters a running turn is written to the transcript as a
+`queued_command` attachment, not a user row. The connector reads one from the
+person, typed or steered, as their message.
 
 The question and permission hooks race the two places an answer can come from.
 The engine's dialog still opens at the terminal. Whichever answers first
@@ -222,7 +245,7 @@ result remain ambiguous and are never retried automatically.
 | Several questions in one call | `answer_question` takes a map | Implemented: structured questions reach clients and `resolve_request.answers` supplies one answer per question. |
 | Option descriptions on question cards | `question.open` | Implemented in the contract and mobile form. |
 | Advertised agent commands | `hello.commands` | In the contract as `state.commands` while the bridge is live. LatchMobile offers filtered slash completions with descriptions and sources; selection inserts the name into the draft and requires an idle turn. |
-| Send while the agent works | `submit_prompt` reports `queued` | Implemented for a live bridge. Queued sends carry `queued` in their operation receipt and message status until transcript observation reconciles them. Slash commands still require an idle terminal. |
+| Send while the agent works | `submit_prompt` reports `queued` | Implemented for a live bridge. Queued sends carry `queued` in their operation receipt and message status until transcript observation reconciles them. Until then LatchMobile offers Steer, Edit, and Delete on each. Slash commands still require an idle terminal. |
 | Permission answers by request id | `classic.PermissionRequest`, `tool.call`, `tool.check` | Implemented: `permission.open` carries the call id, and `answer_permission` settles the dialog. Rule-writing labels stay on the key path. The live run that cleared it is recorded under [the permission probe](#the-permission-probe). |
 | Several permission dialogs from one batch | `permission.open`, `permission.closed` per call id | Implemented in the Hub: an ordered queue by call id, one shown at a time, the next shown as each closes. No contract change: clients see one pending request, as before. |
 | Streaming assistant text | `turn.step` | Not built. See below. |

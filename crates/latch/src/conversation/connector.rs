@@ -13,6 +13,7 @@ use crate::cli::serve::routes::Grant;
 /// the gateway, which must stay agent-neutral.
 pub const ACTION_SEND_MESSAGE: &str = "send_message";
 pub const ACTION_STEER_MESSAGE: &str = "steer_message";
+pub const ACTION_WITHDRAW_MESSAGE: &str = "withdraw_message";
 pub const ACTION_CANCEL_TURN: &str = "cancel_turn";
 pub const ACTION_RESOLVE_REQUEST: &str = "resolve_request";
 

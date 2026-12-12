@@ -373,6 +373,22 @@ impl JsonlConnector {
                     }
                 }
             }
+            // A prompt that entered a turn already running is filed as an
+            // attachment, not as a user row.
+            "attachment" => {
+                if let Some(text) = claude_mid_turn_prompt(object.get("attachment")) {
+                    self.chain_items.insert(uuid.clone(), uuid.clone());
+                    mutations.push(upsert(
+                        &uuid,
+                        at.clone(),
+                        ConversationItemKind::Message {
+                            role: MessageRole::User,
+                            text: bounded_message_text(text),
+                            status: MessageStatus::Observed,
+                        },
+                    ));
+                }
+            }
             _ => {}
         }
         self.active_chain.push(uuid);
@@ -455,6 +471,20 @@ impl JsonlConnector {
         mutations.push(request_mutation(&request, RequestStatus::Pending));
         mutations
     }
+}
+
+/// The person's words delivered into a running turn. Notifications and other
+/// agents' messages arrive the same way and are not the person's.
+fn claude_mid_turn_prompt(attachment: Option<&Value>) -> Option<String> {
+    let attachment = attachment?;
+    if attachment["type"] != "queued_command" || attachment["commandMode"] != "prompt" {
+        return None;
+    }
+    let origin = &attachment["origin"];
+    let from_person =
+        origin["kind"] == "human" || (origin["kind"] == "plugin" && origin["asUser"] == true);
+    let text = claude_text(attachment.get("prompt"));
+    (from_person && !text.is_empty()).then_some(text)
 }
 
 /// The record Claude writes when it compacts: a new physical root that names

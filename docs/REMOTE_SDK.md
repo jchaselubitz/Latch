@@ -99,7 +99,23 @@ When conversation state includes `steerTurnId`, a client with the interact
 grant can send `steer_message` with `operationId`, `operationEpoch`,
 `expectedTurnId`, and `text`. Use the turn ID displayed when the person chose
 Steer. The host refuses the operation if that turn has changed. Steering is
-available for active Codex turns hosted on Latch's private app-server.
+available for active Codex turns hosted on Latch's private app-server and for
+Claude turns with a live bridge on Claude Code 2.1.333 or later.
+
+### Queued messages
+
+A message sent while a Claude turn runs gets a `queued` result, and its item has
+status `queued`. While state has `withdrawMessage.enabled`, such a message can
+still be changed:
+
+- `withdraw_message` with `operationId`, `operationEpoch`, and `itemId` takes it
+  back. On `accepted` the item is removed. To edit a message, withdraw it and
+  send the new text after the result arrives.
+- `steer_message` with `queuedItemId` sends the host's copy into the running
+  turn. The item keeps its ID.
+
+Both need the interact grant. The host refuses either one once the message has
+been delivered.
 
 ### State-only initial snapshot
 

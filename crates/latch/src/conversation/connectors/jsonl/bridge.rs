@@ -118,6 +118,16 @@ impl JsonlConnector {
                     .get("bridge_version")
                     .and_then(Value::as_u64)
                     .and_then(|version| u32::try_from(version).ok());
+                // What this copy of the module can do: an older one is still
+                // loaded in a session that predates an update.
+                let offers = |name: &str| {
+                    object
+                        .get("capabilities")
+                        .and_then(Value::as_array)
+                        .is_some_and(|list| list.iter().any(|entry| entry == name))
+                };
+                self.bridge_steers = offers("steer_prompt");
+                self.bridge_withdraws = offers("withdraw_prompt");
                 // A greeting that names no commands leaves the catalog
                 // unknown rather than empty.
                 self.commands = object
@@ -129,11 +139,13 @@ impl JsonlConnector {
             Some("turn.start") => {
                 self.turn_open = true;
                 self.turn_outcome = None;
+                self.bridge_turn_id = string(object, "turn_id");
             }
             Some("turn.complete") => {
                 // Answered, interrupted, refused, or failed: the main loop
                 // has stopped, so nothing of this turn is still running.
                 self.turn_open = false;
+                self.bridge_turn_id = None;
                 self.tool_running = false;
                 self.last_turn_close = string(object, "timestamp").or(self.last_turn_close.take());
                 self.turn_outcome = turn_outcome(string(object, "reason").as_deref());
@@ -142,6 +154,7 @@ impl JsonlConnector {
             // it the loaded module. Every other end takes the module along.
             Some("session.end") if string(object, "reason").as_deref() != Some("clear") => {
                 self.bridge_version = None;
+                self.bridge_turn_id = None;
                 self.turn_open = false;
                 self.commands = None;
                 self.screen_dismissed_requests.clear();
@@ -193,6 +206,61 @@ impl JsonlConnector {
             }
             std::thread::sleep(pause);
         }
+    }
+
+    /// Sends a message into the running turn, or moves a queued one there.
+    pub(super) fn steer_claude(
+        &mut self,
+        turn: String,
+        text: &str,
+        queued_item: Option<&str>,
+        deadline: Duration,
+    ) -> Result<ApplyResult> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("turn_id".to_owned(), turn.into());
+        payload.insert("text".to_owned(), text.into());
+        if let Some(item) = queued_item {
+            payload.insert("prompt_id".to_owned(), item.into());
+        }
+        self.ask_bridge_only("steer_prompt", payload, deadline)
+    }
+
+    /// Takes a message back from the bridge before the agent reads it.
+    pub(super) fn withdraw_message(
+        &mut self,
+        payload: &Value,
+        deadline: Duration,
+    ) -> Result<ApplyResult> {
+        let item = payload.get("itemId").and_then(Value::as_str);
+        let Some(item) = item.filter(|_| self.state().can_withdraw) else {
+            return Ok(ApplyResult::Refused {
+                reason: "Queued messages cannot be changed in this session.".into(),
+            });
+        };
+        let mut command = serde_json::Map::new();
+        command.insert("prompt_id".to_owned(), item.into());
+        self.ask_bridge_only("withdraw_prompt", command, deadline)
+    }
+
+    /// A command only the bridge can carry out: never typed instead.
+    fn ask_bridge_only(
+        &mut self,
+        kind: &str,
+        payload: serde_json::Map<String, Value>,
+        deadline: Duration,
+    ) -> Result<ApplyResult> {
+        Ok(match self.ask_bridge(kind, payload, deadline)? {
+            BridgeAnswer::Accepted | BridgeAnswer::Queued => {
+                ApplyResult::Accepted { correlation: None }
+            }
+            BridgeAnswer::Refused(reason) => ApplyResult::Refused { reason },
+            BridgeAnswer::NotTaken => {
+                self.bridge_version = None;
+                ApplyResult::Refused {
+                    reason: "the bridge is no longer live".into(),
+                }
+            }
+        })
     }
 
     /// Asks the bridge to abort the running turn.

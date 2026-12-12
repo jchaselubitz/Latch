@@ -84,6 +84,78 @@ final class ConversationInputTests: XCTestCase {
         XCTAssertEqual(store.operations.last?.steerTurnId, "turn-1")
     }
 
+    private func hostQueueStore(socketOpen: Bool = true) throws -> ConversationStore {
+        var running = state(phase: "working", canSend: true)
+        running.steerTurnId = "turn-1"
+        running.withdrawMessage = OperationAvailability(enabled: true, reason: nil)
+        func message(_ id: String, _ ordinal: UInt64, _ status: MessageStatus) -> ConversationItem {
+            ConversationItem(id: id, ordinal: ordinal, createdAt: "now", kind: .message(role: "user", text: id, status: status))
+        }
+        let store = try store(items: [message("said", 1, .observed), message("one", 2, .queued), message("two", 3, .queued)], state: running)
+        if socketOpen { store.receive(.state(.open)) }
+        return store
+    }
+
+    func testAMessageTheHostHoldsComesBackOnlyOnceTheHostGivesItUp() throws {
+        let store = try hostQueueStore()
+        XCTAssertEqual(store.waitingMessages.map(\.id), ["one", "two"])
+
+        store.draft = "typed"
+        store.editQueuedMessage("one")
+        let edit = try XCTUnwrap(store.queueChange)
+        XCTAssertEqual(store.draft, "typed", "the agent may still have received it")
+        XCTAssertFalse(store.waitingMessages.contains(where: \.canChange), "one change at a time")
+        XCTAssertNil(store.steerableTurnID)
+        store.removeQueuedMessage("two")
+        XCTAssertEqual(store.queueChange, edit)
+
+        store.receive(.message(.operationResult(operationId: edit.id, status: "accepted", itemId: nil, reason: nil)))
+        XCTAssertEqual(store.draft, "typed\n\none")
+        store.receive(.message(.operationResult(operationId: edit.id, status: "accepted", itemId: nil, reason: nil)))
+        XCTAssertEqual(store.draft, "typed\n\none")
+
+        store.removeQueuedMessage("two")
+        let removal = try XCTUnwrap(store.queueChange)
+        store.receive(.message(.operationResult(operationId: removal.id, status: "refused", itemId: nil, reason: "Already delivered.")))
+        XCTAssertEqual(store.waitingMessages.last?.failure, "Already delivered.")
+        XCTAssertEqual(store.waitingMessages.last?.canChange, true)
+        XCTAssertEqual(store.draft, "typed\n\none")
+    }
+
+    func testAMessageTheHostHoldsIsSteeredByItsItemIntoTheSelectedTurn() throws {
+        let store = try hostQueueStore()
+        store.steerQueuedMessage("two", expectedTurnID: "older-turn")
+        XCTAssertNil(store.queueChange)
+        store.steerQueuedMessage("two", expectedTurnID: "turn-1")
+        XCTAssertEqual(store.queueChange?.itemID, "two")
+        XCTAssertEqual(store.queueChange?.kind, .steer(turnID: "turn-1"))
+        XCTAssertTrue(store.operations.isEmpty, "the host already has the message")
+    }
+
+    func testHostHeldMessagesCannotBeChangedOfflineOrOnAHostThatKeepsThem() throws {
+        XCTAssertEqual(try hostQueueStore(socketOpen: false).waitingMessages.map(\.canChange), [false, false])
+        let older = try store(
+            items: [ConversationItem(id: "one", ordinal: 1, createdAt: "now", kind: .message(role: "user", text: "one", status: .queued))],
+            state: state(phase: "working", canSend: true)
+        )
+        XCTAssertTrue(older.waitingMessages.isEmpty, "it stays in the transcript")
+    }
+
+    func testTheComposerQueuesAndSteersWhenTheHostHoldsMessages() {
+        let working = ConversationComposerPresentation.derive(
+            viewState: .working, state: nil, canSend: true, sendReason: nil, connectionError: nil
+        )
+        func layout(files: Int) -> ConversationComposerLayout {
+            ConversationComposerLayout(
+                draft: "hello", presentation: working, stagedFileCount: files, isUploading: false,
+                canUseSlashCommands: false, canStop: true, canSteer: true
+            )
+        }
+        XCTAssertTrue(layout(files: 0).queues)
+        XCTAssertTrue(layout(files: 0).canSteer)
+        XCTAssertFalse(layout(files: 1).canSteer, "files cannot be steered")
+    }
+
     // MARK: Answering a request
 
     func testAnAnswerTargetsTheExactPendingRequestAndIsOfferedOnce() throws {

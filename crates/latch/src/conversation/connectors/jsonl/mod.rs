@@ -157,6 +157,9 @@ pub struct JsonlConnector {
     tool_running: bool,
     turn_open: bool,
     codex_turn_id: Option<String>,
+    bridge_turn_id: Option<String>,
+    bridge_steers: bool,
+    bridge_withdraws: bool,
     hook_observer_version: Option<u32>,
     bridge_version: Option<u32>,
     last_turn_close: Option<String>,
@@ -215,6 +218,9 @@ impl JsonlConnector {
             tool_running: false,
             turn_open: false,
             codex_turn_id: None,
+            bridge_turn_id: None,
+            bridge_steers: false,
+            bridge_withdraws: false,
             hook_observer_version: None,
             bridge_version: None,
             last_turn_close: None,
@@ -325,9 +331,13 @@ impl JsonlConnector {
     }
 
     fn steer_turn_id(&self) -> Option<&str> {
-        (self.turn_open && self.pending_request.is_none())
-            .then_some(self.codex_turn_id.as_deref())
-            .flatten()
+        if !self.turn_open || self.pending_request.is_some() {
+            return None;
+        }
+        let bridged = self.bridge_version.is_some() && self.bridge_steers;
+        self.codex_turn_id
+            .as_deref()
+            .or_else(|| self.bridge_turn_id.as_deref().filter(|_| bridged))
     }
 
     fn state(&self) -> ConversationState {
@@ -427,6 +437,7 @@ impl JsonlConnector {
                     .then(|| "no running turn with a live bridge".to_owned()),
             },
             steer_turn_id: self.steer_turn_id().map(str::to_owned),
+            can_withdraw: self.bridge_version.is_some() && self.bridge_withdraws,
             pending_request: self
                 .pending_request
                 .as_ref()

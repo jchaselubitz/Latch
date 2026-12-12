@@ -158,7 +158,7 @@ impl Projection {
         self.state.phase.clone()
     }
     fn validate(&self, mutation: &ConnectorMutation) -> Result<(), ProjectionError> {
-        if let ConnectorMutation::TruncateAfter(id) = mutation {
+        if let ConnectorMutation::TruncateAfter(id) | ConnectorMutation::Remove(id) = mutation {
             if !self.ids.contains_key(id) {
                 return Err(ProjectionError::UnknownTruncateTarget);
             }
@@ -170,6 +170,12 @@ impl Projection {
         let seed = match mutation {
             ConnectorMutation::Upsert(observed) => Seed::Upserted(self.upsert(observed)),
             ConnectorMutation::TruncateAfter(id) => Seed::Removed(self.truncate_after(&id)),
+            ConnectorMutation::Remove(id) => {
+                if let Some(ordinal) = self.ids.remove(&id) {
+                    self.items.remove(&ordinal);
+                }
+                Seed::Removed(vec![id])
+            }
             ConnectorMutation::State(state) => {
                 self.state = state;
                 Seed::State

@@ -9,7 +9,7 @@ type Run = { action: string; record: Record<string, unknown> | undefined }
  * Stands for Latch beneath the module: answers its `latch` runs from memory
  * and keeps what each carried. `queued` is what the next `take` hands over.
  */
-function latchHost(on: On, queued: unknown[] = []) {
+function latchHost(on: On, queued: unknown[] = [], version = '2.1.292') {
   const runs: Run[] = []
 
   on('process.run', (_$, e) => {
@@ -33,7 +33,7 @@ function latchHost(on: On, queued: unknown[] = []) {
       isLink: false,
     })),
   }))
-  on('session.version', () => ({ value: { version: '2.1.292', builtAt: '' } }))
+  on('session.version', () => ({ value: { version, builtAt: '' } }))
   on('session.model', () => ({ value: 'claude-test' }))
   on('command.list', () => ({
     value: [
@@ -127,6 +127,90 @@ test('a queued prompt is submitted as the person and acknowledged', async ($, on
     command_id: 'cmd-1',
     outcome: 'accepted',
   })
+})
+
+/** A Latch session with a turn running, and every prompt that entered it. */
+async function busySession($: any, on: On, version = '2.1.346') {
+  mock.env(on, { LATCH_SESSION_ID: 'ses_1' })
+  const clock = mock.clock(on)
+  const queued: unknown[] = []
+  const latch = latchHost(on, queued, version)
+  const entered: string[] = []
+  on('prompt.submit', (_$, e) => {
+    entered.push(e.text)
+
+    return { text: e.text, origin: e.origin }
+  })
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  let count = 0
+  const command = async (fields: Record<string, unknown>) => {
+    const id = `cmd-${++count}`
+    queued.push({ id, ...fields })
+    await clock.advance(500)
+    const result = latch.events().find(event => event?.command_id === id)
+
+    return { outcome: result?.outcome, detail: result?.detail }
+  }
+
+  return { clock, latch, entered, command }
+}
+
+test('a message sent mid-turn is held, can be withdrawn, and goes out when the turn ends', async ($, on) => {
+  const { clock, entered, command } = await busySession($, on)
+
+  for (const id of ['a', 'b', 'c']) {
+    expect((await command({ kind: 'submit_prompt', prompt_id: id, text: id })).outcome).toEqual('queued')
+  }
+  // A subagent's turn neither replaces nor ends the one the messages wait for.
+  await $.turn.start({ text: 'sub', turnId: 's1', agentId: 'agent-1' })
+  await $.turn.complete({ ...DONE, turnId: 's1', agentId: 'agent-1' })
+  await clock.advance(5000)
+  expect(entered).toEqual([])
+
+  expect((await command({ kind: 'withdraw_prompt', prompt_id: 'a' })).outcome).toEqual('accepted')
+  expect((await command({ kind: 'withdraw_prompt', prompt_id: 'a' })).outcome).toEqual('refused')
+
+  await $.turn.complete({ ...DONE, turnId: 't1' })
+  await clock.advance(1)
+  expect(entered).toEqual(['b'])
+  await $.turn.start({ text: 'b', turnId: 't2' })
+  await clock.advance(5000)
+  expect(entered).toEqual(['b'])
+  await $.turn.complete({ ...DONE, turnId: 't2' })
+  await clock.advance(1)
+  expect(entered).toEqual(['b', 'c'])
+})
+
+test('a held message that starts no turn lets the next one go', async ($, on) => {
+  const { clock, entered, command } = await busySession($, on)
+  await command({ kind: 'submit_prompt', prompt_id: 'a', text: 'a' })
+  await command({ kind: 'submit_prompt', prompt_id: 'b', text: 'b' })
+  await $.turn.complete({ ...DONE, turnId: 't1' })
+  await clock.advance(2500)
+  expect(entered).toEqual(['a', 'b'])
+})
+
+test('steering enters the running turn at once, and only the turn named', async ($, on) => {
+  const { latch, entered, command } = await busySession($, on)
+  expect(latch.events()[0]?.capabilities).toContain('steer_prompt')
+  await command({ kind: 'submit_prompt', prompt_id: 'a', text: 'a' })
+  await command({ kind: 'submit_prompt', prompt_id: 'b', text: 'b' })
+
+  const steer = (turn_id: string, prompt_id?: string) =>
+    command({ kind: 'steer_prompt', turn_id, prompt_id, text: 'new words' })
+  expect((await steer('t0', 'b')).outcome).toEqual('refused')
+  expect(entered).toEqual([])
+  expect((await steer('t1', 'b')).outcome).toEqual('accepted')
+  expect((await steer('t1', 'b')).outcome).toEqual('refused')
+  expect((await steer('t1')).outcome).toEqual('accepted')
+  expect(entered).toEqual(['b', 'new words'])
+})
+
+test('an engine that cannot steer does not offer it', async ($, on) => {
+  const { latch } = await busySession($, on, '2.1.332')
+  expect(latch.events()[0]?.capabilities).toContain('withdraw_prompt')
+  expect(latch.events()[0]?.capabilities).not.toContain('steer_prompt')
 })
 
 test('stopping with no running turn is refused, and a running one is aborted', async ($, on) => {

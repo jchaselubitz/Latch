@@ -67,8 +67,9 @@ enum ConversationPreviewFixtures {
         return ConversationScreenContent(
             queued: viewState == .working ? [
                 ConversationQueuedMessage(id: "q-1", text: "Also run the migration tests once that passes."),
-                ConversationQueuedMessage(id: "q-2", text: "Then open a PR."),
+                ConversationQueuedMessage(id: "q-2", text: "Then open a PR.", failure: "This message was already delivered."),
             ] : [],
+            steerableTurnID: viewState == .working ? "turn-1" : nil,
             viewState: viewState,
             transcript: transcript,
             statusLine: viewState.statusLine(in: transcript),

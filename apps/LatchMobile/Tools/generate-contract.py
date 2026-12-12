@@ -2276,6 +2276,7 @@ public struct ConversationState: Codable, Equatable, Sendable {
     public let sendMessage: OperationAvailability
     public var cancelTurn: OperationAvailability? = nil
     public var steerTurnId: String? = nil
+    public var withdrawMessage: OperationAvailability? = nil
     public let resolveRequest: OperationAvailability
     /// Derived from the newest pending request item.
     public let pendingRequest: String?
@@ -2379,7 +2380,8 @@ public enum ConversationServerMessage: Decodable, Equatable, Sendable {
 public enum ConversationClientMessage: Encodable, Equatable, Sendable {
     case resume(generation: String?, afterRevision: UInt64?)
     case sendMessage(operationEpoch: String, operationId: String, text: String)
-    case steerMessage(operationEpoch: String, operationId: String, expectedTurnId: String, text: String)
+    case steerMessage(operationEpoch: String, operationId: String, expectedTurnId: String, text: String, queuedItemId: String? = nil)
+    case withdrawMessage(operationEpoch: String, operationId: String, itemId: String)
     case cancelTurn(operationEpoch: String, operationId: String)
     case resolveRequest(operationEpoch: String, operationId: String, requestId: String, choice: String? = nil, answers: [String: String]? = nil, optionId: String? = nil, text: String? = nil, form: [String: ConversationJSONValue]? = nil)
     case historyRequest(requestId: String, beforeOrdinal: UInt64, limit: Int)
@@ -2387,7 +2389,7 @@ public enum ConversationClientMessage: Encodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case type, generation, afterRevision, operationEpoch, operationId, text
-        case requestId, choice, answers, beforeOrdinal, limit, optionId, form, expectedTurnId
+        case requestId, choice, answers, beforeOrdinal, limit, optionId, form, expectedTurnId, queuedItemId, itemId
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -2402,12 +2404,18 @@ public enum ConversationClientMessage: Encodable, Equatable, Sendable {
             try container.encode(operationEpoch, forKey: .operationEpoch)
             try container.encode(operationId, forKey: .operationId)
             try container.encode(text, forKey: .text)
-        case .steerMessage(let operationEpoch, let operationId, let expectedTurnId, let text):
+        case .steerMessage(let operationEpoch, let operationId, let expectedTurnId, let text, let queuedItemId):
             try container.encode("steer_message", forKey: .type)
             try container.encode(operationEpoch, forKey: .operationEpoch)
             try container.encode(operationId, forKey: .operationId)
             try container.encode(expectedTurnId, forKey: .expectedTurnId)
             try container.encode(text, forKey: .text)
+            try container.encodeIfPresent(queuedItemId, forKey: .queuedItemId)
+        case .withdrawMessage(let operationEpoch, let operationId, let itemId):
+            try container.encode("withdraw_message", forKey: .type)
+            try container.encode(operationEpoch, forKey: .operationEpoch)
+            try container.encode(operationId, forKey: .operationId)
+            try container.encode(itemId, forKey: .itemId)
         case .cancelTurn(let operationEpoch, let operationId):
             try container.encode("cancel_turn", forKey: .type)
             try container.encode(operationEpoch, forKey: .operationEpoch)

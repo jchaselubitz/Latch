@@ -269,6 +269,10 @@ pub(super) fn wire_state(
             reason: state.cancel_turn.reason.clone(),
         },
         steer_turn_id: state.steer_turn_id.clone(),
+        withdraw_message: state.can_withdraw.then_some(wire::OperationAvailability {
+            enabled: true,
+            reason: None,
+        }),
         pending_request: state.pending_request.clone(),
         connector: state.connector.as_ref().map(|c| wire::ConnectorIdentity {
             id: c.id.clone(),

@@ -8,6 +8,10 @@
 // this turn, answer this question, allow or deny this call) through the
 // engine's own calls instead of keystrokes.
 //
+// A message sent while a turn runs is held here, not in the engine's queue,
+// which has no way to give one back. Until the turn ends the person can still
+// withdraw it or steer it into the running turn.
+//
 // A hooks module has no file or socket API of its own, so every exchange with
 // Latch is one run of the `latch` binary that launched the session:
 //
@@ -54,7 +58,12 @@ type Command = {
   answers?: unknown
   decision?: unknown
   option?: unknown
+  /** The name Latch gave a submitted message, to act on it while it is held. */
+  prompt_id?: unknown
+  turn_id?: unknown
 }
+/** A message waiting for the running turn to end. */
+type HeldPrompt = { id: string | undefined; text: string }
 type Decision = 'allow' | 'deny'
 /** A permission update the engine suggested ("don't ask again for ..."). */
 type Allowed = Extract<PermissionRequestDecision, { behavior: 'allow' }>
@@ -115,6 +124,8 @@ type Bridge = {
   inbox: string | undefined
   runningTurn: string | undefined
   isDraining: boolean
+  /** Messages waiting for the turn to end, oldest first. */
+  held: HeldPrompt[]
   /** Open AskUserQuestion calls by their tool_use_id. */
   questions: Map<string, OpenQuestion>
   /** The model's tool calls still running, by tool_use_id, with their dialog's answer. */
@@ -155,25 +166,103 @@ async function report(
   }
 }
 
-/**
- * Submits what the person wrote in Latch's chat as their own words: the model
- * reads it bare, and the transcript still names this plugin as the route.
- */
-async function submitPrompt($: Host, text: string): Promise<Outcome> {
-  const entered: Promise<Outcome> = $.prompt.submit({ text, asUser: true }).then(
-    answer =>
-      answer.drop === undefined
-        ? { outcome: 'accepted' }
-        : { outcome: 'refused', detail: answer.drop.slice(0, 300) },
-    error => ({ outcome: 'refused', detail: reason(error) }),
-  )
-  const waited: Promise<Outcome> = $.clock
-    .sleep(SUBMIT_SETTLE_MS)
-    .then(() => ({ outcome: 'queued' }))
+/** Enters the text as the person's own words, read bare by the model. */
+async function enter($: Host, text: string, isSteer: boolean): Promise<Outcome> {
+  try {
+    const answer = await $.prompt.submit(
+      isSteer ? { text, asUser: true, wait: false } : { text, asUser: true },
+    )
 
-  // A prompt submitted while a turn runs enters when that turn ends. The
-  // engine holds it either way, so the Hub is told it is queued, not lost.
-  return Promise.race([entered, waited])
+    return answer.drop === undefined
+      ? { outcome: 'accepted' }
+      : { outcome: 'refused', detail: answer.drop.slice(0, 300) }
+  } catch (error) {
+    return { outcome: 'refused', detail: reason(error) }
+  }
+}
+
+/** The outcome of entering a prompt, or `late` if the engine is not done soon. */
+function settled($: Host, entered: Promise<Outcome>, late: Outcome): Promise<Outcome> {
+  return Promise.race([entered, $.clock.sleep(SUBMIT_SETTLE_MS).then(() => late)])
+}
+
+/**
+ * Submits what the person wrote in Latch's chat, or holds it while a turn runs.
+ */
+async function submitPrompt(
+  $: Host,
+  bridge: Bridge,
+  text: string,
+  id: string | undefined,
+): Promise<Outcome> {
+  if (bridge.runningTurn !== undefined || bridge.held.length > 0) {
+    bridge.held.push({ id, text })
+
+    return { outcome: 'queued' }
+  }
+
+  // The engine holds a prompt it cannot take yet, so it is queued, not lost.
+  return settled($, enter($, text, false), { outcome: 'queued' })
+}
+
+/**
+ * Submits the oldest held message once no turn runs. The rest wait for the
+ * turn it starts, so they can still be changed. A message that starts no turn
+ * (a hook dropped it) lets the next one go.
+ */
+async function releaseHeld($: Host, bridge: Bridge): Promise<void> {
+  const next = bridge.runningTurn === undefined ? bridge.held.shift() : undefined
+
+  if (next === undefined) {
+    return
+  }
+
+  await enter($, next.text, false)
+  await $.clock.sleep(SUBMIT_SETTLE_MS)
+  await releaseHeld($, bridge)
+}
+
+const isHeldAs = (id: unknown) => (prompt: HeldPrompt) => prompt.id !== undefined && prompt.id === id
+
+function withdrawPrompt(bridge: Bridge, command: Command): Outcome {
+  const index = bridge.held.findIndex(isHeldAs(command.prompt_id))
+
+  if (index < 0) {
+    return { outcome: 'refused', detail: 'This message was already delivered.' }
+  }
+
+  bridge.held.splice(index, 1)
+
+  return { outcome: 'accepted' }
+}
+
+/** Sends a message, new or held, into the turn the person saw running. */
+async function steerPrompt($: Host, bridge: Bridge, command: Command): Promise<Outcome> {
+  if (bridge.runningTurn === undefined || bridge.runningTurn !== command.turn_id) {
+    return { outcome: 'refused', detail: 'The selected turn can no longer be steered.' }
+  }
+
+  if (command.prompt_id === undefined) {
+    return typeof command.text === 'string' && command.text !== ''
+      ? settled($, enter($, command.text, true), { outcome: 'accepted' })
+      : { outcome: 'refused', detail: 'the prompt is empty' }
+  }
+
+  const index = bridge.held.findIndex(isHeldAs(command.prompt_id))
+  const [held] = index < 0 ? [] : bridge.held.splice(index, 1)
+
+  if (held === undefined) {
+    return { outcome: 'refused', detail: 'This message was already delivered.' }
+  }
+
+  // It enters after the tool calls under way, which may take a while.
+  const result = await settled($, enter($, held.text, true), { outcome: 'accepted' })
+
+  if (result.outcome === 'refused') {
+    bridge.held.splice(index, 0, held)
+  }
+
+  return result
 }
 
 async function abortTurn($: Host, bridge: Bridge): Promise<Outcome> {
@@ -489,8 +578,21 @@ async function rerun(
 async function carryOut($: Host, bridge: Bridge, command: Command): Promise<Outcome> {
   if (command.kind === 'submit_prompt') {
     return typeof command.text === 'string' && command.text !== ''
-      ? submitPrompt($, command.text)
+      ? submitPrompt(
+          $,
+          bridge,
+          command.text,
+          typeof command.prompt_id === 'string' ? command.prompt_id : undefined,
+        )
       : { outcome: 'refused', detail: 'the prompt is empty' }
+  }
+
+  if (command.kind === 'withdraw_prompt') {
+    return withdrawPrompt(bridge, command)
+  }
+
+  if (command.kind === 'steer_prompt') {
+    return steerPrompt($, bridge, command)
   }
 
   if (command.kind === 'abort_turn') {
@@ -543,24 +645,36 @@ async function drain($: Host, bridge: Bridge): Promise<void> {
   }
 }
 
+/** `wait: false` on a submitted prompt, which steering needs, came in 2.1.333. */
+function canSteer(version: string): boolean {
+  const [major = 0, minor = 0, patch = 0] = version.split('.').map(part => Number.parseInt(part, 10))
+
+  return major !== 2 ? major > 2 : minor !== 1 ? minor > 1 : patch >= 333
+}
+
 async function describeSession($: Host): Promise<Record<string, unknown>> {
-  const facts: Record<string, unknown> = {
-    bridge_version: BRIDGE_VERSION,
-    capabilities: [
-      'turn_boundaries',
-      'submit_prompt',
-      'abort_turn',
-      'answer_question',
-      'answer_permission',
-      'permission_options',
-      'terminal_dialogs',
-      'command_catalog',
-      'session_usage',
-    ],
-  }
+  const capabilities = [
+    'turn_boundaries',
+    'submit_prompt',
+    'abort_turn',
+    'answer_question',
+    'answer_permission',
+    'permission_options',
+    'terminal_dialogs',
+    'command_catalog',
+    'session_usage',
+    'withdraw_prompt',
+  ]
+  const facts: Record<string, unknown> = { bridge_version: BRIDGE_VERSION, capabilities }
 
   try {
-    facts.claude_version = (await $.session.version()).version
+    const { version } = await $.session.version()
+    facts.claude_version = version
+
+    if (canSteer(version)) {
+      capabilities.push('steer_prompt')
+    }
+
     facts.model = await $.session.model()
     facts.commands = (await $.command.list()).slice(0, MAX_COMMANDS).map(command => ({
       name: command.name,
@@ -629,6 +743,7 @@ export const register: Register = on => {
     inbox: undefined,
     runningTurn: undefined,
     isDraining: false,
+    held: [],
     questions: new Map(),
     permissions: new Map(),
     approvals: [],
@@ -646,6 +761,11 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
+    // A subagent's run is a turn of its own loop, inside the main one.
+    if (e.agentId !== undefined) {
+      return next(e)
+    }
+
     bridge.runningTurn = e.turnId
     await report($, bridge, 'turn.start', { turn_id: e.turnId })
 
@@ -666,6 +786,10 @@ export const register: Register = on => {
         duration_ms: e.durationMs,
       })
       await reportUsage($, bridge)
+      // Not awaited: the prompt enters only once this turn has closed.
+      releaseHeld($, bridge).catch(() => {
+        // The session ended while a message was on its way.
+      })
     }
 
     return next(e)

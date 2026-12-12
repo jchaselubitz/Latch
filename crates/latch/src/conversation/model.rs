@@ -356,6 +356,10 @@ pub struct ConversationState {
     pub cancel_turn: Availability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer_turn_id: Option<String>,
+    /// The agent's side holds queued messages itself, so one can still be
+    /// withdrawn or steered until it is delivered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_withdraw: bool,
     pub pending_request: Option<String>,
     pub connector: Option<ConnectorIdentity>,
     /// Absent until a bridged turn closes, and while a turn is open.
@@ -389,6 +393,7 @@ impl ConversationState {
             },
             cancel_turn: Availability::default(),
             steer_turn_id: None,
+            can_withdraw: false,
             pending_request: None,
             connector,
             turn_outcome: None,
@@ -415,6 +420,7 @@ impl ConversationState {
             },
             cancel_turn: Availability::default(),
             steer_turn_id: None,
+            can_withdraw: false,
             pending_request: None,
             connector,
             turn_outcome: None,
@@ -433,8 +439,12 @@ impl ConversationState {
 pub enum ConnectorMutation {
     Upsert(ObservedItem),
     TruncateAfter(ConversationItemId),
+    /// Takes back one item, leaving everything around it in place.
+    Remove(ConversationItemId),
     State(ConversationState),
-    Rebuild { reason: String },
+    Rebuild {
+        reason: String,
+    },
 }
 
 /// Operation deduplication epoch owned by the Hub/cache, distinct from generation.

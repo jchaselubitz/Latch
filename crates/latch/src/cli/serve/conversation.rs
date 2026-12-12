@@ -448,11 +448,15 @@ async fn handle(
             operation_id,
             expected_turn_id,
             text,
+            queued_item_id,
         } => {
             if operation_id.is_empty()
                 || operation_id.len() > MAX_ID
                 || expected_turn_id.is_empty()
                 || expected_turn_id.len() > MAX_ID
+                || queued_item_id
+                    .as_ref()
+                    .is_some_and(|id| id.is_empty() || id.len() > MAX_ID)
             {
                 return send(
                     socket,
@@ -474,6 +478,11 @@ async fn handle(
                 .await
                 .is_ok();
             }
+            let mut payload =
+                serde_json::json!({ "expectedTurnId": expected_turn_id, "text": text });
+            if let Some(item) = queued_item_id {
+                payload["queuedItemId"] = item.into();
+            }
             dispatch(
                 hub,
                 id,
@@ -482,7 +491,37 @@ async fn handle(
                 operation_id,
                 ConnectorAction {
                     id: crate::conversation::ACTION_STEER_MESSAGE.to_owned(),
-                    payload: serde_json::json!({ "expectedTurnId": expected_turn_id, "text": text }),
+                    payload,
+                },
+                results,
+            );
+            true
+        }
+        ConversationClientMessage::WithdrawMessage {
+            operation_epoch,
+            operation_id,
+            item_id,
+        } => {
+            if [&operation_id, &item_id]
+                .iter()
+                .any(|id| id.is_empty() || id.len() > MAX_ID)
+            {
+                return send(
+                    socket,
+                    protocol_error("invalid_message", "withdraw_message is out of bounds"),
+                )
+                .await
+                .is_ok();
+            }
+            dispatch(
+                hub,
+                id,
+                subscriber,
+                operation_epoch,
+                operation_id,
+                ConnectorAction {
+                    id: crate::conversation::ACTION_WITHDRAW_MESSAGE.to_owned(),
+                    payload: serde_json::json!({ "itemId": item_id }),
                 },
                 results,
             );

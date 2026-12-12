@@ -50,7 +50,10 @@ const CLAUDE_BRIDGE_PLUGIN_NAME: &str = "latch-conversation-bridge";
 /// cost) after each main-loop turn. Version 5 settles a permission for a call
 /// inside a Code Mode script through the permission hook (`in_script` on
 /// `permission.open`), so a phone answer allows or refuses that call alone.
-pub const CLAUDE_BRIDGE_VERSION: u32 = 5;
+/// Version 6 holds a message sent mid-turn inside the module until the turn
+/// ends, so `withdraw_prompt` can take it back and `steer_prompt` can send it
+/// into the running turn.
+pub const CLAUDE_BRIDGE_VERSION: u32 = 6;
 /// Set to `0` to launch Claude with the observer alone.
 const CLAUDE_BRIDGE_ENV: &str = "LATCH_CLAUDE_BRIDGE";
 /// `hook_event_name` of every record the bridge module writes.
@@ -702,7 +705,9 @@ fn ensure_claude_bridge(home: &LatchHome) -> anyhow::Result<PathBuf> {
         fs::canonicalize(std::env::current_exe().context("cannot locate the latch executable")?)?;
     let plugin = serde_json::to_vec_pretty(&serde_json::json!({
         "name": CLAUDE_BRIDGE_PLUGIN_NAME,
-        "version": env!("CARGO_PKG_VERSION"),
+        // Not Latch's own version: a release must not rewrite the folder, as
+        // Claude reloads the module then and forgets the messages it holds.
+        "version": format!("{CLAUDE_BRIDGE_VERSION}.0.0"),
         "description": "Reports turn boundaries to Latch and carries out the messages its chat sends."
     }))?;
     let config = format!(

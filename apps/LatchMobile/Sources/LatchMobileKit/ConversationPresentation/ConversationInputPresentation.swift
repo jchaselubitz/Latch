@@ -110,10 +110,13 @@ public struct ConversationComposerPresentation: Equatable, Sendable {
     /// Whether the button queues rather than sends. Only while sending is
     /// off; files and slash commands are never queued.
     public let canQueue: Bool
+    /// The host takes the message now but holds it until the turn ends.
+    public let hostQueues: Bool
     public let notice: ConversationSendNotice?
 
-    public init(canSend: Bool, canQueue: Bool = false, notice: ConversationSendNotice?) {
+    public init(canSend: Bool, canQueue: Bool = false, hostQueues: Bool = false, notice: ConversationSendNotice?) {
         self.canSend = canSend
+        self.hostQueues = hostQueues && canSend
         self.canQueue = canQueue && !canSend
         self.notice = notice
     }
@@ -139,7 +142,9 @@ public struct ConversationComposerPresentation: Equatable, Sendable {
         case .starting, .empty, .ready, .working, .awaitingInput, .interrupted:
             break
         }
-        if canSend { return ConversationComposerPresentation(canSend: true, notice: nil) }
+        if canSend {
+            return ConversationComposerPresentation(canSend: true, hostQueues: viewState == .working, notice: nil)
+        }
         if viewState == .starting {
             return blocked(.agentState, "Agent starting", hostReason)
         }

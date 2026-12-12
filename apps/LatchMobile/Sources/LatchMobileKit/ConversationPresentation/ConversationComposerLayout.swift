@@ -44,6 +44,7 @@ public struct ConversationComposerLayout: Equatable, Sendable {
     public let queues: Bool
     /// The primary button would do something if pressed.
     public let canSubmit: Bool
+    /// The draft can go into the running turn instead of the queue.
     public let canSteer: Bool
     /// The draft starts a slash command that cannot be used right now, and no
     /// send notice already explains why: ordinary messages could still be
@@ -73,14 +74,14 @@ public struct ConversationComposerLayout: Equatable, Sendable {
         let hasFiles = stagedFileCount > 0
         let isSlashCommand = text.hasPrefix("/")
         hasContent = !text.isEmpty || hasFiles
-        queues = !presentation.canSend && presentation.canQueue && !hasFiles
+        queues = presentation.hostQueues || (!presentation.canSend && presentation.canQueue && !hasFiles)
         let dictationHoldsDraft = dictation == .preparing || dictation == .listening || dictation == .transcribing
         canSubmit = (presentation.canSend || queues)
             && (!isSlashCommand || canUseSlashCommands)
             && !isUploading
             && hasContent
             && !dictationHoldsDraft
-        self.canSteer = canSteer && queues && canSubmit && !isSlashCommand
+        self.canSteer = canSteer && queues && canSubmit && !isSlashCommand && !hasFiles
         blocksSlashCommand = isSlashCommand && !canUseSlashCommands && presentation.notice == nil
         showsStop = canStop
         showsSend = !canStop || hasContent

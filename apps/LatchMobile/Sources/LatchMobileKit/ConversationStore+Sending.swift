@@ -37,7 +37,8 @@ extension ConversationStore {
     public var steerableTurnID: String? {
         guard state?.phase == "working" && state?.pendingRequest == nil
             && state?.steerTurnId != nil && operationEpoch != nil && socketState == .open
-            && !operations.contains(where: { $0.status == .sending || $0.status == .queued })
+            && !operations.contains(where: { $0.status == .sending })
+            && queueChange?.isInFlight != true
         else { return nil }
         return state?.steerTurnId
     }
@@ -50,6 +51,11 @@ extension ConversationStore {
     }
 
     public func steerQueuedMessage(_ id: String, expectedTurnID: String) {
+        if let message = hostQueuedMessages.first(where: { $0.id == id }) {
+            guard steerableTurnID == expectedTurnID else { return }
+            change(message, .steer(turnID: expectedTurnID))
+            return
+        }
         guard let index = queuedMessages.firstIndex(where: { $0.id == id }),
               steer(text: queuedMessages[index].text, expectedTurnID: expectedTurnID)
         else { return }
@@ -65,19 +71,87 @@ extension ConversationStore {
         return true
     }
 
+    /// Messages the host holds and can still give back, oldest first.
+    var hostQueuedMessages: [ConversationQueuedMessage] {
+        guard state?.withdrawMessage?.enabled == true else { return [] }
+        let canChange = operationEpoch != nil && socketState == .open && queueChange?.isInFlight != true
+        return transcript.items.compactMap { item in
+            guard case .message("user", let text, .queued) = item.kind else { return nil }
+            return ConversationQueuedMessage(
+                id: item.id, text: text, isOnHost: true, canChange: canChange,
+                failure: queueChange?.itemID == item.id ? queueChange?.failure : nil
+            )
+        }
+    }
+
+    /// Everything still waiting, in the order it goes out.
+    public var waitingMessages: [ConversationQueuedMessage] { hostQueuedMessages + queuedMessages }
+
     /// Returns a queued message's text to the composer, after anything
     /// already typed, and takes it out of the queue. Sending it again puts
     /// it at the back.
     public func editQueuedMessage(_ id: String) {
+        if let message = hostQueuedMessages.first(where: { $0.id == id }) {
+            change(message, .edit)
+            return
+        }
         guard let index = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
-        let message = queuedMessages.remove(at: index)
-        draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? message.text
-            : draft + "\n\n" + message.text
+        appendToDraft(queuedMessages.remove(at: index).text)
     }
 
     public func removeQueuedMessage(_ id: String) {
+        if let message = hostQueuedMessages.first(where: { $0.id == id }) {
+            change(message, .remove)
+            return
+        }
         queuedMessages.removeAll { $0.id == id }
+    }
+
+    private func appendToDraft(_ text: String) {
+        draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : draft + "\n\n" + text
+    }
+
+    private func change(_ message: ConversationQueuedMessage, _ kind: ConversationQueueChange.Kind) {
+        guard message.canChange, let operationEpoch else { return }
+        let change = ConversationQueueChange(id: UUID().uuidString, itemID: message.id, text: message.text, kind: kind)
+        queueChange = change
+        let request: ConversationClientMessage = switch kind {
+        case .edit, .remove:
+            .withdrawMessage(operationEpoch: operationEpoch, operationId: change.id, itemId: message.id)
+        case .steer(let turnID):
+            .steerMessage(
+                operationEpoch: operationEpoch, operationId: change.id,
+                expectedTurnId: turnID, text: message.text, queuedItemId: message.id
+            )
+        }
+        let socket = socket
+        Task {
+            do {
+                guard let socket else { throw ConversationSocketError.notConnected }
+                try await socket.send(request)
+            } catch {
+                guard queueChange?.id == change.id, queueChange?.isInFlight == true else { return }
+                queueChange?.isInFlight = false
+                queueChange?.failure = "Not changed. Reconnect and try again."
+            }
+        }
+    }
+
+    private func applyQueueChangeResult(status: String, reason: String?) {
+        guard let change = queueChange, change.isInFlight else { return }
+        switch status {
+        case "accepted", "queued":
+            // The host's own update takes the row away. The text comes back
+            // only now, so it can never be both delivered and in the draft.
+            if change.kind == .edit { appendToDraft(change.text) }
+            queueChange = nil
+        case "refused":
+            queueChange?.isInFlight = false
+            queueChange?.failure = reason ?? "The host did not change this message."
+        default:
+            queueChange?.isInFlight = false
+            queueChange?.failure = "Not confirmed. Check whether it is still queued."
+        }
     }
 
     /// Sends the oldest queued message once the host can take one. One at a
@@ -144,9 +218,7 @@ extension ConversationStore {
         guard let operation = operations.first(where: { $0.id == operationID }),
               operation.status != .sending && operation.status != .queued
         else { return }
-        draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? operation.text
-            : draft + "\n\n" + operation.text
+        appendToDraft(operation.text)
         dismissOperation(operationID)
     }
 
@@ -175,6 +247,10 @@ extension ConversationStore {
     }
 
     func applyOperationResult(operationID: String, status: String, itemID: String?, reason: String?) {
+        if queueChange?.id == operationID {
+            applyQueueChangeResult(status: status, reason: reason)
+            return
+        }
         if cancelAttempt?.id == operationID {
             switch status {
             case "accepted": cancelAttempt?.status = .accepted
@@ -259,6 +335,9 @@ extension ConversationStore {
         // Ambiguous outcomes are reconciled from the receipt, never redispatched.
         if let attempt = cancelAttempt, attempt.isInFlight || attempt.status == .ambiguous {
             Task { try? await socket?.send(.operationStatus(operationId: attempt.id)) }
+        }
+        if let change = queueChange, change.isInFlight {
+            Task { try? await socket?.send(.operationStatus(operationId: change.id)) }
         }
         for operation in operations where operation.status == .ambiguous || operation.status == .queued {
             Task { try? await socket?.send(.operationStatus(operationId: operation.id)) }

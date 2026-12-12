@@ -197,6 +197,12 @@ impl JsonlConnector {
                 reason: None,
             },
             ActionDescriptor {
+                id: crate::conversation::ACTION_WITHDRAW_MESSAGE.to_owned(),
+                required_grant: Grant::Interact,
+                enabled: true,
+                reason: None,
+            },
+            ActionDescriptor {
                 id: ACTION_SEND_MESSAGE.to_owned(),
                 required_grant: Grant::Interact,
                 enabled: true,
@@ -219,8 +225,17 @@ impl JsonlConnector {
                     reason: "Steering requires a plain text message.".into(),
                 });
             }
-            if let (Some(turn), Some(thread)) = (self.steer_turn_id(), &self.agent_session_id) {
-                if action.payload["expectedTurnId"].as_str() == Some(turn) {
+            let expected = action.payload["expectedTurnId"].as_str();
+            if self.id == "claude" {
+                if let Some(turn) = self.steer_turn_id().filter(|turn| expected == Some(turn)) {
+                    let turn = turn.to_owned();
+                    let queued = action.payload.get("queuedItemId").and_then(Value::as_str);
+                    return self.steer_claude(turn, text, queued, deadline);
+                }
+            } else if let (Some(turn), Some(thread)) =
+                (self.steer_turn_id(), &self.agent_session_id)
+            {
+                if expected == Some(turn) {
                     return crate::observer::codex::steer(
                         &self.home.session(&self.session),
                         thread,
@@ -233,6 +248,9 @@ impl JsonlConnector {
             return Ok(ApplyResult::Refused {
                 reason: "The selected turn can no longer be steered.".into(),
             });
+        }
+        if action.id == crate::conversation::ACTION_WITHDRAW_MESSAGE {
+            return self.withdraw_message(&action.payload, deadline);
         }
         if action.id == crate::conversation::ACTION_CANCEL_TURN {
             return self.cancel_turn(deadline);
@@ -349,6 +367,9 @@ impl JsonlConnector {
                 // own prompt box, and reads a submitted `/name` as plain text.
                 (!text.trim_start().starts_with('/')).then(|| {
                     payload.insert("text".to_owned(), Value::from(text));
+                    if let Some(item) = action.payload.get("itemId") {
+                        payload.insert("prompt_id".to_owned(), item.clone());
+                    }
                     "submit_prompt"
                 })
             } else {

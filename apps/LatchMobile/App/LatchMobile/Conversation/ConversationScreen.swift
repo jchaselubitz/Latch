@@ -7,7 +7,7 @@ import SwiftUI
 /// Components below take these values and plain closures rather than the
 /// store, so each one can be previewed in any state without a connection.
 struct ConversationScreenContent {
-    /// Messages waiting on this phone for the host to take them, oldest first.
+    /// Messages waiting for the agent, on the host or this phone, oldest first.
     var queued: [ConversationQueuedMessage] = []
     var commands: [AdvertisedCommand] = []
     var canUseSlashCommands = false
@@ -68,16 +68,21 @@ extension ConversationScreenContent {
     init(store: ConversationStore) {
         let diagnostics = store.decodeDiagnostics
         let viewState = ConversationViewState(store: store)
+        // A message still waiting is drawn with its controls above the
+        // composer, not as something already said.
+        let waiting = store.waitingMessages
+        let waitingIDs = Set(waiting.map(\.id))
+        let items = waitingIDs.isEmpty ? store.items : store.items.filter { !waitingIDs.contains($0.id) }
         self.init(
             viewState: viewState,
             transcript: ConversationProjection.project(
-                items: store.items,
+                items: items,
                 state: store.state,
                 operations: store.operations,
                 resolveAttempts: store.resolveAttempts
             ),
             statusLine: nil,
-            tailItemID: store.items.last?.id,
+            tailItemID: items.last?.id,
             prependAnchor: store.prependAnchor,
             paging: ConversationPaging(
                 hasEarlierRendered: store.hasEarlierRendered,
@@ -98,7 +103,7 @@ extension ConversationScreenContent {
             connectionError: store.connectionError,
             skippedUpdates: diagnostics.droppedItems + diagnostics.undecodableFrames
         )
-        queued = store.queuedMessages
+        queued = waiting
         backgroundTaskCount = store.state?.backgroundWork?.count ?? 0
         sessionFacts = ConversationSessionFacts.line(store.state)
         canCancelTurn = store.canCancelTurn

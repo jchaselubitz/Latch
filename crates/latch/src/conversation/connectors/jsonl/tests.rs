@@ -2065,6 +2065,122 @@ fn live_bridge_queues_a_send_while_tools_and_a_turn_are_running() {
     ));
 }
 
+fn greet(connector: &mut JsonlConnector, capabilities: &[&str]) {
+    connector.record(
+        serde_json::json!({
+            "hook_event_name": crate::observer::CLAUDE_BRIDGE_EVENT,
+            "bridge_event": "hello",
+            "bridge_version": 6,
+            "capabilities": capabilities,
+        }),
+        1,
+    );
+    connector.record(
+        serde_json::json!({
+            "hook_event_name": crate::observer::CLAUDE_BRIDGE_EVENT,
+            "bridge_event": "turn.start",
+            "turn_id": "turn-1",
+        }),
+        2,
+    );
+}
+
+#[test]
+fn a_bridged_turn_is_steered_and_a_queued_message_withdrawn_only_where_the_module_can() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut connector = bridged_connector(temp.path());
+    greet(&mut connector, &["submit_prompt"]);
+    assert_eq!(connector.state().steer_turn_id, None);
+    assert!(!connector.state().can_withdraw);
+
+    greet(&mut connector, &["steer_prompt", "withdraw_prompt"]);
+    let checkpoint = connector.runtime_checkpoint();
+    connector.restore_runtime(checkpoint);
+    assert_eq!(connector.state().steer_turn_id.as_deref(), Some("turn-1"));
+    assert!(connector.state().can_withdraw);
+
+    let steer = |turn: &str| ConnectorAction {
+        id: crate::conversation::ACTION_STEER_MESSAGE.into(),
+        payload: serde_json::json!({
+            "expectedTurnId": turn, "text": "look here", "queuedItemId": "item-1"
+        }),
+    };
+    assert!(matches!(
+        connector
+            .apply(steer("turn-0"), Duration::from_secs(1))
+            .unwrap(),
+        ApplyResult::Refused { .. }
+    ));
+    let module = answer_next_bridge_command(&connector, "accepted");
+    assert_eq!(
+        connector
+            .apply(steer("turn-1"), Duration::from_secs(5))
+            .unwrap(),
+        ApplyResult::Accepted { correlation: None }
+    );
+    let command = module.join().unwrap();
+    assert_eq!(command["kind"], "steer_prompt");
+    assert_eq!(command["turn_id"], "turn-1");
+    assert_eq!(command["prompt_id"], "item-1");
+
+    let module = answer_next_bridge_command(&connector, "refused");
+    let withdraw = ConnectorAction {
+        id: crate::conversation::ACTION_WITHDRAW_MESSAGE.into(),
+        payload: serde_json::json!({ "itemId": "item-1" }),
+    };
+    assert!(matches!(
+        connector.apply(withdraw, Duration::from_secs(5)).unwrap(),
+        ApplyResult::Refused { .. }
+    ));
+    let command = module.join().unwrap();
+    assert_eq!(command["kind"], "withdraw_prompt");
+    assert_eq!(command["prompt_id"], "item-1");
+}
+
+#[test]
+fn a_prompt_delivered_mid_turn_is_the_persons_message_and_a_notification_is_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut connector = bridged_connector(temp.path());
+    let mut attachment = |uuid: &str, mode: &str, origin: Value| {
+        connector.record(
+            serde_json::json!({
+                "type": "attachment", "uuid": uuid, "timestamp": "2026-12-12T16:18:05.968Z",
+                "attachment": {
+                    "type": "queued_command", "prompt": "look here",
+                    "commandMode": mode, "origin": origin
+                }
+            }),
+            1,
+        )
+    };
+    let bridge = serde_json::json!({"kind": "plugin", "name": "latch", "asUser": true});
+    for origin in [serde_json::json!({"kind": "human"}), bridge] {
+        connector_message(&attachment("a", "prompt", origin));
+    }
+    for (mode, origin) in [
+        (
+            "task-notification",
+            serde_json::json!({"kind": "task-notification"}),
+        ),
+        ("prompt", serde_json::json!({"kind": "peer"})),
+    ] {
+        assert!(!attachment("a", mode, origin)
+            .iter()
+            .any(|mutation| matches!(mutation, ConnectorMutation::Upsert(_))));
+    }
+}
+
+fn connector_message(mutations: &[ConnectorMutation]) {
+    assert!(mutations.iter().any(|mutation| matches!(
+        mutation,
+        ConnectorMutation::Upsert(item) if item.kind == ConversationItemKind::Message {
+            role: MessageRole::User,
+            text: "look here".into(),
+            status: MessageStatus::Observed,
+        }
+    )));
+}
+
 #[test]
 fn stop_requires_a_live_bridge_and_open_turn_and_never_uses_the_terminal() {
     let temp = tempfile::tempdir().unwrap();

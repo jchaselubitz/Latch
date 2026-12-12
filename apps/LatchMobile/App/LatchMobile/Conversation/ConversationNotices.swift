@@ -56,13 +56,17 @@ struct ConversationOperationRows: View {
     }
 }
 
-/// Messages waiting on this phone until the host can take them. Each can be
-/// pulled back into the composer to edit, or removed; the rest go out by
+/// Messages waiting for the agent to be ready. Each can be sent into the
+/// running turn, pulled back into the composer, or deleted; the rest go out by
 /// themselves, oldest first.
 struct ConversationQueuedRows: View {
     let messages: [ConversationQueuedMessage]
     let steerableTurnID: String?
     let actions: ConversationScreenActions
+
+    /// More rows than this scroll, so a long queue leaves room to read.
+    private static let unscrolledRows = 2
+    private static let scrollHeight: CGFloat = 210
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -70,42 +74,66 @@ struct ConversationQueuedRows: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(messages) { message in
-                HStack(alignment: .center, spacing: 8) {
-                    Text(message.text)
-                        .font(.callout)
-                        .lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let steerableTurnID {
-                        Button("Steer") { actions.steerQueued(message.id, steerableTurnID) }
-                            .buttonStyle(.bordered)
-                            .accessibilityHint("Sends this message into the current turn.")
-                            .accessibilityIdentifier("conversation.queued.steer")
-                    }
-                    Button("Edit") { actions.editQueued(message.id) }
-                        .buttonStyle(.bordered)
-                        .accessibilityHint("Moves this message back into the composer.")
-                        .accessibilityIdentifier("conversation.queued.edit")
-                    Button {
-                        actions.removeQueued(message.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .buttonStyle(.borderless)
-                    .frame(minWidth: 32, minHeight: 32)
-                    .accessibilityLabel("Remove queued message")
-                    .accessibilityIdentifier("conversation.queued.remove")
-                }
-                .controlSize(.small)
-                .padding(10)
-                .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("conversation.queued.message")
+            if messages.count > Self.unscrolledRows {
+                ScrollView { rows }
+                    .frame(height: Self.scrollHeight)
+            } else {
+                rows
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .accessibilityIdentifier("conversation.queued")
+    }
+
+    private var rows: some View {
+        VStack(spacing: 6) {
+            ForEach(messages) { message in
+                row(message)
+            }
+        }
+    }
+
+    private func row(_ message: ConversationQueuedMessage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(message.text)
+                .font(.callout)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let failure = message.failure {
+                Text(failure)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("conversation.queued.failure")
+            }
+            HStack(spacing: 8) {
+                if let steerableTurnID {
+                    Button { actions.steerQueued(message.id, steerableTurnID) } label: {
+                        Label("Steer", systemImage: "arrow.turn.down.right")
+                    }
+                    .tint(.accentColor)
+                    .accessibilityHint("Sends this message into the current turn.")
+                    .accessibilityIdentifier("conversation.queued.steer")
+                }
+                Button { actions.editQueued(message.id) } label: {
+                    Label("Edit", systemImage: "pencil")
+                }
+                .accessibilityHint("Moves this message back into the composer.")
+                .accessibilityIdentifier("conversation.queued.edit")
+                Button(role: .destructive) { actions.removeQueued(message.id) } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+                .accessibilityHint("Removes this message without sending it.")
+                .accessibilityIdentifier("conversation.queued.remove")
+            }
+            .buttonStyle(.bordered)
+            .disabled(!message.canChange)
+        }
+        .controlSize(.small)
+        .padding(10)
+        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("conversation.queued.message")
     }
 }
 

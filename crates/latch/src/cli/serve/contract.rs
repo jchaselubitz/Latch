@@ -1,5 +1,5 @@
 //! Generated from `schemas/remote-access/v2/*.schema.json`; do not edit by hand.
-//! Canonical schema set SHA-256: 2771a9d9c5881bb53f3e45d3f2fa43f38f66b83af53aaa4e81d172f254e7ae14
+//! Canonical schema set SHA-256: 23941267fd5187e7c09faf5ef08af70aa31082abdd7e768a37e571c4d883d572
 
 use serde::{Deserialize, Serialize};
 
@@ -1055,6 +1055,8 @@ pub struct ConversationState {
     pub cancel_turn: OperationAvailability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdraw_message: Option<OperationAvailability>,
     /// The agent's reason for closing its newest turn, while no turn is open.
     /// Absent when the connector has no outcome to report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1183,6 +1185,20 @@ pub enum ConversationClientMessage {
         #[serde(rename = "expectedTurnId")]
         expected_turn_id: String,
         text: String,
+        #[serde(
+            rename = "queuedItemId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        queued_item_id: Option<String>,
+    },
+    WithdrawMessage {
+        #[serde(rename = "operationEpoch")]
+        operation_epoch: String,
+        #[serde(rename = "operationId")]
+        operation_id: String,
+        #[serde(rename = "itemId")]
+        item_id: String,
     },
     CancelTurn {
         #[serde(rename = "operationEpoch")]
