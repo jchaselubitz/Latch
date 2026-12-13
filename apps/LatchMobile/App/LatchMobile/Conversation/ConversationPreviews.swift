@@ -1,4 +1,7 @@
 #if DEBUG
+import ChatCore
+import ChatUI
+import LatchChatAdapter
 import LatchDictation
 import LatchMobileKit
 import SwiftUI
@@ -10,33 +13,40 @@ import SwiftUI
 /// way the socket receives them, so a preview cannot show a shape the contract
 /// does not allow. The prose is abbreviated from the captured fixture corpus.
 enum ConversationPreviewFixtures {
-    static func content(_ viewState: ConversationViewState, envelopes: Bool = false) -> ConversationScreenContent {
-        let items: [ConversationItem]
+    /// A store in one state, with nothing behind it.
+    @MainActor
+    static func store(_ viewState: ConversationViewState, envelopes: Bool = false) -> ConversationStore {
+        var items = conversation
+        var phase = "idle"
+        var sendReason: String?
         var pending: String?
+        var connectionError: String?
         var operations: [ConversationOperation] = []
         var attempts: [ConversationResolveAttempt] = []
-        var connectionError: String?
-        var canSend = true
-        var sendReason: String?
 
         switch viewState {
-        case .loading, .starting, .empty:
+        case .loading, .empty:
             items = []
-            canSend = viewState != .loading
-            sendReason = viewState == .loading ? "Waiting for conversation state" : nil
+        case .starting:
+            items = []
+            phase = "starting"
         case .ready:
-            items = envelopes ? file.conversations.envelopes : conversation
-            operations = envelopes ? [] : file.ready.operations.map {
-                ConversationOperation(id: $0.id, text: $0.text, operationEpoch: "e", status: $0.status, reason: $0.reason)
+            if envelopes {
+                items = file.conversations.envelopes
+            } else {
+                operations = file.ready.operations.map {
+                    ConversationOperation(id: $0.id, text: $0.text, operationEpoch: "e", status: $0.status, reason: $0.reason)
+                }
             }
         case .working:
-            items = conversation + file.working.appended
-            canSend = false
+            items += file.working.appended
+            phase = "working"
             sendReason = "agent is working"
         case .awaitingInput:
             // One earlier request settled after this phone's answer was
             // refused; the pending one shows only a marker in the transcript.
-            items = conversation + file.awaitingInput.appended
+            items += file.awaitingInput.appended
+            phase = "awaiting_input"
             pending = file.awaitingInput.pendingRequest
             attempts = file.awaitingInput.resolveAttempts.map {
                 ConversationResolveAttempt(
@@ -44,49 +54,84 @@ enum ConversationPreviewFixtures {
                     status: $0.status == "refused" ? .refused : .sending, reason: $0.reason
                 )
             }
-            canSend = false
             sendReason = "resolve the pending request first"
         case .interrupted:
-            items = conversation
-            canSend = false
+            phase = "exited"
             sendReason = "The agent has exited."
         case .disconnected:
-            items = conversation
             connectionError = "The secure connection closed. Reconnecting…"
         case .failed:
-            items = conversation
-            canSend = false
+            phase = "unavailable"
             sendReason = "This session's conversation is unavailable."
         }
 
-        let state = viewState == .loading ? nil : state(pendingRequest: pending)
-        let transcript = ConversationProjection.project(
-            items: items, state: state, operations: operations, resolveAttempts: attempts
-        )
-        return ConversationScreenContent(
-            queued: viewState == .working ? file.working.queued.map {
-                ConversationQueuedMessage(id: $0.id, text: $0.text, failure: $0.failure)
-            } : [],
-            steerableTurnID: viewState == .working ? "turn-1" : nil,
-            viewState: viewState,
-            transcript: transcript,
-            statusLine: viewState.statusLine(in: transcript),
-            tailItemID: items.last?.id,
-            prependAnchor: nil,
-            paging: ConversationPaging(hasMoreBefore: !items.isEmpty),
-            operations: ConversationOperationPresentation.rows(for: operations),
-            composer: .derive(
-                viewState: viewState, state: state, canSend: canSend,
-                sendReason: sendReason, connectionError: connectionError
+        return .fixture(
+            sessionID: "ses_preview",
+            items: items,
+            state: viewState == .loading ? nil : state(
+                phase: phase, sendReason: sendReason, pendingRequest: pending,
+                steerTurnID: viewState == .working ? "turn-1" : nil
             ),
-            canResolve: pending != nil,
-            resolveReason: pending == nil ? "no pending request" : nil,
+            socketState: viewState == .disconnected ? .reconnecting(attempt: 1) : .open,
             connectionError: connectionError,
-            skippedUpdates: 0
+            hasMoreBefore: !items.isEmpty,
+            operations: operations,
+            resolveAttempts: attempts,
+            queuedMessages: viewState == .working ? file.working.queued.map {
+                ConversationQueuedMessage(id: $0.id, text: $0.text, failure: $0.failure)
+            } : []
         )
     }
 
-    static var conversation: [ConversationItem] { file.conversations.standard }
+    private static var conversation: [ConversationItem] { file.conversations.standard }
+
+    /// One scene of `screenshots`, which Overlord Mobile draws too.
+    @MainActor
+    static func screenshot(_ name: String) -> (store: ConversationStore, scene: Scene)? {
+        guard let scene = file.screenshots.first(where: { $0.name == name }) else { return nil }
+        let store = ConversationStore.fixture(
+            sessionID: "ses_preview",
+            items: scene.items,
+            state: scene.state,
+            queuedMessages: (scene.queued ?? []).map {
+                ConversationQueuedMessage(id: $0.id, text: $0.text, failure: $0.failure)
+            }
+        )
+        store.draft = scene.draft
+        for file in scene.files ?? [] {
+            store.addAttachment(
+                ConversationAttachment(
+                    name: file.name, data: file.data, kind: file.isImage ? .image : .file,
+                    thumbnail: file.isImage ? file.data : nil
+                ),
+                maximumBytes: nil
+            )
+        }
+        return (store, scene)
+    }
+
+    /// What one screenshot shows, whole: both apps build the same screen from
+    /// it, so a difference between them is a difference in how they draw.
+    struct Scene: Decodable {
+        struct Queued: Decodable {
+            let id: String
+            let text: String
+            let failure: String?
+        }
+
+        struct File: Decodable {
+            let name: String
+            let isImage: Bool
+            let data: Data
+        }
+
+        let name: String
+        let state: ConversationState
+        let items: [ConversationItem]
+        let draft: String
+        let queued: [Queued]?
+        let files: [File]?
+    }
 
     private static let file: File = {
         let url = Bundle.main.url(forResource: "PreviewConversations", withExtension: "json")!
@@ -141,17 +186,21 @@ enum ConversationPreviewFixtures {
         }
 
         let conversations: Conversations
+        let screenshots: [Scene]
         let ready: Ready
         let working: Working
         let awaitingInput: AwaitingInput
     }
 
-    private static func state(pendingRequest: String?) -> ConversationState {
+    private static func state(
+        phase: String, sendReason: String?, pendingRequest: String?, steerTurnID: String?
+    ) -> ConversationState {
         decode([
-            "phase": pendingRequest == nil ? "idle" : "awaiting_input",
-            "sendMessage": ["enabled": pendingRequest == nil],
+            "phase": phase,
+            "sendMessage": ["enabled": sendReason == nil, "reason": sendReason.map { $0 as Any } ?? NSNull()],
             "resolveRequest": ["enabled": pendingRequest != nil],
             "pendingRequest": pendingRequest.map { $0 as Any } ?? NSNull(),
+            "steerTurnId": steerTurnID.map { $0 as Any } ?? NSNull(),
             "connector": ["id": "preview", "version": "1"],
         ])
     }
@@ -162,16 +211,12 @@ enum ConversationPreviewFixtures {
     }
 }
 
-/// A stand-alone screen for one state, with its own draft and focus.
+/// A stand-alone screen for one state, with its own draft.
 struct ConversationStatePreview: View {
-    let viewState: ConversationViewState
-    var attachmentPhase: ConversationAttachmentPhase?
-    var showsEnvelopes = false
+    let attachmentPhase: ConversationAttachmentPhase?
     /// The screen's dictation; previews default to a build without it.
     var makeDictation: @MainActor () -> any ComposerDictationService = { UnofferedComposerDictation() }
-    @State private var draft: String
-    @State private var attachments: [ConversationAttachment]
-    @FocusState private var focused: Bool
+    @State private var store: ConversationStore
 
     init(
         viewState: ConversationViewState,
@@ -180,55 +225,74 @@ struct ConversationStatePreview: View {
         showsEnvelopes: Bool = false,
         makeDictation: @escaping @MainActor () -> any ComposerDictationService = { UnofferedComposerDictation() }
     ) {
-        self.viewState = viewState
-        self.showsEnvelopes = showsEnvelopes
         self.makeDictation = makeDictation
         self.attachmentPhase = attachmentPhase
-        _draft = State(initialValue: draft)
-        _attachments = State(initialValue: attachmentPhase == nil ? [] : [
-            ConversationAttachment(name: "screenshot.png", data: Data(count: 4), kind: .image),
-            ConversationAttachment(name: "crash-report.txt", data: Data(count: 4), kind: .file),
-        ])
+        let store = ConversationPreviewFixtures.store(viewState, envelopes: showsEnvelopes)
+        store.draft = draft
+        if attachmentPhase != nil {
+            for file in [
+                ConversationAttachment(name: "screenshot.png", data: Data(count: 4), kind: .image),
+                ConversationAttachment(name: "crash-report.txt", data: Data(count: 4), kind: .file),
+            ] { store.addAttachment(file, maximumBytes: nil) }
+        }
+        _store = State(initialValue: store)
     }
 
-    /// Attachment items appear in the "+" menu; the chips appear only in the
-    /// states that pass a phase.
-    private var attachmentControls: ConversationAttachmentControls {
-        ConversationAttachmentControls(
-            items: attachments,
-            phase: attachmentPhase ?? .idle,
-            add: { attachments.append($0) },
-            remove: { id in attachments.removeAll { $0.id == id } }
-        )
+    /// One of the scenes shared with Overlord Mobile.
+    init?(screenshot name: String) {
+        guard let (store, _) = ConversationPreviewFixtures.screenshot(name) else { return nil }
+        attachmentPhase = nil
+        // Overlord Mobile always offers dictation, so this does too.
+        makeDictation = { FakeComposerDictation() }
+        _store = State(initialValue: store)
     }
 
-    private var content: ConversationScreenContent {
-        ConversationPreviewFixtures.content(viewState, envelopes: showsEnvelopes)
+    /// Chat components name no provider, previews included; the real
+    /// placeholder comes from the session's connector.
+    private var adapter: LatchChatAdapter {
+        LatchChatAdapter(store: store, host: LatchChatHost(
+            placeholder: "Message the agent",
+            attachmentSources: ChatAttachmentSource.available,
+            acceptsPastedFiles: true,
+            menu: ComposerPreviewCase.menu
+        ))
+    }
+
+    /// The store reaches its upload states only by uploading, so previews
+    /// set them on the snapshot.
+    private var snapshot: ChatSnapshot {
+        var snapshot = adapter.snapshot
+        guard let attachmentPhase, case .composer(var composer) = snapshot.input else { return snapshot }
+        switch attachmentPhase {
+        case .idle:
+            break
+        case .uploading:
+            composer.isSubmitting = true
+            for index in composer.attachments.items.indices {
+                composer.attachments.items[index].progress = .uploading
+                composer.attachments.items[index].remove = .absent
+            }
+        case .failed(let reason):
+            composer.attachments.failure = reason
+        }
+        snapshot.input = .composer(composer)
+        return snapshot
     }
 
     var body: some View {
+        let snapshot = snapshot
         NavigationStack {
             ConversationScreen(
-                content: content,
-                actions: ConversationScreenActions(),
-                draft: $draft,
-                composerFocused: $focused,
-                // Chat components name no provider, previews included; the
-                // real placeholder comes from the session's connector.
-                placeholder: "Message the agent",
-                sessionActions: ConversationSessionActions(
-                    takeTerminal: {},
-                    sessionLink: SessionDeepLink.url(forSession: "ses_preview"),
-                    stop: {}
-                ),
-                attachments: attachmentControls,
-                sessionID: "ses_preview",
-                makeDictation: makeDictation
+                snapshot: snapshot,
+                draft: $store.draft,
+                addFile: { store.addAttachment($0, maximumBytes: nil) },
+                makeDictation: makeDictation,
+                perform: { adapter.perform($0) }
             )
             .safeAreaInset(edge: .top, spacing: 0) {
                 SessionChromeBar(
                     title: "latch-mobile",
-                    status: content.statusLine,
+                    status: snapshot.statusLine,
                     statusIdentifier: "conversation.toolbar.status",
                     showDetails: {}
                 )
@@ -238,36 +302,44 @@ struct ConversationStatePreview: View {
     }
 }
 
-/// One composer on its own, with its own draft, focus and staged files.
+/// One composer on its own, with its own draft.
 struct ComposerPreviewCase: View {
+    static let menu = [
+        ChatHostAction(id: "terminal", title: "Take terminal", symbolName: "terminal"),
+        ChatHostAction(id: "stop", title: "Stop session", symbolName: "stop.circle", isDestructive: true),
+    ]
+
     let title: String
-    var presentation = ConversationComposerPresentation(canSend: true, notice: nil)
-    var canStop = false
-    var stopStatus: String?
-    var dictation: ConversationDictationControls?
+    let state: ChatComposerState
+    let turn: ChatTurnControls
     @State private var draft: String
-    @State private var files: [ConversationAttachment]
-    @FocusState private var focused: Bool
 
     init(
         _ title: String,
         draft: String = "",
-        presentation: ConversationComposerPresentation = .init(canSend: true, notice: nil),
-        files: Int = 0,
+        submit: ChatSubmitControl = ChatSubmitControl(),
+        showsFiles: Bool = false,
         canStop: Bool = false,
         stopStatus: String? = nil,
-        dictation: ConversationDictationControls? = nil
+        recording: ChatRecordingState = ChatRecordingState()
     ) {
         self.title = title
-        self.presentation = presentation
-        self.canStop = canStop
-        self.stopStatus = stopStatus
-        self.dictation = dictation
+        state = ChatComposerState(
+            placeholder: "Message the agent",
+            submit: submit,
+            attachments: ChatAttachmentTray(
+                items: showsFiles ? [
+                    ChatAttachmentPreview(id: "image", name: "screenshot.png", kind: .image),
+                    ChatAttachmentPreview(id: "file", name: "crash-report.txt", kind: .file),
+                ] : [],
+                sources: ChatAttachmentSource.available,
+                picking: .enabled
+            ),
+            recording: recording,
+            menu: Self.menu
+        )
+        turn = ChatTurnControls(cancel: canStop ? .enabled : .absent, cancelStatus: stopStatus)
         _draft = State(initialValue: draft)
-        _files = State(initialValue: Array([
-            ConversationAttachment(name: "screenshot.png", data: Data(count: 4), kind: .image),
-            ConversationAttachment(name: "crash-report.txt", data: Data(count: 4), kind: .file),
-        ].prefix(files)))
     }
 
     var body: some View {
@@ -276,22 +348,7 @@ struct ComposerPreviewCase: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 24)
-            ConversationComposer(
-                draft: $draft,
-                focused: $focused,
-                presentation: presentation,
-                placeholder: "Message the agent",
-                sessionActions: ConversationSessionActions(takeTerminal: {}, stop: {}),
-                attachments: ConversationAttachmentControls(
-                    items: files,
-                    add: { files.append($0) },
-                    remove: { id in files.removeAll { $0.id == id } }
-                ),
-                stopTurn: canStop ? {} : nil,
-                stopStatus: stopStatus,
-                dictation: dictation,
-                send: { _ in }
-            )
+            ChatComposer(state: state, turn: turn, draft: $draft, onIntent: { _ in })
         }
     }
 }
@@ -302,8 +359,8 @@ struct ComposerPreviewGallery: View {
     /// Only the dictation states, for the screenshot harness.
     var dictationOnly = false
 
-    private static let working = ConversationComposerPresentation(
-        canSend: false, canQueue: true, notice: nil
+    private static let working = ChatSubmitControl(
+        mode: .queueOnDevice, files: .disabled(reason: "Files can be sent once the agent is ready.")
     )
 
     var body: some View {
@@ -332,27 +389,27 @@ struct ComposerPreviewGallery: View {
             "Draft",
             draft: "Check the deploy logs once the redeploy finishes, then tell me whether the gateway still sees port 4310."
         )
-        ComposerPreviewCase("Queued", draft: "Then open a PR.", presentation: Self.working)
-        ComposerPreviewCase("Running, empty: Stop replaces Send", presentation: Self.working, canStop: true)
-        ComposerPreviewCase("Running, draft: Send beside Stop", draft: "Also run the migration tests.", presentation: Self.working, canStop: true, stopStatus: "Stopping…")
-        ComposerPreviewCase("Attachments staged", draft: "What does this crash mean?", files: 2)
+        ComposerPreviewCase("Queued", draft: "Then open a PR.", submit: Self.working)
+        ComposerPreviewCase("Running, empty: Stop replaces Send", submit: Self.working, canStop: true)
+        ComposerPreviewCase("Running, draft: Send beside Stop", draft: "Also run the migration tests.", submit: Self.working, canStop: true, stopStatus: "Stopping…")
+        ComposerPreviewCase("Attachments staged", draft: "What does this crash mean?", showsFiles: true)
     }
 
     @ViewBuilder
     private var dictationCases: some View {
-        ComposerPreviewCase("Dictation idle", draft: "Then open a PR.", dictation: .init(phase: .idle))
-        ComposerPreviewCase("Dictation preparing", draft: "Then open a PR.", dictation: .init(phase: .preparing))
-        ComposerPreviewCase("Dictation listening: record bar", draft: "Then open a PR.", canStop: true, dictation: .init(phase: .listening, level: 0.6))
-        ComposerPreviewCase("Dictation transcribing: Send disabled", draft: "Then open a PR.", dictation: .init(phase: .transcribing))
+        ComposerPreviewCase("Dictation idle", draft: "Then open a PR.", recording: .init(phase: .idle))
+        ComposerPreviewCase("Dictation preparing", draft: "Then open a PR.", recording: .init(phase: .preparing))
+        ComposerPreviewCase("Dictation listening: record bar", draft: "Then open a PR.", canStop: true, recording: .init(phase: .listening, level: 0.6))
+        ComposerPreviewCase("Dictation transcribing: Send disabled", draft: "Then open a PR.", recording: .init(phase: .transcribing))
         ComposerPreviewCase(
             "Dictation unavailable",
             draft: "Then open a PR.",
-            dictation: .init(phase: .unavailable("Microphone access is off. Turn it on in Settings."))
+            recording: .init(phase: .unavailable("Microphone access is off. Turn it on in Settings."))
         )
         ComposerPreviewCase(
             "Dictation fell back to Apple",
             draft: "Then open a PR and run the migration tests.",
-            dictation: .init(phase: .idle, notice: "Used Apple's on-device recognizer. Download the speech model in Settings for better accuracy.")
+            recording: .init(phase: .idle, notice: "Used Apple's on-device recognizer. Download the speech model in Settings for better accuracy.")
         )
     }
 }
@@ -464,6 +521,63 @@ struct DictationHarness: View {
                 default: FakeComposerDictation()
                 }
             }
+        }
+    }
+}
+
+/// Debug-only harness for `Tools/chat-screenshots.sh`: one shared scene drawn
+/// by the chat screen, as Overlord Mobile's `ChatScreenshotHarness` draws it
+/// in both of its conversations.
+///
+///     -ChatScreenshot <scene>          a scene of `PreviewConversations.json`
+///     -ChatScreenshotTheme matched     ChatKit's own colors and system fonts,
+///                                      set outright; otherwise the app's look
+///     -ChatScreenshotColumn split      half of the screen, as in Split View
+///
+/// Not compiled into Release builds.
+struct ChatScreenshotHarness: View {
+    let scene: String
+    let isMatched: Bool
+    let isSplit: Bool
+
+    static var current: ChatScreenshotHarness? {
+        let defaults = UserDefaults.standard
+        guard let scene = defaults.string(forKey: "ChatScreenshot") else { return nil }
+        return ChatScreenshotHarness(
+            scene: scene,
+            isMatched: defaults.string(forKey: "ChatScreenshotTheme") == "matched",
+            isSplit: defaults.string(forKey: "ChatScreenshotColumn") == "split"
+        )
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                themed
+                    .frame(width: isSplit ? (geometry.size.width / 2).rounded(.down) : geometry.size.width)
+                    .environment(\.horizontalSizeClass, isSplit ? .compact : nil)
+                if isSplit { Color.gray.ignoresSafeArea() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var themed: some View {
+        if isMatched {
+            conversation
+                .chatColors(ChatColors(accent: .blue))
+                .chatTypography(.system)
+        } else {
+            conversation
+        }
+    }
+
+    @ViewBuilder
+    private var conversation: some View {
+        if let preview = ConversationStatePreview(screenshot: scene) {
+            preview
+        } else {
+            Text("No scene named \(scene)")
         }
     }
 }

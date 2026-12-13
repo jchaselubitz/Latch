@@ -1,6 +1,15 @@
 {
   "pins" : [
     {
+      "identity" : "chatkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/cooperativ-labs/ChatKit.git",
+      "state" : {
+        "revision" : "c7a10cc01451d5d4b21e0280399796f62bb8eab3",
+        "version" : "1.0.1"
+      }
+    },
+    {
       "identity" : "swift-argument-parser",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-argument-parser",

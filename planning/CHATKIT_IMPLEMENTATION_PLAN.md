@@ -84,7 +84,21 @@ Done when `swift test` passes on macOS with no Latch, Overlord or DictationKit c
 
 Done when the adapter turns every existing fixture into a snapshot with stable identifiers and no Hub type in its public output.
 
+What happened to the five originals copied into ChatCore in phase 1:
+
+| File in `ConversationPresentation/` | Outcome |
+| --- | --- |
+| `ConversationMarkdown`, `ConversationTailFollowState`, `ConversationComposerLayout` | Deleted with their tests. No kit code used them. Latch's views use ChatCore's versions, so the app already links `ChatCore` at an exact tag. |
+| `ConversationEnvelope` | Stays. `ConversationMessagePresentation` parses into it. |
+| `ConversationToolCatalog` | Stays. `ConversationActivityGroup.summary` and `ConversationToolPresentation.descriptor` read it. |
+
+The two that stay also fed Latch's views, which phase 3 has moved. Nothing outside the projection's own types reads either one now, so both can go along with the `envelope`, `summary` and `descriptor` properties. The copy of the form parser and request labels in `ConversationRequestCard.swift` went with the file in phase 4.
+
+Since `1.0.0` the adapter accepts any ChatCore `1.x` (`from: "1.0.0"`, in both `Package.swift` files), so a new ChatKit tag changes only each app's exact pin.
+
 ### Phase 3. ChatUI reading
+
+Phases 3 and 4 were built together on 12 December 2026 and released as ChatKit `0.3.0`. The gallery target and the phase 0 screenshot comparison were left for the final testing objective, and nothing has been run in a simulator yet.
 
 - Move `ConversationTranscript`, `ConversationMessageRow`, `ConversationActivityDisclosure`, `ConversationMarkdownView` and `ConversationNotices` into ChatUI, reading ChatCore values. This is about 1,100 lines.
 - Add `.chatColors(_:)` and an optional ChatUI typography modifier. Let hosts supply registered faces by role (body, heading and monospace) and weight, with system fonts for omitted or unavailable faces. ChatUI owns semantic text styles, sizes and Dynamic Type scaling. Use the same settings for SwiftUI and the UIKit selectable Markdown bridge, including inline and block code. Add the optional opening context row for Overlord's objective instruction.
@@ -102,6 +116,8 @@ Done when Latch's transcript is drawn by ChatKit with no visible change against 
 Done when the specification's request scenarios pass as ChatKit tests: answered elsewhere, consecutive requests, failed answer, unsupported form.
 
 ### Phase 5. ChatUI writing
+
+Built on 12 December 2026 and released as ChatKit `1.0.0`. The file pickers are in `App/LatchMobile/Support/AttachmentPickers.swift` and dictation is mapped in `ConversationScreen`. `FloatingControl` is public in ChatUI because Latch's other screens use it. Nothing has been run in a simulator yet.
 
 - Move `ConversationComposer`, `ComposerGlass`, `FloatingControl`, `ConversationAttachmentViews` and the recording views from `ConversationDictationViews` into ChatUI. This is about 1,300 lines.
 - Replace `ComposerDictationPhase` with ChatCore's recording state. Latch maps it from `LatchDictation`, so ChatKit builds with `LATCH_DICTATIONKIT=0`.

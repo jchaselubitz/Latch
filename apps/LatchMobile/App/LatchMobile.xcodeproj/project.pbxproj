@@ -33,20 +33,12 @@
 		ABCDEF0123456789ABCD00E1 /* SessionChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD00E0 /* SessionChrome.swift */; };
 		ABCDEF0123456789ABCD0038 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0037 /* SwiftTerm */; };
 		ABCDEF0123456789ABCD0072 /* ConversationScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0071 /* ConversationScreen.swift */; };
-		ABCDEF0123456789ABCD0074 /* ConversationTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0073 /* ConversationTranscript.swift */; };
-		ABCDEF0123456789ABCD0076 /* ConversationMessageRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0075 /* ConversationMessageRow.swift */; };
-		ABCDEF0123456789ABCD0078 /* ConversationMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0077 /* ConversationMarkdownView.swift */; };
-		ABCDEF0123456789ABCD007A /* ConversationActivityDisclosure.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0079 /* ConversationActivityDisclosure.swift */; };
-		ABCDEF0123456789ABCD007C /* ConversationRequestCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD007B /* ConversationRequestCard.swift */; };
-		ABCDEF0123456789ABCD007E /* ConversationComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD007D /* ConversationComposer.swift */; };
-		ABCDEF0123456789ABCD00F1 /* ConversationAttachmentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD00F0 /* ConversationAttachmentViews.swift */; };
-		ABCDEF0123456789ABCD0080 /* ConversationNotices.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD007F /* ConversationNotices.swift */; };
+		ABCDEF0123456789ABCD00F1 /* AttachmentPickers.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD00F0 /* AttachmentPickers.swift */; };
 		ABCDEF0123456789ABCD0084 /* ConversationPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */; };
-		ABCDEF0123456789ABCD0102 /* FloatingControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0101 /* FloatingControl.swift */; };
-		ABCDEF0123456789ABCD0402 /* ComposerGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0401 /* ComposerGlass.swift */; };
-		ABCDEF0123456789ABCD0404 /* TranscriptionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0403 /* TranscriptionService.swift */; };
-		ABCDEF0123456789ABCD0406 /* ConversationDictationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0405 /* ConversationDictationViews.swift */; };
 		ABCDEF0123456789ABCD0412 /* LatchDictation in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0411 /* LatchDictation */; };
+		ABCDEF0123456789ABCD0422 /* ChatCore in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0421 /* ChatCore */; };
+		ABCDEF0123456789ABCD0424 /* ChatUI in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0423 /* ChatUI */; };
+		ABCDEF0123456789ABCD0426 /* LatchChatAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0425 /* LatchChatAdapter */; };
 		ABCDEF0123456789ABCD0205 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0200 /* NotificationService.swift */; };
 		ABCDEF0123456789ABCD020E /* LatchNotificationKit in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD020D /* LatchNotificationKit */; };
 		ABCDEF0123456789ABCD0210 /* LatchNotificationKit in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD020F /* LatchNotificationKit */; };
@@ -111,19 +103,8 @@
 		ABCDEF0123456789ABCD0050 /* FolderPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderPickerView.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD00E0 /* SessionChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionChrome.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0071 /* ConversationScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationScreen.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0073 /* ConversationTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationTranscript.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0075 /* ConversationMessageRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationMessageRow.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0077 /* ConversationMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationMarkdownView.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0079 /* ConversationActivityDisclosure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationActivityDisclosure.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD007B /* ConversationRequestCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationRequestCard.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD007D /* ConversationComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationComposer.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD00F0 /* ConversationAttachmentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationAttachmentViews.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD007F /* ConversationNotices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationNotices.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD00F0 /* AttachmentPickers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentPickers.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationPreviews.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0101 /* FloatingControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingControl.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0401 /* ComposerGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerGlass.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0403 /* TranscriptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptionService.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0405 /* ConversationDictationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationDictationViews.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0200 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0201 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0202 /* LatchNotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LatchNotificationService.entitlements; sourceTree = "<group>"; };
@@ -147,6 +128,9 @@
 				ABCDEF0123456789ABCD0038 /* SwiftTerm in Frameworks */,
 				ABCDEF0123456789ABCD0210 /* LatchNotificationKit in Frameworks */,
 				ABCDEF0123456789ABCD0412 /* LatchDictation in Frameworks */,
+				ABCDEF0123456789ABCD0422 /* ChatCore in Frameworks */,
+				ABCDEF0123456789ABCD0424 /* ChatUI in Frameworks */,
+				ABCDEF0123456789ABCD0426 /* LatchChatAdapter in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -216,16 +200,6 @@
 			isa = PBXGroup;
 			children = (
 				ABCDEF0123456789ABCD0071 /* ConversationScreen.swift */,
-				ABCDEF0123456789ABCD0073 /* ConversationTranscript.swift */,
-				ABCDEF0123456789ABCD0075 /* ConversationMessageRow.swift */,
-				ABCDEF0123456789ABCD0077 /* ConversationMarkdownView.swift */,
-				ABCDEF0123456789ABCD0079 /* ConversationActivityDisclosure.swift */,
-				ABCDEF0123456789ABCD007B /* ConversationRequestCard.swift */,
-				ABCDEF0123456789ABCD007D /* ConversationComposer.swift */,
-				ABCDEF0123456789ABCD0403 /* TranscriptionService.swift */,
-				ABCDEF0123456789ABCD0405 /* ConversationDictationViews.swift */,
-				ABCDEF0123456789ABCD00F0 /* ConversationAttachmentViews.swift */,
-				ABCDEF0123456789ABCD007F /* ConversationNotices.swift */,
 				ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */,
 				ABCDEF0123456789ABCD0501 /* PreviewConversations.json */,
 			);
@@ -249,8 +223,7 @@
 		ABCDEF0123456789ABCD0100 /* Support */ = {
 			isa = PBXGroup;
 			children = (
-				ABCDEF0123456789ABCD0101 /* FloatingControl.swift */,
-				ABCDEF0123456789ABCD0401 /* ComposerGlass.swift */,
+				ABCDEF0123456789ABCD00F0 /* AttachmentPickers.swift */,
 			);
 			path = Support;
 			sourceTree = "<group>";
@@ -289,6 +262,9 @@
 				ABCDEF0123456789ABCD0037 /* SwiftTerm */,
 				ABCDEF0123456789ABCD020F /* LatchNotificationKit */,
 				ABCDEF0123456789ABCD0411 /* LatchDictation */,
+				ABCDEF0123456789ABCD0421 /* ChatCore */,
+				ABCDEF0123456789ABCD0423 /* ChatUI */,
+				ABCDEF0123456789ABCD0425 /* LatchChatAdapter */,
 			);
 			productName = LatchMobile;
 			productReference = ABCDEF0123456789ABCD0003 /* Latch.app */;
@@ -350,6 +326,7 @@
 				ABCDEF0123456789ABCD0019 /* XCLocalSwiftPackageReference ".." */,
 				ABCDEF0123456789ABCD0036 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				ABCDEF0123456789ABCD0410 /* XCLocalSwiftPackageReference "../Dictation" */,
+				ABCDEF0123456789ABCD0420 /* XCRemoteSwiftPackageReference "ChatKit" */,
 			);
 			productRefGroup = ABCDEF0123456789ABCD0006 /* Products */;
 			projectDirPath = "";
@@ -397,12 +374,6 @@
 				ABCDEF0123456789ABCD011F /* BannerView.swift in Sources */,
 				ABCDEF0123456789ABCD0017 /* ChatView.swift in Sources */,
 				ABCDEF0123456789ABCD0072 /* ConversationScreen.swift in Sources */,
-				ABCDEF0123456789ABCD0074 /* ConversationTranscript.swift in Sources */,
-				ABCDEF0123456789ABCD0076 /* ConversationMessageRow.swift in Sources */,
-				ABCDEF0123456789ABCD0078 /* ConversationMarkdownView.swift in Sources */,
-				ABCDEF0123456789ABCD007A /* ConversationActivityDisclosure.swift in Sources */,
-				ABCDEF0123456789ABCD007C /* ConversationRequestCard.swift in Sources */,
-				ABCDEF0123456789ABCD007E /* ConversationComposer.swift in Sources */,
 				ABCDEF0123456789ABCD0302 /* GitComponents.swift in Sources */,
 				ABCDEF0123456789ABCD0304 /* RepositoryView.swift in Sources */,
 				ABCDEF0123456789ABCD0306 /* GitDiffView.swift in Sources */,
@@ -410,8 +381,7 @@
 				ABCDEF0123456789ABCD030A /* GitChangeSheets.swift in Sources */,
 				ABCDEF0123456789ABCD030C /* GitSyncSheet.swift in Sources */,
 				ABCDEF0123456789ABCD030E /* GitPushView.swift in Sources */,
-				ABCDEF0123456789ABCD00F1 /* ConversationAttachmentViews.swift in Sources */,
-				ABCDEF0123456789ABCD0080 /* ConversationNotices.swift in Sources */,
+				ABCDEF0123456789ABCD00F1 /* AttachmentPickers.swift in Sources */,
 				ABCDEF0123456789ABCD0084 /* ConversationPreviews.swift in Sources */,
 				ABCDEF0123456789ABCD0018 /* SettingsView.swift in Sources */,
 				ABCDEF0123456789ABCD0032 /* SessionTerminalSurface.swift in Sources */,
@@ -420,10 +390,6 @@
 				ABCDEF0123456789ABCD0041 /* TerminalView.swift in Sources */,
 				ABCDEF0123456789ABCD0051 /* FolderPickerView.swift in Sources */,
 				ABCDEF0123456789ABCD00E1 /* SessionChrome.swift in Sources */,
-				ABCDEF0123456789ABCD0102 /* FloatingControl.swift in Sources */,
-				ABCDEF0123456789ABCD0402 /* ComposerGlass.swift in Sources */,
-				ABCDEF0123456789ABCD0404 /* TranscriptionService.swift in Sources */,
-				ABCDEF0123456789ABCD0406 /* ConversationDictationViews.swift in Sources */,
 				ABCDEF0123456789ABCD0021 /* PairingView.swift in Sources */,
 				ABCDEF0123456789ABCD0022 /* QRScannerView.swift in Sources */,
 			);
@@ -641,6 +607,14 @@
 				minimumVersion = 1.18.0;
 			};
 		};
+		ABCDEF0123456789ABCD0420 /* XCRemoteSwiftPackageReference "ChatKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/cooperativ-labs/ChatKit.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.0.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -668,6 +642,20 @@
 		ABCDEF0123456789ABCD0411 /* LatchDictation */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = LatchDictation;
+		};
+		ABCDEF0123456789ABCD0421 /* ChatCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = ABCDEF0123456789ABCD0420 /* XCRemoteSwiftPackageReference "ChatKit" */;
+			productName = ChatCore;
+		};
+		ABCDEF0123456789ABCD0423 /* ChatUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = ABCDEF0123456789ABCD0420 /* XCRemoteSwiftPackageReference "ChatKit" */;
+			productName = ChatUI;
+		};
+		ABCDEF0123456789ABCD0425 /* LatchChatAdapter */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = LatchChatAdapter;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

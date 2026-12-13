@@ -32,6 +32,19 @@ let targets: [Target] = [
         dependencies: ["LatchNotificationKit"],
         path: "Sources/LatchMobileKit"
     ),
+    // The kit's conversation as ChatKit's display values, and ChatKit's
+    // intents as store calls. A target of its own so that LatchMobileKit, the
+    // notification extension and the transport never depend on ChatKit.
+    .target(
+        name: "LatchChatAdapter",
+        dependencies: ["LatchMobileKit", .product(name: "ChatCore", package: "ChatKit")],
+        path: "Sources/LatchChatAdapter"
+    ),
+    .testTarget(
+        name: "LatchChatAdapterTests",
+        dependencies: ["LatchChatAdapter"],
+        path: "Tests/LatchChatAdapterTests"
+    ),
     // What the notification service extension needs and nothing more: the
     // notification key, opening a sealed alert, and its words. The extension
     // runs under a tight memory limit, so it links this, not the whole kit.
@@ -71,6 +84,7 @@ let targets: [Target] = [
 
 let products: [Product] = [
     .library(name: "LatchMobileKit", targets: ["LatchMobileKit"]),
+    .library(name: "LatchChatAdapter", targets: ["LatchChatAdapter"]),
     .library(name: "LatchNotificationKit", targets: ["LatchNotificationKit"]),
     .library(name: "LatchTransportNative", targets: ["LatchTransportNative"])
 ]
@@ -99,7 +113,12 @@ let package = Package(
         //    and 1.18 passes the same `fixtures/vt` gate, so the pin costs
         //    nothing today. Lift it once Xcode resolves the plugin's host
         //    build — and re-run TerminalEmulatorTests when you do.
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", .upToNextMinor(from: "1.18.0"))
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", .upToNextMinor(from: "1.18.0")),
+        // ChatCore only, for LatchChatAdapter. Within a major version ChatCore
+        // only adds, so a new ChatKit release needs no new kit archive. The
+        // same range is in Tools/Distribution/Package.swift; the app pins one
+        // exact tag in LatchMobile.xcodeproj.
+        .package(url: "https://github.com/cooperativ-labs/ChatKit.git", from: "1.0.0")
     ],
     targets: targets
 )

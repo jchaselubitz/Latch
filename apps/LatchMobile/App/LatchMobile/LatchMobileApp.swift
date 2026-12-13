@@ -31,9 +31,12 @@ struct LatchMobileApp: App {
     var body: some Scene {
         WindowGroup {
 #if DEBUG
-            // Screenshot harness for the composer's dictation states; Debug
-            // builds only (see `DictationHarness`).
-            if let harness = DictationHarness.current {
+            // Screenshot harnesses for the chat screen and the composer's
+            // dictation states; Debug builds only (see `ChatScreenshotHarness`
+            // and `DictationHarness`).
+            if let harness = ChatScreenshotHarness.current {
+                harness
+            } else if let harness = DictationHarness.current {
                 harness
             } else {
                 app

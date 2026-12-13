@@ -281,5 +281,575 @@
         "reason": "the requested prompt is no longer visible"
       }
     ]
-  }
+  },
+  "screenshots": [
+    {
+      "name": "prose",
+      "state": {
+        "connector": {
+          "id": "claude",
+          "version": "1"
+        },
+        "phase": "idle",
+        "sendMessage": {
+          "enabled": true,
+          "reason": null
+        },
+        "resolveRequest": {
+          "enabled": false
+        },
+        "cancelTurn": {
+          "enabled": false
+        },
+        "pendingRequest": null,
+        "steerTurnId": null,
+        "commands": []
+      },
+      "items": [
+        {
+          "id": "q1",
+          "ordinal": 30,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "user",
+            "text": "How do I release it, and what **changed**?",
+            "status": "complete"
+          }
+        },
+        {
+          "id": "q2",
+          "ordinal": 31,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Read",
+            "summary": "README.md",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q3",
+          "ordinal": 32,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Bash",
+            "summary": "swift test",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q4",
+          "ordinal": 33,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "assistant",
+            "text": "```swift\n.package(url: \"https://example.com/ChatKit.git\", exact: \"1.0.0\"),\n```\n\n# Heading one\n\nRun `swift test` **before** you tag, and read [the guide](https://example.com/guide).\n\n## Heading two\n\n1. Tag it with `git tag 1.0.1`.\n2. Push the tag.\n   - Both apps pin an *exact* version.\n\n> A tag is never moved.\n\n| File | Change |\n| --- | --- |\n| `project.pbxproj` | The new version |\n\nThat is *all* of it: `git push --tags` publishes the release.",
+            "status": "complete"
+          }
+        }
+      ],
+      "draft": "Then release it."
+    },
+    {
+      "name": "code",
+      "state": {
+        "connector": {
+          "id": "claude",
+          "version": "1"
+        },
+        "phase": "idle",
+        "sendMessage": {
+          "enabled": true,
+          "reason": null
+        },
+        "resolveRequest": {
+          "enabled": false
+        },
+        "cancelTurn": {
+          "enabled": false
+        },
+        "pendingRequest": null,
+        "steerTurnId": null,
+        "commands": []
+      },
+      "items": [
+        {
+          "id": "q1",
+          "ordinal": 30,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "user",
+            "text": "How do I release it, and what **changed**?",
+            "status": "complete"
+          }
+        },
+        {
+          "id": "q2",
+          "ordinal": 31,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Read",
+            "summary": "README.md",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q3",
+          "ordinal": 32,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Bash",
+            "summary": "swift test",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q4",
+          "ordinal": 33,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "assistant",
+            "text": "# Heading one\n\nRun `swift test` **before** you tag, and read [the guide](https://example.com/guide).\n\n## Heading two\n\n1. Tag it with `git tag 1.0.1`.\n2. Push the tag.\n   - Both apps pin an *exact* version.\n\n> A tag is never moved.\n\n| File | Change |\n| --- | --- |\n| `project.pbxproj` | The new version |\n\n```swift\n.package(url: \"https://example.com/ChatKit.git\", exact: \"1.0.0\"),\n```",
+            "status": "complete"
+          }
+        }
+      ],
+      "draft": "Then release it."
+    },
+    {
+      "name": "draft",
+      "state": {
+        "connector": {
+          "id": "claude",
+          "version": "1"
+        },
+        "phase": "idle",
+        "sendMessage": {
+          "enabled": true,
+          "reason": null
+        },
+        "resolveRequest": {
+          "enabled": false
+        },
+        "cancelTurn": {
+          "enabled": false
+        },
+        "pendingRequest": null,
+        "steerTurnId": null,
+        "commands": []
+      },
+      "items": [
+        {
+          "id": "q1",
+          "ordinal": 30,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "user",
+            "text": "How do I release it, and what **changed**?",
+            "status": "complete"
+          }
+        },
+        {
+          "id": "q2",
+          "ordinal": 31,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Read",
+            "summary": "README.md",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q3",
+          "ordinal": 32,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Bash",
+            "summary": "swift test",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q4",
+          "ordinal": 33,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "assistant",
+            "text": "# Heading one\n\nRun `swift test` **before** you tag, and read [the guide](https://example.com/guide).\n\n## Heading two\n\n1. Tag it with `git tag 1.0.1`.\n2. Push the tag.\n   - Both apps pin an *exact* version.\n\n> A tag is never moved.\n\n| File | Change |\n| --- | --- |\n| `project.pbxproj` | The new version |\n\n```swift\n.package(url: \"https://example.com/ChatKit.git\", exact: \"1.0.0\"),\n```",
+            "status": "complete"
+          }
+        }
+      ],
+      "draft": "Before you move on, rerun the snapshot tests on iPad.\nThen tell me if anything shifts.",
+      "files": [
+        {
+          "name": "composer-dark.png",
+          "isImage": true,
+          "data": "iVBORw0KGgoAAAANSUhEUgAAADgAAAA4CAIAAAAn5KxJAAAAUElEQVR42u3YQQkAMAwAsUqqmjGZc1EH01OYhn0KgROQ98Ved0QBCgoKCgoKCjoMmqe+BwoKCgoKCgoKCgoKCgoKCgoK6uaBgoKCgoKCgr4a6N39P1UeoHwAAAAASUVORK5CYII="
+        },
+        {
+          "name": "crash-report.txt",
+          "isImage": false,
+          "data": "Y3Jhc2g="
+        }
+      ]
+    },
+    {
+      "name": "queue",
+      "state": {
+        "connector": {
+          "id": "claude",
+          "version": "1"
+        },
+        "phase": "working",
+        "sendMessage": {
+          "enabled": false,
+          "reason": "agent is working"
+        },
+        "resolveRequest": {
+          "enabled": false
+        },
+        "cancelTurn": {
+          "enabled": true
+        },
+        "pendingRequest": null,
+        "steerTurnId": "turn-1",
+        "commands": []
+      },
+      "items": [
+        {
+          "id": "q1",
+          "ordinal": 30,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "user",
+            "text": "How do I release it, and what **changed**?",
+            "status": "complete"
+          }
+        },
+        {
+          "id": "q2",
+          "ordinal": 31,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Read",
+            "summary": "README.md",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q3",
+          "ordinal": 32,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Bash",
+            "summary": "swift test",
+            "status": "succeeded"
+          }
+        }
+      ],
+      "draft": "Use the staging database for those.",
+      "queued": [
+        {
+          "id": "w1",
+          "text": "Then open a pull request."
+        }
+      ]
+    },
+    {
+      "name": "permission",
+      "state": {
+        "connector": {
+          "id": "claude",
+          "version": "1"
+        },
+        "phase": "awaiting_input",
+        "sendMessage": {
+          "enabled": false,
+          "reason": "resolve the pending request first"
+        },
+        "resolveRequest": {
+          "enabled": true
+        },
+        "cancelTurn": {
+          "enabled": false
+        },
+        "pendingRequest": "req-1",
+        "steerTurnId": null,
+        "commands": []
+      },
+      "items": [
+        {
+          "id": "q1",
+          "ordinal": 30,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "user",
+            "text": "How do I release it, and what **changed**?",
+            "status": "complete"
+          }
+        },
+        {
+          "id": "q2",
+          "ordinal": 31,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Read",
+            "summary": "README.md",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q3",
+          "ordinal": 32,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Bash",
+            "summary": "swift test",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q5",
+          "ordinal": 34,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "request",
+            "requestId": "req-1",
+            "choices": [
+              "Yes",
+              "Yes, and don't ask again",
+              "No"
+            ],
+            "status": "pending",
+            "requestType": "permission",
+            "prompt": "Allow Bash to run `swift test --filter ChatUITests`?"
+          }
+        }
+      ],
+      "draft": ""
+    },
+    {
+      "name": "question",
+      "state": {
+        "connector": {
+          "id": "claude",
+          "version": "1"
+        },
+        "phase": "awaiting_input",
+        "sendMessage": {
+          "enabled": false,
+          "reason": "resolve the pending request first"
+        },
+        "resolveRequest": {
+          "enabled": true
+        },
+        "cancelTurn": {
+          "enabled": false
+        },
+        "pendingRequest": "req-1",
+        "steerTurnId": null,
+        "commands": []
+      },
+      "items": [
+        {
+          "id": "q1",
+          "ordinal": 30,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "user",
+            "text": "How do I release it, and what **changed**?",
+            "status": "complete"
+          }
+        },
+        {
+          "id": "q2",
+          "ordinal": 31,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Read",
+            "summary": "README.md",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q3",
+          "ordinal": 32,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Bash",
+            "summary": "swift test",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q5",
+          "ordinal": 34,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "request",
+            "requestId": "req-1",
+            "choices": [],
+            "status": "pending",
+            "requestType": "question",
+            "prompt": "Which version should this be?",
+            "questions": [
+              {
+                "question": "Which version should this be?",
+                "header": "Version",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "label": "1.0.1",
+                    "description": "Fixes only"
+                  },
+                  {
+                    "label": "1.1.0",
+                    "description": "Adds to the interface"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "draft": ""
+    },
+    {
+      "name": "form",
+      "state": {
+        "connector": {
+          "id": "claude",
+          "version": "1"
+        },
+        "phase": "awaiting_input",
+        "sendMessage": {
+          "enabled": false,
+          "reason": "resolve the pending request first"
+        },
+        "resolveRequest": {
+          "enabled": true
+        },
+        "cancelTurn": {
+          "enabled": false
+        },
+        "pendingRequest": "req-1",
+        "steerTurnId": null,
+        "commands": []
+      },
+      "items": [
+        {
+          "id": "q1",
+          "ordinal": 30,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "message",
+            "role": "user",
+            "text": "How do I release it, and what **changed**?",
+            "status": "complete"
+          }
+        },
+        {
+          "id": "q2",
+          "ordinal": 31,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Read",
+            "summary": "README.md",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q3",
+          "ordinal": 32,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "tool",
+            "name": "Bash",
+            "summary": "swift test",
+            "status": "succeeded"
+          }
+        },
+        {
+          "id": "q5",
+          "ordinal": 34,
+          "createdAt": "2026-09-21T00:00:00Z",
+          "kind": {
+            "type": "request",
+            "requestId": "req-1",
+            "choices": [],
+            "status": "pending",
+            "requestType": "elicitation",
+            "prompt": "Fill in the release details.",
+            "requestKind": "elicitation_form",
+            "options": [
+              {
+                "id": "submit_form",
+                "label": "Submit"
+              },
+              {
+                "id": "cancel",
+                "label": "Cancel"
+              }
+            ],
+            "details": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "version"
+                ],
+                "properties": {
+                  "version": {
+                    "type": "string",
+                    "title": "Version",
+                    "description": "Such as 1.0.1"
+                  },
+                  "build": {
+                    "type": "integer",
+                    "title": "Build number",
+                    "minimum": 1
+                  },
+                  "channel": {
+                    "type": "string",
+                    "title": "Channel",
+                    "enum": [
+                      "beta",
+                      "stable"
+                    ],
+                    "default": "beta"
+                  },
+                  "notify": {
+                    "type": "boolean",
+                    "title": "Notify people"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "draft": ""
+    }
+  ]
 }

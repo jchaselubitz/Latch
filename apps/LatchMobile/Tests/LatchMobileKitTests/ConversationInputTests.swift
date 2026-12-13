@@ -141,21 +141,6 @@ final class ConversationInputTests: XCTestCase {
         XCTAssertTrue(older.waitingMessages.isEmpty, "it stays in the transcript")
     }
 
-    func testTheComposerQueuesAndSteersWhenTheHostHoldsMessages() {
-        let working = ConversationComposerPresentation.derive(
-            viewState: .working, state: nil, canSend: true, sendReason: nil, connectionError: nil
-        )
-        func layout(files: Int) -> ConversationComposerLayout {
-            ConversationComposerLayout(
-                draft: "hello", presentation: working, stagedFileCount: files, isUploading: false,
-                canUseSlashCommands: false, canStop: true, canSteer: true
-            )
-        }
-        XCTAssertTrue(layout(files: 0).queues)
-        XCTAssertTrue(layout(files: 0).canSteer)
-        XCTAssertFalse(layout(files: 1).canSteer, "files cannot be steered")
-    }
-
     // MARK: Answering a request
 
     func testAnAnswerTargetsTheExactPendingRequestAndIsOfferedOnce() throws {

@@ -16,7 +16,7 @@ knows the session list and the folder browser should recognize every control.
 | Plain list with hidden separators and 12pt rounded row fills | Session list | Change rows |
 | Outlined pill with a colored dot | `LinkStatusPill` | Stale/reconnecting state |
 | Sheet with inline title, Cancel/Done, `.bar` footer, `.borderedProminent` button and a caption2 consequence line | `FolderPickerView` action bar | Commit, Sync, Push review |
-| Yellow/orange tinted card for something waiting on you | `ConversationRequestCard` | Merge/rebase in progress, Git refusals |
+| Yellow/orange tinted card for something waiting on you | `ChatRequestCard` in ChatKit | Merge/rebase in progress, Git refusals |
 | A control that stays visible and dims when the grant is missing, with an alert explaining why | New session, Stop | Every Git mutation |
 | Face ID before any Mac file name is shown | Folder browser | Opening any repository |
 | Swipe actions and a context menu on the same row | Session rows | Stage/unstage, copy path, open diff |

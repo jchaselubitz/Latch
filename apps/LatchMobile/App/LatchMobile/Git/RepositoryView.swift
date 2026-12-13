@@ -1,3 +1,4 @@
+import ChatUI
 import LatchMobileKit
 import SwiftUI
 import UIKit

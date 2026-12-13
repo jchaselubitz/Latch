@@ -31,10 +31,12 @@ native_inputs() {
 }
 native_inputs > "$package_dir/NativeInputs.sha256"
 
-for module in LatchMobileKit LatchNotificationKit LatchTransportNative; do
+for module in LatchMobileKit LatchChatAdapter LatchNotificationKit LatchTransportNative; do
   # SwiftPM's generated UniFFI source is copied in by the native builder.
   git ls-files --cached --others --exclude-standard -z "$mobile_dir/Sources/$module" |
     while IFS= read -r -d '' source; do
+      # Deleted here but not yet committed: git still lists it.
+      [[ -e "$source" ]] || continue
       destination="$package_dir/${source#"$mobile_dir/"}"
       mkdir -p "$(dirname "$destination")"
       cp "$source" "$destination"

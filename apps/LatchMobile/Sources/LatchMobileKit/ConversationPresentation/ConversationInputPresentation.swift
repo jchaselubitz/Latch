@@ -240,8 +240,8 @@ public struct ConversationOperationPresentation: Identifiable, Equatable, Sendab
 
 /// Host reasons arrive as lower-case fragments ("agent is working"); shown
 /// on their own they read as sentences.
-enum ConversationSentence {
-    static func make(_ text: String) -> String {
+public enum ConversationSentence {
+    public static func make(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = trimmed.first else { return trimmed }
         let capitalized = first.uppercased() + trimmed.dropFirst()

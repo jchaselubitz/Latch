@@ -1,3 +1,6 @@
+import ChatCore
+import ChatUI
+import LatchChatAdapter
 import LatchMobileKit
 import SwiftUI
 
@@ -5,9 +8,10 @@ import SwiftUI
 /// or decide whether an interaction is allowed; those answers arrive in the
 /// store's pushed state over the one v2 socket.
 ///
-/// This file owns the session lifecycle and the terminal fallbacks. What the
-/// conversation looks like lives in `Conversation/`, and how wire items become
-/// turns lives in `ConversationProjection`.
+/// This file owns the session lifecycle and the terminal fallbacks. ChatKit
+/// draws the conversation, `LatchChatAdapter` tells it what the store holds and
+/// carries out what it asks for, and `ConversationScreen` adds the file pickers
+/// and dictation.
 ///
 /// Opening a conversation observes the session; it does not take it. No
 /// terminal socket is opened, the PTY is not resized, and the owner check is
@@ -20,7 +24,6 @@ struct ChatView: View {
 
     @Environment(AppModel.self) private var appModel
     @State private var store: ConversationStore?
-    @FocusState private var composerFocused: Bool
     @State private var takingTerminal = false
     @State private var showingDetails = false
     /// Set while the Stop confirmation is up; ending the agent's work is
@@ -35,17 +38,25 @@ struct ChatView: View {
         appModel.sessions.first { $0.id == session.id } ?? session
     }
 
-    /// Nil until the store exists; the status chip then shows the Hub-derived
-    /// status, including the newest running tool when appropriate.
-    @MainActor
-    private var screenContent: ConversationScreenContent? {
-        store.map(ConversationScreenContent.init(store:))
+    private func adapter(_ store: ConversationStore) -> LatchChatAdapter {
+        // Files are offered only when the Mac serves the attachments route and
+        // this device may write messages.
+        let takesFiles = appModel.attachmentLimit != nil
+        return LatchChatAdapter(store: store, host: LatchChatHost(
+            placeholder: session.connector.composerPlaceholder,
+            attachmentSources: takesFiles ? ChatAttachmentSource.available : [],
+            acceptsPastedFiles: takesFiles,
+            menu: menu
+        ))
     }
 
     var body: some View {
+        // Nil until the store exists. Read once per update: the status chip
+        // and the conversation show the same moment.
+        let snapshot = store.map { adapter($0).snapshot }
         Group {
-            if let store {
-                conversation(store)
+            if let store, let snapshot {
+                conversation(store, snapshot)
             } else if !appModel.linkState.isUsable {
                 // Opened while the link is recovering: the store needs a live
                 // link, and the task below builds it once the link is back.
@@ -66,7 +77,7 @@ struct ChatView: View {
         // the session's details.
         .sessionChrome(
             session: currentSession,
-            status: screenContent?.statusLine,
+            status: snapshot?.statusLine,
             showingDetails: $showingDetails,
             details: SessionDetailsActions(
                 stop: stopRequest,
@@ -76,7 +87,7 @@ struct ChatView: View {
         ) {
             SessionChromeBar(
                 title: session.headline.primary,
-                status: screenContent?.statusLine,
+                status: snapshot?.statusLine,
                 statusIdentifier: "conversation.toolbar.status",
                 showDetails: { showingDetails = true }
             ) {
@@ -117,7 +128,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func conversation(_ store: ConversationStore) -> some View {
+    private func conversation(_ store: ConversationStore, _ snapshot: ChatSnapshot) -> some View {
         if ConversationSupport.derive(state: store.state) == .unavailable {
             terminalFallback(
                 title: "Conversation unsupported",
@@ -125,14 +136,10 @@ struct ChatView: View {
             )
         } else {
             ConversationScreen(
-                content: screenContent ?? ConversationScreenContent(store: store),
-                actions: ConversationScreenActions(store: store),
+                snapshot: snapshot,
                 draft: Binding(get: { store.draft }, set: { store.draft = $0 }),
-                composerFocused: $composerFocused,
-                placeholder: session.connector.composerPlaceholder,
-                sessionActions: sessionActions,
-                attachments: attachmentControls(store),
-                sessionID: session.id
+                addFile: { store.addAttachment($0, maximumBytes: appModel.attachmentLimit) },
+                perform: { perform($0, on: store) }
             )
         }
     }
@@ -140,15 +147,52 @@ struct ChatView: View {
     /// The composer's "+" menu, holding only what this phone can do here.
     /// Stop stays offered without the grant so the alert can say what to
     /// change on the Mac, the same bargain the session list makes.
-    private var sessionActions: ConversationSessionActions {
-        var actions = ConversationSessionActions(sessionLink: SessionDeepLink.url(forSession: session.id))
+    private var menu: [ChatHostAction] {
+        var actions: [ChatHostAction] = []
         if appModel.surface.terminal {
-            actions.takeTerminal = { takingTerminal = true }
+            actions.append(ChatHostAction(
+                id: MenuAction.takeTerminal.rawValue, title: "Take terminal", symbolName: "terminal",
+                hint: "Opens the live terminal here and detaches it from your Mac."
+            ))
         }
-        actions.stop = stopRequest
-        actions.isStopping = isStopping
-        actions.openRepository = repositoryRequest
+        if repositoryRequest != nil {
+            actions.append(ChatHostAction(
+                id: MenuAction.openRepository.rawValue, title: "Open repository", symbolName: "arrow.triangle.branch",
+                hint: "Shows this folder's Git repository. It does not attach."
+            ))
+        }
+        if SessionDeepLink.url(forSession: session.id) != nil {
+            actions.append(ChatHostAction(
+                id: MenuAction.copyLink.rawValue, title: "Copy session link", symbolName: "link",
+                hint: "Copies a latch:// link that opens this session."
+            ))
+        }
+        if stopRequest != nil {
+            actions.append(ChatHostAction(
+                id: MenuAction.stop.rawValue, title: isStopping ? "Stopping…" : "Stop session", symbolName: "stop.circle",
+                isDestructive: true, control: isStopping ? .disabled(reason: "The session is stopping.") : .enabled
+            ))
+        }
         return actions
+    }
+
+    private enum MenuAction: String {
+        case takeTerminal, openRepository, copyLink, stop
+    }
+
+    private func perform(_ intent: ChatIntent, on store: ConversationStore) {
+        guard case .hostAction(let id) = intent else {
+            adapter(store).perform(intent)
+            return
+        }
+        switch MenuAction(rawValue: id) {
+        case .takeTerminal: takingTerminal = true
+        case .openRepository: repositoryRequest?()
+        case .copyLink: UIPasteboard.general.url = SessionDeepLink.url(forSession: session.id)
+        // Asks first; nothing is sent before the person confirms.
+        case .stop: stopRequest?()
+        case nil: break
+        }
     }
 
     /// Offered whenever the Mac serves the Git routes; the repository screen
@@ -156,22 +200,6 @@ struct ChatView: View {
     private var repositoryRequest: (() -> Void)? {
         guard appModel.advertisesGit else { return nil }
         return { openingRepository = true }
-    }
-
-    /// Files for the next message. Offered only when the Mac serves the
-    /// attachments route and this device may write messages; otherwise `add`
-    /// stays nil and the "+" menu shows no attachment items.
-    private func attachmentControls(_ store: ConversationStore) -> ConversationAttachmentControls {
-        var controls = ConversationAttachmentControls(
-            items: store.attachments,
-            phase: store.attachmentPhase,
-            remove: { store.removeAttachment($0) }
-        )
-        if appModel.attachmentLimit != nil {
-            let limit = appModel.attachmentLimit
-            controls.add = { store.addAttachment($0, maximumBytes: limit) }
-        }
-        return controls
     }
 
     private var stopRequest: (() -> Void)? {

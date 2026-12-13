@@ -84,11 +84,13 @@ final class ConversationPresentationContractTests: XCTestCase {
         }
     }
 
-    /// The chat screen, its components, and the pure presentation layer.
+    /// The chat screen, its components, the pure presentation layer, and its
+    /// mapping to ChatKit.
     private static func presentationFiles() throws -> [URL] {
         let roots = [
             app.appendingPathComponent("App/LatchMobile/Conversation"),
             app.appendingPathComponent("Sources/LatchMobileKit/ConversationPresentation"),
+            app.appendingPathComponent("Sources/LatchChatAdapter"),
         ]
         var files = [app.appendingPathComponent("App/LatchMobile/ChatView.swift")]
         for root in roots {

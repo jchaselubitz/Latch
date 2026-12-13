@@ -1,6 +1,15 @@
 {
-  "originHash" : "d2ee7538b6e3e5b18354153281696ca574b3b8d6610c127bdb6f837be4588837",
+  "originHash" : "7017952182ab8a75498f3ca676a81e768286d87a1816193e844c70139df2ddb1",
   "pins" : [
+    {
+      "identity" : "chatkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/cooperativ-labs/ChatKit.git",
+      "state" : {
+        "revision" : "c7a10cc01451d5d4b21e0280399796f62bb8eab3",
+        "version" : "1.0.1"
+      }
+    },
     {
       "identity" : "dictationkit",
       "kind" : "remoteSourceControl",

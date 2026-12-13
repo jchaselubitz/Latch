@@ -15,6 +15,20 @@ grant, session/conversation clients, terminal lifecycle, and a transport-neutral
 to the shared Rust Remote Link core. The Xcode app target owns SwiftUI,
 SwiftTerm, camera scanning, and platform lifecycle.
 
+`LatchChatAdapter` presents a `ConversationStore` to
+[ChatKit](https://github.com/cooperativ-labs/ChatKit), the chat interface shared
+with Overlord Mobile: one `ChatSnapshot` out, `ChatIntent`s in. It is the only
+package target that depends on ChatKit, and only on `ChatCore`. The kit, the
+notification extension and the transport must not. The app links `ChatUI` too,
+which draws the whole conversation. File pickers, uploads and dictation stay in
+the app, in `ConversationScreen` and `Support/AttachmentPickers.swift`.
+
+`Tools/chat-screenshots.sh --out DIR` draws the chat scenes shared with Overlord
+Mobile in the simulator and saves a picture of each. Run it after moving to a new
+ChatKit version; ChatKit's README says how to compare the two apps. The scenes
+are the `screenshots` of `PreviewConversations.json`, which must be the same file
+in both apps.
+
 The production path is:
 
 ```text
@@ -34,8 +48,11 @@ grant metadata, the app fails closed and asks the owner to pair again.
 
 ## Use the kit in another app
 
-The release archive is a self-contained Swift package with the Swift sources,
-generated UniFFI bindings, and the static transport XCFramework. From a Latch
+The release archive is a Swift package with the Swift sources, generated UniFFI
+bindings, and the static transport XCFramework. Its one outside dependency is
+the public ChatKit package, used by `LatchChatAdapter`; an app that links
+ChatKit itself must pin a version inside the range in
+`Tools/Distribution/Package.swift`. From a Latch
 checkout, run `scripts/package-latch-mobile-kit.sh dist` on a Mac with Xcode and
 the Rust targets listed in `scripts/build-latch-transport-xcframework.sh`.
 Use the generated archive filename and SHA-256 as the dependency pin. Rebuilding
