@@ -205,7 +205,7 @@ impl Request {
             let path = display(c["path"].as_str()?, 512);
             let diff: Vec<_> = c["diff"].as_str().unwrap_or_default().lines().take(12)
                 .map(|line| display(line, 100)).collect();
-            Some(json!({"path":path,"diff":diff.join("\n"),"summary":display(&c["kind"].as_str().unwrap_or_default(), 64)}))
+            Some(json!({"path":path,"diff":diff.join("\n"),"summary":display(c["kind"].as_str().unwrap_or_default(), 64)}))
         }).collect::<Vec<_>>();
         if !values.is_empty() {
             self.view

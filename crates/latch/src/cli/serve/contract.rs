@@ -116,21 +116,31 @@ pub struct ResumeSavedChatRequest {
     pub request_id: String,
 }
 
+/// Host-owned identity and working directory used to resume a saved chat.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedChatTarget {
+    /// Native conversation identifier supplied by the agent.
     pub native_id: String,
+    /// Original working directory.
     pub cwd: String,
+    /// Agent that owns the conversation.
     pub agent: SessionAgent,
 }
 
+/// Current host verification and resume availability for a saved chat.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedChatStatus {
+    /// Host-owned target, when available.
     pub target: Option<SavedChatTarget>,
+    /// Current session identifier, when present.
     pub session_id: Option<String>,
+    /// Whether the target has been verified.
     pub verified: bool,
+    /// Whether the chat can currently be resumed.
     pub can_resume: bool,
+    /// Explanation when resume is unavailable.
     pub reason: Option<String>,
 }
 

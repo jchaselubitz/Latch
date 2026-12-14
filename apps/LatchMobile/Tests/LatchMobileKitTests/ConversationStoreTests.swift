@@ -456,7 +456,10 @@ final class ConversationStoreTests: XCTestCase {
         XCTAssertEqual(store.operations.count, 1, "queued messages must not be submitted again")
         let queued = ConversationItem(id: "hub-row", ordinal: 1, createdAt: "now", kind: .message(role: "user", text: "next task", status: .queued))
         store.receive(.message(.itemsUpserted(generation: "g", revision: 2, items: [queued])))
-        try await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<200 {
+            if store.items.map(\.id) == ["hub-row"] { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertTrue(store.operations.isEmpty)
         XCTAssertEqual(store.items.map(\.id), ["hub-row"])
         let presentation = ConversationMessagePresentation(id: "hub-row", ordinal: 1, role: .user, text: "next task", status: .queued)

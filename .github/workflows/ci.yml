@@ -87,6 +87,9 @@ jobs:
   dependency-audit:
     name: Dependency audits
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
       # cargo-audit reads the workspace lockfile and the RustSec advisory DB.
@@ -99,7 +102,7 @@ jobs:
           node-version: 24
       - name: npm audit (production dependencies)
         run: |
-          for directory in services/control-plane services/relay packages/*; do
+          for directory in . services/control-plane services/relay; do
             (cd "$directory" && npm audit --omit=dev)
           done
 
@@ -117,7 +120,7 @@ jobs:
       - name: Rust proxy and loopback security tests
         run: |
           cargo test --locked --package latch --test security
-          cargo test --locked --package latch remote_access::tests
+          cargo test --locked --package latch cli::remote_access::devices::tests
           cargo test --locked --package latch loopback_gateway_rejects_duplicate_grant_headers
           cargo test --locked --package latch attachment
       - name: Relay containment tests

@@ -436,6 +436,8 @@ impl ConversationState {
 
 /// Connector vocabulary. The Hub owns all transport-level ordering values.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+// State mutations are transient and keeping them inline avoids an allocation on every update.
+#[allow(clippy::large_enum_variant)]
 pub enum ConnectorMutation {
     Upsert(ObservedItem),
     TruncateAfter(ConversationItemId),

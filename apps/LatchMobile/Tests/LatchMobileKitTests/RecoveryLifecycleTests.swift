@@ -140,9 +140,10 @@ final class RecoveryLifecycleTests: XCTestCase {
         let connection = AnnouncingConnection(capability: String(repeating: "ef", count: 32))
         let terminal = TerminalSession(sessionID: "ses_e", now: clock) { _, _, _ in connection }
         terminal.attach(cols: 80, rows: 24)
-        await settle()
+        await waitUntil { terminal.state == .attached }
+        XCTAssertEqual(terminal.state, .attached)
         connection.drop()
-        await settle()
+        await waitUntil { terminal.state == .interrupted(resumable: true) }
         XCTAssertTrue(terminal.canResume)
         now = now.addingTimeInterval(61)
         XCTAssertFalse(terminal.canResume, "the gateway's 60-second window bounds automatic resume")
