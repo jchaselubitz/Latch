@@ -40,3 +40,7 @@ check-web:
     npm run build
     npm run typecheck
     npm test
+
+# Remove Rust debug and test build artifacts.
+clean:
+    cargo clean --profile dev

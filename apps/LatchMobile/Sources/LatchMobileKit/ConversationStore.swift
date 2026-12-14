@@ -46,6 +46,32 @@ public final class ConversationStore {
     /// The latest change asked of a message the host holds.
     var queueChange: ConversationQueueChange?
 
+    /// Text taken back from the queue that the draft could not take when it
+    /// came back. In memory only, like the draft.
+    public internal(set) var returnedTexts: [ConversationReturnedText] = []
+
+    /// Whether this phone may write to the conversation at all. The app
+    /// clears it when its grant or session binding no longer allows writes:
+    /// nothing is then dispatched, and this phone's queue stops flushing.
+    public var isWritable = true {
+        didSet { if isWritable && !oldValue { flushQueuedMessages() } }
+    }
+
+    /// Host-queued items this phone has accounted for: present before a send
+    /// still on its way was made, or linked to one of its operations. One
+    /// that is not, while a send is still unconfirmed, may be that send's
+    /// own row arriving ahead of its receipt, so it is held back rather than
+    /// shown twice. See `reconcileQueuedItems`.
+    var settledQueuedItemIDs: Set<String> = []
+
+    /// Host-queued items whose withdrawal or steer the host accepted, by the
+    /// change, until the transcript stops listing them as queued.
+    var acceptedQueueChanges: [String: ConversationQueueChange.Kind] = [:]
+
+    /// Every client message this store dispatches, as it is dispatched. For
+    /// tests that count sends; nil in the app.
+    @ObservationIgnored var dispatchObserver: ((ConversationClientMessage) -> Void)?
+
     /// The latest answer this phone gave to each request, oldest first. Kept
     /// in memory only: the Hub's state remains the authority on what is
     /// pending, and these only explain what happened to an answer.

@@ -54,27 +54,85 @@ public struct ConversationOperation: Codable, Equatable, Identifiable, Sendable 
 /// phone asleep. Otherwise it waits on this phone, in memory only like the
 /// draft.
 public struct ConversationQueuedMessage: Equatable, Identifiable, Sendable {
-    /// The host's item id when the host holds it.
+    /// What is being done to a waiting message right now.
+    public enum Activity: Equatable, Sendable {
+        /// Nothing beyond waiting its turn.
+        case waiting
+        /// Being taken back into the draft.
+        case withdrawing
+        case removing
+        /// Being sent into the running turn.
+        case steering
+        /// The connection came back and the host is being asked what became
+        /// of a change to it.
+        case checking
+    }
+
+    /// The host's item id when the host holds it; this phone's own id
+    /// otherwise. Unique among waiting messages, whatever their text.
     public let id: String
     public let text: String
+    /// The host has confirmed it holds this message.
     public let isOnHost: Bool
     /// A change to it can be asked for now.
     public let canChange: Bool
     /// Why the last change did not happen.
     public let failure: String?
+    /// Why it cannot be changed right now, when changing it is otherwise
+    /// supported. Nil with `canChange` false means the host does not let
+    /// waiting messages change at all, so no control is offered.
+    public let holdReason: String?
+    public let activity: Activity
 
     public init(
         id: String = UUID().uuidString,
         text: String,
         isOnHost: Bool = false,
         canChange: Bool = true,
-        failure: String? = nil
+        failure: String? = nil,
+        holdReason: String? = nil,
+        activity: Activity = .waiting
     ) {
         self.id = id
         self.text = text
         self.isOnHost = isOnHost
         self.canChange = canChange
         self.failure = failure
+        self.holdReason = canChange ? nil : holdReason
+        self.activity = activity
+    }
+}
+
+/// Text a withdrawn message gave back while the draft could not take it:
+/// files were staged, a request was waiting or a message was on its way. It
+/// waits here, in memory only, until the person adds it to the draft or
+/// discards it. It is never sent by itself.
+public struct ConversationReturnedText: Equatable, Identifiable, Sendable {
+    /// The id of the change that withdrew it.
+    public let id: String
+    public let text: String
+
+    public init(id: String, text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
+/// A draft sent into the running turn that the turn has not yet shown. It is
+/// not waiting and not yet history: only its status is shown.
+public struct ConversationPendingSteer: Equatable, Identifiable, Sendable {
+    /// The operation id it was sent with.
+    public let id: String
+    /// The connection is not open, or has just come back and the host is
+    /// being asked what became of it.
+    public let isChecking: Bool
+
+    /// The transcript row its operation stands for until the turn shows it.
+    public var optimisticItemID: String { "operation:\(id)" }
+
+    public init(id: String, isChecking: Bool = false) {
+        self.id = id
+        self.isChecking = isChecking
     }
 }
 
@@ -85,6 +143,14 @@ struct ConversationQueueChange: Equatable, Sendable {
         case edit
         case remove
         case steer(turnID: String)
+
+        var activity: ConversationQueuedMessage.Activity {
+            switch self {
+            case .edit: .withdrawing
+            case .remove: .removing
+            case .steer: .steering
+            }
+        }
     }
 
     let id: String
@@ -92,6 +158,8 @@ struct ConversationQueueChange: Equatable, Sendable {
     let text: String
     let kind: Kind
     var isInFlight = true
+    /// Asked about again after a reconnect; the answer has not come yet.
+    var isChecking = false
     var failure: String?
 }
 

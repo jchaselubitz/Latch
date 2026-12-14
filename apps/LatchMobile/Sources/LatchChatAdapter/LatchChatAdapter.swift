@@ -59,10 +59,12 @@ public struct LatchChatAdapter {
     public var snapshot: ChatSnapshot {
         let viewState = viewState
         // A message still waiting is drawn with its controls above the
-        // composer, not as something already said.
+        // composer, not as something already said: its own row, a row held
+        // back until its receipt names it, and the optimistic row of a send
+        // the host queued are all left out of the transcript.
         let waiting = store.waitingMessages
-        let waitingIDs = Set(waiting.map(\.id))
-        let items = waitingIDs.isEmpty ? store.items : store.items.filter { !waitingIDs.contains($0.id) }
+        let hiddenIDs = store.waitingItemIDs.union(pendingSteerItemIDs)
+        let items = hiddenIDs.isEmpty ? store.items : store.items.filter { !hiddenIDs.contains($0.id) }
         let transcript = ConversationProjection.project(
             items: items,
             state: store.state,
@@ -75,7 +77,7 @@ public struct LatchChatAdapter {
                 isReadOnly: isReadOnly, canResolve: store.canResolve, reason: store.resolveReason
             )
         )
-        return ChatSnapshot(
+        var snapshot = ChatSnapshot(
             conversationID: store.sessionID,
             phase: ChatPhase(viewState),
             statusLine: viewState.statusLine(in: transcript, turnOutcome: store.turnOutcome),
@@ -86,13 +88,51 @@ public struct LatchChatAdapter {
             turnControls: turnControls,
             backgroundTaskCount: Int(store.state?.backgroundWork?.count ?? 0),
             sessionFacts: ConversationSessionFacts.line(store.state),
-            operations: ConversationOperationPresentation.rows(for: store.operations).map(operation),
+            operations: ConversationOperationPresentation.rows(for: store.operations).map(operation)
+                + (isReadOnly ? [] : store.returnedTexts.map(returnedText)),
             waiting: waiting.map(waitingMessage),
             input: host.readOnly.map(ChatInput.readOnly) ?? .composer(composer)
         )
+        #if LATCH_CHATKIT_QUEUE_PROGRESS
+        snapshot.pendingSteers = store.pendingSteers.map {
+            ChatPendingSteer(id: $0.id, status: $0.isChecking ? .checking : .steering)
+        }
+        #endif
+        // Enable with the local ChatKit candidate until its compatible tag is available.
+        #if LATCH_CHATKIT_PENDING_REQUEST_FALLBACK
+        if transcript.pendingRequest == nil, store.state?.pendingRequest != nil {
+            var snapshot = snapshot
+            if let retained = store.pendingRequest {
+                let request = ConversationProjection.project(
+                    items: [retained], state: store.state, resolveAttempts: store.resolveAttempts
+                ).pendingRequest
+                snapshot.offWindowPendingRequest = request.map(mapping.request)
+            } else if !isReadOnly {
+                snapshot.banners.append(ChatNotice(
+                    id: "request-unavailable", kind: .unavailable, title: "Request details are unavailable."
+                ))
+            }
+            return snapshot
+        }
+        #endif
+        return snapshot
     }
 
     // MARK: - Facts the snapshot and the intents must agree on
+
+    /// A steer the turn has not shown yet is status, not history. ChatKit
+    /// releases without `ChatSnapshot.pendingSteers` keep its optimistic row
+    /// in the transcript instead, so it is never invisible.
+    var pendingSteerItemIDs: Set<String> {
+        #if LATCH_CHATKIT_QUEUE_PROGRESS
+        Set(store.pendingSteers.map(\.optimisticItemID))
+        #else
+        []
+        #endif
+    }
+
+    /// The id a returned text's row carries among the operations.
+    static func returnedTextRowID(_ id: String) -> String { "returned:\(id)" }
 
     var isReadOnly: Bool { host.readOnly != nil }
 
@@ -181,8 +221,16 @@ public struct LatchChatAdapter {
             turnID: store.state?.steerTurnId,
             cancel: store.canCancelTurn ? .enabled : .absent,
             cancelStatus: cancelStatus,
-            steer: store.steerableTurnID == nil ? .absent : .enabled
+            steer: steerControl
         )
+    }
+
+    /// Absent where the host offers no turn to steer; held, with the reason,
+    /// while the offered turn cannot take a steer yet.
+    var steerControl: ChatControl {
+        guard !isReadOnly, store.state?.phase == "working", store.state?.steerTurnId != nil else { return .absent }
+        if let reason = store.steerHoldReason { return .disabled(reason: reason) }
+        return store.steerableTurnID == nil ? .absent : .enabled
     }
 
     private var cancelStatus: String? {
@@ -218,22 +266,64 @@ public struct LatchChatAdapter {
     }
 
     private func waitingMessage(_ message: ConversationQueuedMessage) -> ChatWaitingMessage {
+        // Seeing a message wait and changing it are separate: a host that
+        // does not let it change gets no controls, not disabled ones.
         let change: ChatControl = if isReadOnly {
             .absent
         } else if message.canChange {
             .enabled
-        } else if store.socketState == .open {
-            .disabled(reason: "Another change is still on its way.")
+        } else if let reason = message.holdReason {
+            .disabled(reason: reason)
         } else {
-            .disabled(reason: "Reconnect to change this message.")
+            .absent
+        }
+        let steer: ChatControl = switch steerControl {
+        case .absent: .absent
+        case .disabled(let reason): change == .absent ? .absent : .disabled(reason: reason)
+        case .enabled: change
+        }
+        #if LATCH_CHATKIT_QUEUE_PROGRESS
+        let activity: ChatWaitingMessage.Activity = switch message.activity {
+        case .waiting: .waiting
+        case .withdrawing: .withdrawing
+        case .removing: .removing
+        case .steering: .steering
+        case .checking: .checking
         }
         return ChatWaitingMessage(
             id: message.id,
             text: message.text,
-            steer: store.steerableTurnID == nil ? .absent : change,
+            steer: steer,
+            edit: change,
+            remove: change,
+            failure: message.failure,
+            location: message.isOnHost ? .host : .device,
+            activity: activity
+        )
+        #else
+        return ChatWaitingMessage(
+            id: message.id,
+            text: message.text,
+            steer: steer,
             edit: change,
             remove: change,
             failure: message.failure
+        )
+        #endif
+    }
+
+    /// Text a withdrawn message gave back while the draft could not take it.
+    /// Edit adds it to the end of the draft once nothing conflicts; Dismiss
+    /// forgets it. Nothing sends it.
+    private func returnedText(_ returned: ConversationReturnedText) -> ChatOperation {
+        ChatOperation(
+            id: Self.returnedTextRowID(returned.id),
+            text: returned.text,
+            kind: .needsReview,
+            title: "Returned for editing",
+            detail: store.draftConflict.map { $0 + " Then add it to your draft." }
+                ?? "Add it to the end of your draft when you are ready.",
+            actions: [.edit, .dismiss]
         )
     }
 
@@ -251,7 +341,8 @@ public struct LatchChatAdapter {
             useCommands: canUseCommands ? .enabled : .disabled(reason: "Slash commands need an idle turn."),
             attachments: attachments,
             recording: host.recording,
-            menu: host.menu
+            menu: host.menu,
+            quoting: quoting
         )
     }
 

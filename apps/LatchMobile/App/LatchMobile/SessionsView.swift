@@ -191,7 +191,11 @@ struct SessionsView: View {
                 // The live row when the list still has it, so the screen
                 // follows the session exactly as a row-built one did.
                 if let session = resolvedSession(id: push.sessionID) {
+                    // A linked session can replace the open one in place. Its
+                    // screen must start over, or it keeps the other session's
+                    // conversation and composer under this one's title.
                     destination(for: session, route: model.route(for: session))
+                        .id(session.id)
                 }
             }
             .navigationDestination(item: $openRepository) { push in

@@ -17,8 +17,22 @@ public enum LatchChatIntentOutcome: Equatable, Sendable {
 extension LatchChatAdapter {
     /// Carries out an intent if it still holds. Everything is checked against
     /// the store as it is now, not as it was when the control was drawn.
+    ///
+    /// A screen without a staged quote uses this; a quoted send through it
+    /// is refused.
     @discardableResult
     public func perform(_ intent: ChatIntent) -> LatchChatIntentOutcome {
+        var none = LatchChatQuoteSlot()
+        return perform(intent, quote: &none)
+    }
+
+    /// Carries out an intent with the screen's staged quote beside the draft.
+    /// A quoted send goes only directly and clears `quote` with the draft once
+    /// the store takes it. Taking a sent or waiting message back into the
+    /// draft is refused while a quote is staged, so the quote is never lost
+    /// and never frames text the person did not ask about.
+    @discardableResult
+    public func perform(_ intent: ChatIntent, quote: inout LatchChatQuoteSlot) -> LatchChatIntentOutcome {
         switch intent {
         case .loadOlder:
             store.loadOlder()
@@ -32,30 +46,44 @@ extension LatchChatAdapter {
         case .pickFiles, .recording, .hostAction, .resolveOperation(_, .copyText), .resolveOperation(_, .checkAgain):
             return .unhandled
         default:
-            return !isReadOnly && change(intent) ? .performed : .refused
+            return !isReadOnly && change(intent, quote: &quote) ? .performed : .refused
         }
     }
 
     /// Intents that change the conversation or the draft. False when the
     /// store would not act on it.
-    private func change(_ intent: ChatIntent) -> Bool {
+    private func change(_ intent: ChatIntent, quote slot: inout LatchChatQuoteSlot) -> Bool {
         switch intent {
+        case .send(let message) where message.quote != nil:
+            guard let quote = message.quote else { return false }
+            return submitQuoted(message, quote: quote, slot: &slot)
+        case .queue(let message) where message.quote != nil, .steer(let message, _) where message.quote != nil:
+            // A quoted question never waits and is never steered.
+            return false
         case .send(let message):
-            // The host may have become busy since Send was drawn. That must
-            // not turn the tap into a queued message.
-            return submit.mode == .send && submitDraft(message)
+            // The host may have become busy since Send was drawn, or files
+            // may finish uploading after it did. Neither may turn the tap
+            // into a queued message: it sends now or not at all.
+            guard submit.mode == .send, isCurrentDraft(message) else { return false }
+            let text = message.text
+            guard store.sendNow(text: text) else { return false }
+            if store.draft == text { store.draft = "" }
+            return true
         case .queue(let message):
             // A host that has become ready takes a queued message at once, so
-            // this holds whatever the mode is now.
+            // this holds whatever the mode is now. It never steers and never
+            // goes ahead of what already waits.
             return submitDraft(message)
         case .cancelTurn(let turnID):
-            guard store.canCancelTurn, turnID == nil || turnID == store.state?.steerTurnId else { return false }
+            // Only the turn the control was drawn for: a late tap must not
+            // stop a newer one.
+            guard store.canCancelTurn, turnID == store.state?.steerTurnId else { return false }
             store.cancelTurn()
             return true
         case .steer(let message, let turnID):
             let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard store.steerableTurnID == turnID, store.draft == message.text,
-                  store.attachments.isEmpty, message.fileIDs.isEmpty,
+                  store.attachments.isEmpty, !store.isUploadingAttachments, message.fileIDs.isEmpty,
                   !text.isEmpty, !text.hasPrefix("/")
             else { return false }
             store.steerDraft(expectedTurnID: turnID)
@@ -66,7 +94,9 @@ extension LatchChatAdapter {
             store.steerQueuedMessage(id, expectedTurnID: turnID)
             return true
         case .editWaiting(let id):
-            guard canChangeWaiting(id) else { return false }
+            // Returned text must not mix with a quote, files, a request or a
+            // message on its way. Refused, everything stays as it was.
+            guard canChangeWaiting(id), canTakeTextBack(quote: slot) else { return false }
             store.editQueuedMessage(id)
             return true
         case .removeWaiting(let id):
@@ -75,6 +105,7 @@ extension LatchChatAdapter {
             return true
 
         case .resolveOperation(let id, let action):
+            if action == .edit, !canTakeTextBack(quote: slot) { return false }
             return resolveOperation(id, action)
         case .removeFile(let id):
             guard !store.isUploadingAttachments,
@@ -92,28 +123,51 @@ extension LatchChatAdapter {
         }
     }
 
-    private func submitDraft(_ message: ChatOutgoingMessage) -> Bool {
+    /// Whether `message` is exactly what is staged now: the draft as typed and
+    /// the files on screen, allowed by the current submit control. A second
+    /// tap after the first cleared the draft is not; nor is a tap whose text
+    /// the person has since changed.
+    private func isCurrentDraft(_ message: ChatOutgoingMessage) -> Bool {
         let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let submit = submit
-        guard !store.isUploadingAttachments,
-              // The store sends every staged file, so they must be the ones
-              // the person saw.
-              Set(message.fileIDs) == Set(store.attachments.map(\.id.uuidString)),
-              !text.isEmpty || !message.fileIDs.isEmpty,
-              (message.fileIDs.isEmpty ? submit.message : submit.files).isEnabled,
-              !text.hasPrefix("/") || canUseCommands
-        else { return false }
+        return !store.isUploadingAttachments
+            && store.draft == message.text
+            // The store sends every staged file, so they must be the ones
+            // the person saw.
+            && Set(message.fileIDs) == Set(store.attachments.map(\.id.uuidString))
+            && (!text.isEmpty || !message.fileIDs.isEmpty)
+            && (message.fileIDs.isEmpty ? submit.message : submit.files).isEnabled
+            && (!text.hasPrefix("/") || canUseCommands)
+    }
+
+    private func submitDraft(_ message: ChatOutgoingMessage) -> Bool {
+        guard isCurrentDraft(message) else { return false }
         // Cleared first: a failed upload puts the text back.
-        if store.draft == message.text { store.draft = "" }
+        store.draft = ""
         store.send(text: message.text)
         return true
     }
 
     private func canChangeWaiting(_ id: String) -> Bool {
-        store.waitingMessages.contains { $0.id == id && $0.canChange }
+        store.waitingMessages.contains { $0.id == id && $0.canChange && $0.activity == .waiting }
+    }
+
+    /// Whether text can come back into the draft now: no quote staged in this
+    /// conversation, and nothing the store knows of in the way.
+    private func canTakeTextBack(quote slot: LatchChatQuoteSlot) -> Bool {
+        slot.quote(in: quoteScope) == nil && store.draftConflict == nil
     }
 
     private func resolveOperation(_ id: String, _ action: ChatOperation.Action) -> Bool {
+        if let returned = store.returnedTexts.first(where: { Self.returnedTextRowID($0.id) == id }) {
+            switch action {
+            case .edit: return store.adoptReturnedText(returned.id)
+            case .dismiss:
+                store.discardReturnedText(returned.id)
+                return true
+            default: return false
+            }
+        }
         guard let operation = ConversationOperationPresentation.rows(for: store.operations).first(where: { $0.id == id })
         else { return false }
         switch action {

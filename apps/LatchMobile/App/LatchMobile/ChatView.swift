@@ -31,6 +31,10 @@ struct ChatView: View {
     @State private var confirmingStop = false
     @State private var explainingStopGrant = false
     @State private var openingRepository = false
+    /// A passage of a reply staged to ask about. Read back only in the
+    /// conversation and generation it was staged in, and never kept when
+    /// this screen goes; the draft itself lives with the store.
+    @State private var quote = LatchChatQuoteSlot()
 
     /// The newest copy of this session the list has, so Stop disappears once
     /// the Mac reports the session ended.
@@ -138,6 +142,10 @@ struct ChatView: View {
             ConversationScreen(
                 snapshot: snapshot,
                 draft: Binding(get: { store.draft }, set: { store.draft = $0 }),
+                quote: Binding(
+                    get: { quote.quote(in: adapter(store).quoteScope) },
+                    set: { quote.stage($0, in: adapter(store).quoteScope) }
+                ),
                 addFile: { store.addAttachment($0, maximumBytes: appModel.attachmentLimit) },
                 perform: { perform($0, on: store) }
             )
@@ -182,7 +190,7 @@ struct ChatView: View {
 
     private func perform(_ intent: ChatIntent, on store: ConversationStore) {
         guard case .hostAction(let id) = intent else {
-            adapter(store).perform(intent)
+            adapter(store).perform(intent, quote: &quote)
             return
         }
         switch MenuAction(rawValue: id) {

@@ -6,7 +6,8 @@ extension ConversationStore {
     private static let maximumResolveAttempts = 20
 
     public var canCancelTurn: Bool {
-        state?.cancelTurn?.enabled == true && operationEpoch != nil && socketState == .open && cancelAttempt?.isInFlight != true
+        isWritable && state?.cancelTurn?.enabled == true && operationEpoch != nil && socketState == .open
+            && cancelAttempt?.isInFlight != true
     }
 
     public func cancelTurn() {
@@ -31,7 +32,7 @@ extension ConversationStore {
     }
 
     public var canResolve: Bool {
-        state?.resolveRequest.enabled == true && operationEpoch != nil && requestMetadata?.answerable != false
+        isWritable && state?.resolveRequest.enabled == true && operationEpoch != nil && requestMetadata?.answerable != false
     }
 
     private var requestMetadata: ConversationRequestMetadata? {

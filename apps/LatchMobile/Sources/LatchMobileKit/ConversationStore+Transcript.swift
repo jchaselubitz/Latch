@@ -71,8 +71,11 @@ extension ConversationStore {
         }
     }
 
+    /// Publishes on the next 16 ms tick. A tick already waiting is left to
+    /// fire: restarting it would let updates that keep arriving sooner than
+    /// that hold the screen for as long as they last.
     func schedulePublish() {
-        publishTask?.cancel()
+        guard publishTask == nil else { return }
         publishTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(16))
             guard !Task.isCancelled else { return }

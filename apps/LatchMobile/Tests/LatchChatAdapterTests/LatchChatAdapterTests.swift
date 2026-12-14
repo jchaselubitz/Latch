@@ -189,6 +189,129 @@ final class LatchChatAdapterTests: XCTestCase {
         XCTAssertEqual(adapter.snapshot.pendingRequest?.answer?.outcome, .submitting)
     }
 
+    #if LATCH_CHATKIT_PENDING_REQUEST_FALLBACK
+    private func pagedRequestItem(_ requestID: String, ordinal: Int, status: String = "pending") throws -> ConversationItem {
+        try decode("""
+        {"id":"marker-\(requestID)","ordinal":\(ordinal),"createdAt":"now","parentSubagentId":"agent","kind":
+         {"type":"request","requestId":"\(requestID)","requestType":"permission","prompt":"Continue?",
+          "choices":["Yes","No"],"status":"\(status)"}}
+        """)
+    }
+
+    private func storeWithPagedRequest(state: ConversationState) throws -> ConversationStore {
+        let history: [ConversationItem] = (1...320).map {
+            ConversationItem(id: "message-\($0)", ordinal: UInt64($0), createdAt: "now",
+                             kind: .message(role: "assistant", text: "Earlier message", status: .complete))
+        }
+        let agent: ConversationItem = try decode("""
+        {"id":"agent","ordinal":321,"createdAt":"now","kind":{"type":"subagent","subagentId":"verify",
+         "agentType":"Verify","status":"running","summary":"Checking results"}}
+        """)
+        return try store(history + [agent, pagedRequestItem("req", ordinal: 322)], state: state)
+    }
+
+    func testPagingKeepsNestedRequestInTheFooterAndRestoresItsHistoryMarker() throws {
+        let store = try storeWithPagedRequest(state: pending("req"))
+        let adapter = LatchChatAdapter(store: store)
+        let visible = adapter.snapshot
+        let footerRequest = try XCTUnwrap(visible.pendingRequest)
+        XCTAssertEqual(visible.footer, .request(footerRequest))
+        XCTAssertNil(visible.offWindowPendingRequest)
+        XCTAssertEqual(visible.rowID(containing: "marker-req"), "marker-req")
+
+        XCTAssertEqual(adapter.perform(.loadOlder), .performed)
+        let older = adapter.snapshot
+        XCTAssertEqual(store.pendingRequest?.id, "marker-req")
+        XCTAssertNil(older.rowID(containing: "marker-req"))
+        XCTAssertTrue(older.paging.hasNewer)
+        XCTAssertEqual(older.paging.prependAnchorID, "message-23")
+        XCTAssertEqual(older.rowID(containing: "message-23"), "message-23")
+        XCTAssertEqual(older.footer, .request(footerRequest))
+
+        XCTAssertEqual(adapter.perform(.loadNewer), .performed)
+        let newer = adapter.snapshot
+        XCTAssertNil(newer.offWindowPendingRequest)
+        XCTAssertEqual(newer.rowID(containing: "marker-req"), "marker-req")
+        XCTAssertEqual(newer.footer, visible.footer)
+        XCTAssertFalse(newer.paging.hasNewer)
+    }
+
+    func testOffWindowAnswerUsesCurrentHostStateAndReturnsDraftAndFilesAfterSettlement() throws {
+        let pendingState = try pending("req")
+        let store = try storeWithPagedRequest(state: pendingState)
+        store.receive(.state(.open))
+        store.loadOlder()
+        store.draft = "  Half a thought\n"
+        let attachment = ConversationAttachment(name: "a.txt", data: Data(count: 4), kind: .file)
+        store.addAttachment(attachment, maximumBytes: nil)
+
+        let adapter = LatchChatAdapter(store: store)
+        let first = try XCTUnwrap(adapter.snapshot.pendingRequest)
+        let answer = try XCTUnwrap(first.answer(choosing: first.options[0]))
+        let readOnly = ChatNotice(id: "read-only", kind: .unavailable, title: "Read only")
+        let reader = LatchChatAdapter(store: store, host: LatchChatHost(readOnly: readOnly))
+        XCTAssertEqual(reader.snapshot.footer, .readOnly(readOnly))
+        XCTAssertEqual(reader.snapshot.pendingRequest?.answering, .absent)
+        XCTAssertEqual(reader.perform(.answer(answer)), .refused)
+
+        let blockedState: ConversationState = try decode("""
+        {"phase":"awaiting_input","sendMessage":{"enabled":false},
+         "resolveRequest":{"enabled":false,"reason":"Host write unavailable"},"pendingRequest":"req"}
+        """)
+        store.receive(.message(.stateChanged(generation: "g", revision: 2, state: blockedState)))
+        XCTAssertEqual(adapter.snapshot.pendingRequest?.answering, .disabled(reason: "Host write unavailable."))
+        XCTAssertEqual(adapter.perform(.answer(answer)), .refused)
+        XCTAssertTrue(store.resolveAttempts.isEmpty)
+
+        store.receive(.message(.stateChanged(generation: "g", revision: 3, state: pendingState)))
+        XCTAssertEqual(adapter.perform(.answer(answer)), .performed)
+        XCTAssertEqual(adapter.perform(.answer(answer)), .refused)
+        let attempt = try XCTUnwrap(store.resolveAttempts.first)
+        XCTAssertEqual(adapter.snapshot.pendingRequest?.answer?.outcome, .submitting)
+        store.receive(.message(.operationResult(operationId: attempt.id, status: "refused", itemId: nil, reason: "Choice expired.")))
+        XCTAssertEqual(adapter.snapshot.pendingRequest?.answer?.outcome, .refused("Choice expired."))
+
+        store.receive(.state(.reconnecting(attempt: 1)))
+        XCTAssertEqual(adapter.snapshot.footer, .request(try XCTUnwrap(adapter.snapshot.pendingRequest)))
+        store.receive(.state(.open))
+        XCTAssertEqual(store.resolveAttempts.map(\.id), [attempt.id])
+        XCTAssertEqual(adapter.snapshot.pendingRequest?.answer?.outcome, .refused("Choice expired."))
+        XCTAssertEqual(adapter.snapshot.paging.tailID, "message-300")
+
+        // The host can name a different request before its item is available.
+        store.receive(.message(.stateChanged(generation: "g", revision: 4, state: try pending("replacement"))))
+        XCTAssertNil(adapter.snapshot.pendingRequest)
+        XCTAssertTrue(adapter.snapshot.banners.contains { $0.id == "request-unavailable" })
+        XCTAssertEqual(adapter.perform(.answer(answer)), .refused)
+        store.receive(.message(.itemsUpserted(generation: "g", revision: 5, items: [
+            try pagedRequestItem("req", ordinal: 322, status: "resolved"),
+            try pagedRequestItem("replacement", ordinal: 323)
+        ])))
+        store.publishPendingChanges()
+        let replacement = try XCTUnwrap(adapter.snapshot.pendingRequest)
+        XCTAssertEqual(replacement.requestID, "replacement")
+        XCTAssertNil(replacement.answer)
+        XCTAssertFalse(adapter.snapshot.banners.contains { $0.id == "request-unavailable" })
+        XCTAssertNil(adapter.snapshot.rowID(containing: replacement.id))
+        XCTAssertEqual(adapter.perform(.answer(answer)), .refused)
+
+        // A settled item must stop supplying a fallback even if state lags.
+        store.receive(.message(.itemsUpserted(generation: "g", revision: 6, items: [
+            try pagedRequestItem("replacement", ordinal: 323, status: "resolved")
+        ])))
+        XCTAssertNil(adapter.snapshot.pendingRequest)
+        let idle: ConversationState = try decode(
+            #"{"phase":"idle","sendMessage":{"enabled":true},"resolveRequest":{"enabled":false}}"#
+        )
+        store.receive(.message(.stateChanged(generation: "g", revision: 7, state: idle)))
+        guard case .composer(let composer) = adapter.snapshot.footer else { return XCTFail("Composer did not return.") }
+        XCTAssertEqual(store.draft, "  Half a thought\n")
+        XCTAssertEqual(composer.attachments.items.map(\.id), [attachment.id.uuidString])
+        XCTAssertEqual(adapter.snapshot.paging.tailID, "message-300")
+        XCTAssertTrue(store.operations.isEmpty && store.waitingMessages.isEmpty)
+    }
+    #endif
+
     private func update(_ store: ConversationStore, _ items: [ConversationItem], _ state: ConversationState) {
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g", revision: 2, operationEpoch: "e", items: items,

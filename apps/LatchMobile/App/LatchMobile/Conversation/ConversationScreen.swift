@@ -13,6 +13,9 @@ import SwiftUI
 struct ConversationScreen: View {
     let snapshot: ChatSnapshot
     @Binding var draft: String
+    /// The passage staged to ask about, beside the draft. Without one, the
+    /// agent's replies offer no quote action.
+    var quote: Binding<ChatQuote?>?
     /// Stages a file for the next message. Called only while the snapshot
     /// offers attachments.
     var addFile: (ConversationAttachment) -> Void = { _ in }
@@ -30,26 +33,42 @@ struct ConversationScreen: View {
     @State private var dictation: (any ComposerDictationService)?
 
     var body: some View {
-        ChatConversation(
-            snapshot: snapshotWithDictation,
-            draft: $draft,
-            recordingLevel: { dictation?.level ?? 0 },
-            onFiles: stage,
-            onIntent: handle
-        )
-        .chatEmptyMark { LatchMark().frame(width: 52, height: 72) }
-        .attachmentPickers(source: $picking, add: addFile)
-        .onAppear {
-            if dictation == nil { dictation = makeDictation() }
-        }
-        // A recording or transcription in flight belongs to the screen that
-        // started it: leaving, or switching session, abandons it.
-        .onDisappear { dictation?.reset() }
-        .onChange(of: snapshot.conversationID) { _, _ in dictation?.reset() }
-        // A request replacing the composer takes the record bar with it, so
-        // a recording ends there and its text still lands in the draft.
-        .onChange(of: snapshot.pendingRequest != nil) { _, pending in
-            if pending { dictation?.stop() }
+        conversation
+            .chatEmptyMark { LatchMark().frame(width: 52, height: 72) }
+            .attachmentPickers(source: $picking, add: addFile)
+            .onAppear {
+                if dictation == nil { dictation = makeDictation() }
+            }
+            // A recording or transcription in flight belongs to the screen
+            // that started it: leaving, or switching session, abandons it.
+            .onDisappear { dictation?.reset() }
+            .onChange(of: snapshot.conversationID) { _, _ in dictation?.reset() }
+            // A request replacing the composer takes the record bar with it,
+            // so a recording ends there and its text still lands in the draft.
+            .onChange(of: snapshot.pendingRequest != nil) { _, pending in
+                if pending { dictation?.stop() }
+            }
+    }
+
+    @ViewBuilder
+    private var conversation: some View {
+        if let quote {
+            ChatConversation(
+                snapshot: snapshotWithDictation,
+                draft: $draft,
+                quote: quote,
+                recordingLevel: { dictation?.level ?? 0 },
+                onFiles: stage,
+                onIntent: handle
+            )
+        } else {
+            ChatConversation(
+                snapshot: snapshotWithDictation,
+                draft: $draft,
+                recordingLevel: { dictation?.level ?? 0 },
+                onFiles: stage,
+                onIntent: handle
+            )
         }
     }
 

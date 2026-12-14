@@ -18,6 +18,10 @@ struct ChatTranscriptMapping {
         )
     }
 
+    func request(_ request: ConversationRequestPresentation) -> ChatRequest {
+        ChatRequestMapping(request: request).chatRequest(answering)
+    }
+
     private func entry(_ entry: ConversationTurnEntry) -> ChatEntry {
         switch entry {
         case .message(let message):
@@ -35,7 +39,7 @@ struct ChatTranscriptMapping {
         case .agentActivity(let node):
             .event(event(node))
         case .request(let request):
-            .request(ChatRequestMapping(request: request).chatRequest(answering))
+            .request(self.request(request))
         case .unrecognized(let id, _):
             .placeholder(ChatPlaceholder(id: id, text: placeholderText))
         }

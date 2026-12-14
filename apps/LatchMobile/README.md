@@ -90,6 +90,31 @@ to the host. For conversation content that must stay in memory, pass
 can also supply their own account- and host-scoped cache. When using
 `ConversationStore` directly, pass the storage in its initializer.
 
+### Waiting messages, steering and writes
+
+The host app owns the queue. `ConversationStore.waitingMessages` lists every
+message the host holds, whether or not the host lets it change, then those
+waiting on this phone, in the order they go out. Each appears once, by item id,
+whichever of the host's receipt and row arrives first. Draw the transcript
+without `waitingItemIDs`. `canChange` and `holdReason` say whether Edit,
+Remove and Steer are offered, held with a reason or absent; `activity` says
+what is being done to it. Draft steers the turn has not shown are
+`pendingSteers`, never waiting messages. Withdrawn text the draft cannot take
+yet, because files are staged, a request is waiting or a message is on its
+way, waits in `returnedTexts` until `adoptReturnedText(_:)`. Through the
+adapter it is an operation row whose Edit adds it to the draft. Send goes
+through `sendNow(text:)`, which never lets a message wait. Clear `isWritable`
+when the device's grant or binding no longer allows writes, and call
+`discardUnsentContent()` when access is revoked.
+
+`LatchChatAdapter` draws a row's location and activity, and pending steers
+apart from the queue, only when built with `LATCH_CHATKIT_QUEUE_PROGRESS`.
+That needs the ChatKit release that adds `ChatWaitingMessage.location` and
+`ChatSnapshot.pendingSteers`. Without the flag, it builds against ChatKit 1.1.0
+and keeps a pending steer's row in the transcript. Once that release is tagged,
+raise the ChatKit minimum here and in `Tools/Distribution/Package.swift`, then
+remove the flag.
+
 When the caller needs a fresh session list and also uses the model's
 conversation stores, call `try await model.reloadSessions()`. The result and
 the observable session list come from the same gateway response. Apps with

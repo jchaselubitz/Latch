@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Sending
 
 extension ConversationStore {
-    public var canSend: Bool { state?.sendMessage.enabled == true && operationEpoch != nil }
+    public var canSend: Bool { isWritable && state?.sendMessage.enabled == true && operationEpoch != nil }
 
     /// The agent's own reason for closing its newest turn, while no turn is
     /// open: `answer`, `aborted`, `refusal`, or `error`. Nil when unknown.
@@ -20,6 +20,7 @@ extension ConversationStore {
     /// itself as the host becomes ready. Files are never queued: they go out
     /// only while sending is open.
     public func send(text: String) {
+        guard isWritable else { return }
         guard attachments.isEmpty else {
             sendWithAttachments(text: text)
             return
@@ -34,25 +35,119 @@ extension ConversationStore {
         flushQueuedMessages()
     }
 
+    /// Whether Send starts a new turn now: the socket is open, the host takes
+    /// messages and is neither working nor waiting on a request, and nothing
+    /// waits on this phone ahead of it. Staged files may go with it.
+    public var canSendNow: Bool {
+        canSend && socketState == .open && !isUploadingAttachments
+            && state?.phase != "working" && state?.pendingRequest == nil
+            && queuedMessages.isEmpty
+    }
+
+    /// Why Send would not start a new turn now, or nil when it would.
+    public var sendNowBlockedReason: String? {
+        guard !canSendNow else { return nil }
+        if !isWritable { return "This device can no longer send messages here." }
+        if socketState != .open { return "Reconnect to send." }
+        if isUploadingAttachments { return "Files are still being sent." }
+        if state?.phase == "working" || !queuedMessages.isEmpty || state?.sendMessage.enabled == true {
+            return "Agent got busy. Queue instead."
+        }
+        return sendReason.map(ConversationSentence.make) ?? "Sending unavailable."
+    }
+
+    /// Sends the text, with every staged file, as a new turn now, or does
+    /// nothing and returns false. Unlike `send(text:)`, it never lets the
+    /// message wait, on this phone or on the host: a Send drawn while the
+    /// agent was idle must not become a queued message because it got busy
+    /// before the tap was handled. Files are checked again after they upload.
+    @discardableResult
+    public func sendNow(text: String) -> Bool {
+        guard canSendNow, let operationEpoch else { return false }
+        guard attachments.isEmpty else {
+            sendWithAttachments(text: text, requiringIdleAgent: true)
+            return true
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        enqueue(text: text.trimmingCharacters(in: .whitespacesAndNewlines), operationEpoch: operationEpoch)
+        return true
+    }
+
+    /// The most UTF-8 bytes of text the Hub takes in one message.
+    public static let maximumMessageBytes = 16 * 1024
+
+    /// Whether a message sent now goes straight to the agent as a new turn:
+    /// the socket is open, the host takes messages and is neither working
+    /// nor waiting on a request, and nothing is ahead of it, whether waiting
+    /// on this phone, held by the host or still on its way. Unlike
+    /// `send(text:)`, `sendDirectly(text:)` never falls back to a queue.
+    public var canSendDirectly: Bool {
+        attachments.isEmpty && !isUploadingAttachments
+            && canSend && socketState == .open
+            && state?.phase != "working" && state?.pendingRequest == nil
+            && queuedMessages.isEmpty && hostQueuedMessages.isEmpty
+            && !operations.contains(where: { $0.status == .sending || $0.status == .queued })
+    }
+
+    /// Sends exactly `text`, unchanged, as one new operation now, or does
+    /// nothing and returns false. True means the operation is minted and
+    /// recorded, before the host answers; its outcome then arrives like any
+    /// send's, and recovery treats it the same way.
+    ///
+    /// For messages that must not wait: nothing is put in this phone's queue,
+    /// nothing is steered into a running turn, and no files go with it. The
+    /// caller clears its draft only on true.
+    @discardableResult
+    public func sendDirectly(text: String) -> Bool {
+        guard canSendDirectly, let operationEpoch,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              text.utf8.count <= Self.maximumMessageBytes
+        else { return false }
+        enqueue(text: text, operationEpoch: operationEpoch)
+        return true
+    }
+
     public var steerableTurnID: String? {
-        guard state?.phase == "working" && state?.pendingRequest == nil
-            && state?.steerTurnId != nil && operationEpoch != nil && socketState == .open
-            && !operations.contains(where: { $0.status == .sending })
-            && queueChange?.isInFlight != true
-        else { return nil }
+        guard steerHoldReason == nil else { return nil }
         return state?.steerTurnId
+    }
+
+    /// Why the running turn the host offers for steering cannot be steered
+    /// right now. Nil when it can, and nil when no turn is offered at all:
+    /// then steering is not supported here, rather than held.
+    public var steerHoldReason: String? {
+        guard state?.phase == "working", state?.steerTurnId != nil else { return nil }
+        if !isWritable { return "This device can no longer steer here." }
+        if state?.pendingRequest != nil { return "Answer the request first." }
+        if operationEpoch == nil || socketState != .open { return "Reconnect to steer." }
+        if operations.contains(where: { $0.status == .sending }) {
+            return "Wait for the last message to arrive."
+        }
+        if queueChange?.isInFlight == true { return "A change to a queued message is under way." }
+        return nil
+    }
+
+    /// Steers this phone has sent that the turn has not shown yet, oldest
+    /// first. They are not waiting messages and not yet history.
+    public var pendingSteers: [ConversationPendingSteer] {
+        operations.compactMap { operation in
+            guard operation.steerTurnId != nil, operation.status == .sending else { return nil }
+            return ConversationPendingSteer(id: operation.id, isChecking: socketState != .open)
+        }
     }
 
     /// Sends the current draft to the selected turn. Keep it editable if
     /// steering became unavailable before the tap was handled.
     public func steerDraft(expectedTurnID: String) {
-        guard attachments.isEmpty, steer(text: draft, expectedTurnID: expectedTurnID) else { return }
+        guard attachments.isEmpty, !isUploadingAttachments,
+              steer(text: draft, expectedTurnID: expectedTurnID)
+        else { return }
         draft = ""
     }
 
     public func steerQueuedMessage(_ id: String, expectedTurnID: String) {
         if let message = hostQueuedMessages.first(where: { $0.id == id }) {
-            guard steerableTurnID == expectedTurnID else { return }
+            guard steerableTurnID == expectedTurnID, message.activity == .waiting else { return }
             change(message, .steer(turnID: expectedTurnID))
             return
         }
@@ -65,38 +160,135 @@ extension ConversationStore {
     private func steer(text: String, expectedTurnID: String) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard steerableTurnID == expectedTurnID, let operationEpoch,
-              !text.isEmpty, !text.hasPrefix("/")
+              !text.isEmpty, !text.hasPrefix("/"), text.utf8.count <= Self.maximumMessageBytes
         else { return false }
         enqueue(text: text, operationEpoch: operationEpoch, steerTurnId: expectedTurnID)
         return true
     }
 
-    /// Messages the host holds and can still give back, oldest first.
+    /// Messages the host holds, oldest first, whether or not the host lets
+    /// them change: seeing a message wait and being able to take it back are
+    /// separate. Each appears once, by the host's item id, even before its
+    /// row arrives. One that may be an unconfirmed send's own row arriving
+    /// first is held back until the receipt says whose it is.
     var hostQueuedMessages: [ConversationQueuedMessage] {
-        guard state?.withdrawMessage?.enabled == true else { return [] }
-        let canChange = operationEpoch != nil && socketState == .open && queueChange?.isInFlight != true
-        return transcript.items.compactMap { item in
-            guard case .message("user", let text, .queued) = item.kind else { return nil }
+        let withdraw = state?.withdrawMessage
+        let deferred = deferredQueuedItemIDs
+        var listed = Set<String>()
+        var rows: [ConversationQueuedMessage] = transcript.items.compactMap { item in
+            guard case .message("user", let text, .queued) = item.kind,
+                  !deferred.contains(item.id),
+                  acceptedQueueChanges[item.id] != .edit, acceptedQueueChanges[item.id] != .remove
+            else { return nil }
+            listed.insert(item.id)
+            let change = queueChange?.itemID == item.id ? queueChange : nil
+            var activity = ConversationQueuedMessage.Activity.waiting
+            if case .steer = acceptedQueueChanges[item.id] {
+                activity = .steering
+            } else if let change, change.isInFlight {
+                activity = change.isChecking || socketState != .open ? .checking : change.kind.activity
+            }
+            let hold = withdraw.flatMap { changeHoldReason($0, activity: activity) }
             return ConversationQueuedMessage(
-                id: item.id, text: text, isOnHost: true, canChange: canChange,
-                failure: queueChange?.itemID == item.id ? queueChange?.failure : nil
+                id: item.id, text: text, isOnHost: true, canChange: withdraw != nil && hold == nil,
+                failure: change?.failure, holdReason: hold, activity: activity
             )
         }
+        // The receipt came first: the host holds it, its row is on its way.
+        for operation in operations where operation.status == .queued && operation.steerTurnId == nil {
+            let id = operation.itemId ?? operation.optimisticItemID
+            guard !listed.contains(id), !transcript.contains(id) else { continue }
+            listed.insert(id)
+            rows.append(ConversationQueuedMessage(
+                id: id, text: operation.text, isOnHost: true, canChange: false,
+                holdReason: withdraw == nil ? nil : "Waiting for the host to list this message."
+            ))
+        }
+        return rows
     }
 
-    /// Everything still waiting, in the order it goes out.
-    public var waitingMessages: [ConversationQueuedMessage] { hostQueuedMessages + queuedMessages }
+    /// Why a message the host holds cannot be changed now, or nil when it
+    /// can, given that the host supports changing waiting messages.
+    private func changeHoldReason(
+        _ withdraw: OperationAvailability, activity: ConversationQueuedMessage.Activity
+    ) -> String? {
+        if !withdraw.enabled {
+            return withdraw.reason.map(ConversationSentence.make) ?? "Queued messages cannot be changed right now."
+        }
+        if !isWritable { return "This device can no longer change messages here." }
+        if activity != .waiting { return "A change to this message is already under way." }
+        if operationEpoch == nil || socketState != .open { return "Reconnect to change this message." }
+        if queueChange?.isInFlight == true { return "Another change is still on its way." }
+        return nil
+    }
+
+    /// Everything still waiting, in the order it goes out: the host's
+    /// messages first, then this phone's.
+    public var waitingMessages: [ConversationQueuedMessage] {
+        hostQueuedMessages + (isWritable ? queuedMessages : queuedMessages.map {
+            ConversationQueuedMessage(
+                id: $0.id, text: $0.text, canChange: false, failure: $0.failure,
+                holdReason: "This device can no longer change messages here."
+            )
+        })
+    }
+
+    /// Every transcript id a waiting message stands for: its own row, held
+    /// back rows and the optimistic rows of sends the host has queued. None
+    /// of them is history yet, so the transcript leaves them all out.
+    public var waitingItemIDs: Set<String> {
+        var ids = Set(waitingMessages.map(\.id))
+        for item in transcript.items {
+            if case .message("user", _, .queued) = item.kind { ids.insert(item.id) }
+        }
+        for operation in operations where operation.status == .queued && operation.steerTurnId == nil {
+            ids.insert(operation.optimisticItemID)
+        }
+        return ids
+    }
+
+    /// Host-queued rows not yet accounted for while a send is unconfirmed.
+    private var deferredQueuedItemIDs: Set<String> {
+        guard operations.contains(where: { $0.status == .sending && $0.steerTurnId == nil }) else { return [] }
+        let claimed = Set(operations.compactMap(\.itemId))
+        var deferred = Set<String>()
+        for item in transcript.items {
+            guard case .message("user", _, .queued) = item.kind,
+                  !settledQueuedItemIDs.contains(item.id), !claimed.contains(item.id)
+            else { continue }
+            deferred.insert(item.id)
+        }
+        return deferred
+    }
+
+    /// Accounts for the host's queued rows after every change. With no send
+    /// unconfirmed, every row is accounted for. Accepted changes are
+    /// forgotten once the row is no longer queued.
+    func reconcileQueuedItems() {
+        var queued = Set<String>()
+        for item in transcript.items {
+            if case .message("user", _, .queued) = item.kind { queued.insert(item.id) }
+        }
+        if !operations.contains(where: { $0.status == .sending && $0.steerTurnId == nil }) {
+            settledQueuedItemIDs = queued
+        } else {
+            settledQueuedItemIDs.formIntersection(queued)
+        }
+        acceptedQueueChanges = acceptedQueueChanges.filter { queued.contains($0.key) }
+    }
 
     /// Returns a queued message's text to the composer, after anything
     /// already typed, and takes it out of the queue. Sending it again puts
-    /// it at the back.
+    /// it at the back. One the host holds comes back only once the host
+    /// confirms it was withdrawn; a refusal leaves the draft as it is.
     public func editQueuedMessage(_ id: String) {
         if let message = hostQueuedMessages.first(where: { $0.id == id }) {
             change(message, .edit)
             return
         }
-        guard let index = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
-        appendToDraft(queuedMessages.remove(at: index).text)
+        guard isWritable, let index = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+        let message = queuedMessages.remove(at: index)
+        returnToDraft(message.text, id: message.id)
     }
 
     public func removeQueuedMessage(_ id: String) {
@@ -107,12 +299,60 @@ extension ConversationStore {
         queuedMessages.removeAll { $0.id == id }
     }
 
+    /// Why text given back now would have to wait rather than join the
+    /// draft, or nil when the draft can take it.
+    public var draftConflict: String? {
+        if isUploadingAttachments { return "Wait for the current message to finish sending." }
+        if !attachments.isEmpty { return "Send or remove the staged files before editing." }
+        if state?.pendingRequest != nil { return "Answer the request first." }
+        return nil
+    }
+
+    /// Whether a queued message is on its way back to the draft.
+    public var isReturningText: Bool {
+        guard let change = queueChange, change.isInFlight else { return false }
+        return change.kind == .edit
+    }
+
+    /// Adds returned text to the end of the draft, after a blank line, once
+    /// nothing conflicts with it. False, and nothing changes, otherwise.
+    @discardableResult
+    public func adoptReturnedText(_ id: String) -> Bool {
+        guard draftConflict == nil, let index = returnedTexts.firstIndex(where: { $0.id == id }) else { return false }
+        appendToDraft(returnedTexts.remove(at: index).text)
+        return true
+    }
+
+    public func discardReturnedText(_ id: String) {
+        returnedTexts.removeAll { $0.id == id }
+    }
+
+    /// Forgets everything unsent this phone holds for the conversation: the
+    /// draft, its files, its queue and any returned text. For when access is
+    /// lost, so none of it can come back.
+    public func discardUnsentContent() {
+        draft = ""
+        queuedMessages = []
+        returnedTexts = []
+        if !isUploadingAttachments { attachments = [] }
+    }
+
+    private func returnToDraft(_ text: String, id: String) {
+        if draftConflict == nil {
+            appendToDraft(text)
+        } else {
+            returnedTexts.append(ConversationReturnedText(id: id, text: text))
+        }
+    }
+
     private func appendToDraft(_ text: String) {
         draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : draft + "\n\n" + text
     }
 
     private func change(_ message: ConversationQueuedMessage, _ kind: ConversationQueueChange.Kind) {
-        guard message.canChange, let operationEpoch else { return }
+        guard isWritable, message.canChange, message.activity == .waiting,
+              queueChange?.isInFlight != true, let operationEpoch
+        else { return }
         let change = ConversationQueueChange(id: UUID().uuidString, itemID: message.id, text: message.text, kind: kind)
         queueChange = change
         let request: ConversationClientMessage = switch kind {
@@ -124,6 +364,7 @@ extension ConversationStore {
                 expectedTurnId: turnID, text: message.text, queuedItemId: message.id
             )
         }
+        dispatchObserver?(request)
         let socket = socket
         Task {
             do {
@@ -143,13 +384,17 @@ extension ConversationStore {
         case "accepted", "queued":
             // The host's own update takes the row away. The text comes back
             // only now, so it can never be both delivered and in the draft.
-            if change.kind == .edit { appendToDraft(change.text) }
+            // Until that update, the row is not offered again.
+            acceptedQueueChanges[change.itemID] = change.kind
+            if change.kind == .edit { returnToDraft(change.text, id: change.id) }
             queueChange = nil
         case "refused":
             queueChange?.isInFlight = false
+            queueChange?.isChecking = false
             queueChange?.failure = reason ?? "The host did not change this message."
         default:
             queueChange?.isInFlight = false
+            queueChange?.isChecking = false
             queueChange?.failure = "Not confirmed. Check whether it is still queued."
         }
     }
@@ -159,7 +404,7 @@ extension ConversationStore {
     /// (or settled), so the agent sees them in order and a busy host is
     /// asked again only after it has reported its new state.
     func flushQueuedMessages() {
-        guard let next = queuedMessages.first,
+        guard isWritable, let next = queuedMessages.first,
               canSend, socketCanCarry, let operationEpoch,
               !operations.contains(where: { $0.status == .sending || $0.status == .queued })
         else { return }
@@ -180,6 +425,10 @@ extension ConversationStore {
         let operation = ConversationOperation(
             id: UUID().uuidString, text: text, operationEpoch: operationEpoch, steerTurnId: steerTurnId
         )
+        // Rows queued before this send cannot be its own.
+        if !operations.contains(where: { $0.status == .sending && $0.steerTurnId == nil }) {
+            reconcileQueuedItems()
+        }
         operations.append(operation)
         appendOptimisticItem(for: operation)
         persistNow()
@@ -270,6 +519,7 @@ extension ConversationStore {
         case "accepted", "queued":
             if status == "queued" { operations[index].status = .queued }
             operations[index].itemId = itemID
+            if status == "queued", let itemID { settledQueuedItemIDs.insert(itemID) }
             // Keep the optimistic row until the canonical item is actually
             // observed. An accepted action precedes transcript observation and
             // removing it here would make the person's message blink away.
@@ -295,6 +545,7 @@ extension ConversationStore {
             operations[index].status = .manualReview
             operations[index].reason = reason ?? "The host returned an unknown operation result."
         }
+        reconcileQueuedItems()
         publishImmediately()
         persistNow()
     }
@@ -304,6 +555,9 @@ extension ConversationStore {
     func mergeAcceptedOperations(with upserts: [ConversationItem]) -> Bool {
         let IDs = Set(upserts.map(\.id))
         var completed = operations.filter { $0.itemId.map(IDs.contains) == true }
+        // An item another operation's receipt already names is that
+        // operation's, however alike their text.
+        let claimed = Set(operations.compactMap(\.itemId))
 
         // The agent chooses the authoritative transcript id only after the kernel
         // accepts input, so an accepted result may have no correlation id.
@@ -316,7 +570,7 @@ extension ConversationStore {
         }
         for item in upserts.sorted(by: { $0.ordinal < $1.ordinal }) {
             guard case .message(let role, let text, let status) = item.kind,
-                  role == "user", status == .observed,
+                  role == "user", status == .observed, !claimed.contains(item.id),
                   let match = remaining.firstIndex(where: {
                       $0.text.trimmingCharacters(in: .whitespacesAndNewlines)
                           == text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -337,10 +591,11 @@ extension ConversationStore {
             Task { try? await socket?.send(.operationStatus(operationId: attempt.id)) }
         }
         if let change = queueChange, change.isInFlight {
-            Task { try? await socket?.send(.operationStatus(operationId: change.id)) }
+            queueChange?.isChecking = true
+            dispatchStatusQuery(change.id)
         }
         for operation in operations where operation.status == .ambiguous || operation.status == .queued {
-            Task { try? await socket?.send(.operationStatus(operationId: operation.id)) }
+            dispatchStatusQuery(operation.id)
         }
         // An answer whose outcome was lost with the connection is asked
         // about, never sent again.
@@ -363,24 +618,31 @@ extension ConversationStore {
         persistNow()
     }
 
+    /// Asks what became of an operation. Never sends it again.
+    private func dispatchStatusQuery(_ operationID: String) {
+        let message = ConversationClientMessage.operationStatus(operationId: operationID)
+        dispatchObserver?(message)
+        Task { try? await socket?.send(message) }
+    }
+
     private func send(operation: ConversationOperation) {
+        let message: ConversationClientMessage = if let turn = operation.steerTurnId {
+            .steerMessage(
+                operationEpoch: operation.operationEpoch,
+                operationId: operation.id,
+                expectedTurnId: turn,
+                text: operation.text
+            )
+        } else {
+            .sendMessage(
+                operationEpoch: operation.operationEpoch,
+                operationId: operation.id,
+                text: operation.text
+            )
+        }
+        dispatchObserver?(message)
         Task {
             do {
-                let message: ConversationClientMessage
-                if let turn = operation.steerTurnId {
-                    message = .steerMessage(
-                        operationEpoch: operation.operationEpoch,
-                        operationId: operation.id,
-                        expectedTurnId: turn,
-                        text: operation.text
-                    )
-                } else {
-                    message = .sendMessage(
-                        operationEpoch: operation.operationEpoch,
-                        operationId: operation.id,
-                        text: operation.text
-                    )
-                }
                 try await socket?.send(message)
             } catch let error as ConversationSocketError where error == .notConnected {
                 // The reconnect path will replay this ID only while retention

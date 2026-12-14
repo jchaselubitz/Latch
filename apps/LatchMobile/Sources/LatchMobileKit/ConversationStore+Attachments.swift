@@ -36,7 +36,11 @@ extension ConversationStore {
     /// sends nothing, returns the text to the draft, and keeps the files —
     /// with the receipts of those that did arrive, so a retry uploads only
     /// what is missing.
-    func sendWithAttachments(text: String) {
+    ///
+    /// With `requiringIdleAgent`, as for Send, the message must still start a
+    /// new turn once the files are up; if the agent got busy meanwhile,
+    /// nothing is sent and the text and files stay for a fresh tap.
+    func sendWithAttachments(text: String, requiringIdleAgent: Bool = false) {
         guard !isUploadingAttachments, canSend else {
             restoreDraft(text)
             return
@@ -68,6 +72,11 @@ extension ConversationStore {
                     text: text,
                     reason: sendReason ?? "The agent cannot take a message right now."
                 )
+                return
+            }
+            attachmentPhase = .idle
+            if requiringIdleAgent, let reason = sendNowBlockedReason {
+                failAttachmentSend(text: text, reason: reason)
                 return
             }
             let message = ConversationAttachmentMessage.compose(

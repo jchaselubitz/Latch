@@ -133,12 +133,20 @@ final class ConversationInputTests: XCTestCase {
     }
 
     func testHostHeldMessagesCannotBeChangedOfflineOrOnAHostThatKeepsThem() throws {
-        XCTAssertEqual(try hostQueueStore(socketOpen: false).waitingMessages.map(\.canChange), [false, false])
+        let offline = try hostQueueStore(socketOpen: false).waitingMessages
+        XCTAssertEqual(offline.map(\.canChange), [false, false])
+        XCTAssertEqual(offline.map(\.holdReason), ["Reconnect to change this message.", "Reconnect to change this message."])
+        // A host that keeps what it queues still shows it waiting, once,
+        // with no way offered to change it.
         let older = try store(
             items: [ConversationItem(id: "one", ordinal: 1, createdAt: "now", kind: .message(role: "user", text: "one", status: .queued))],
             state: state(phase: "working", canSend: true)
         )
-        XCTAssertTrue(older.waitingMessages.isEmpty, "it stays in the transcript")
+        XCTAssertEqual(older.waitingMessages.map(\.id), ["one"])
+        XCTAssertEqual(older.waitingMessages.map(\.isOnHost), [true])
+        XCTAssertEqual(older.waitingMessages.map(\.canChange), [false])
+        XCTAssertEqual(older.waitingMessages.map(\.holdReason), [nil])
+        XCTAssertEqual(older.waitingItemIDs, ["one"], "so it is not drawn as history")
     }
 
     // MARK: Answering a request
