@@ -46,7 +46,7 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 tokio-util = { version = "0.7", features = ["compat"] }
 yamux = "0.14.0"
 zeroize = "1"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 # Dev-only
 proptest = "1"
