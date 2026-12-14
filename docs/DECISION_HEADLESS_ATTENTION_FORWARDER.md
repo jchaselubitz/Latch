@@ -6,8 +6,9 @@
 **Status:** crate boundary, single-forwarder lease, not-enrolled behaviour
 and sleep are **decided and implemented** (W8b). Credential access is
 **decided: option B, by the owner on 2026-12-14**. The control-plane routes
-and the headless reader are **implemented** (W8c); Desktop minting and
-writing the file is **not built yet** (W8d, contract in section 1a).
+and the headless reader are **implemented** (W8c); Desktop mints, writes,
+replaces and revokes it (W8d, contract in section 1a). Not yet deployed, and
+not yet checked with a phone.
 
 ## Why
 
@@ -203,9 +204,21 @@ Desktop does not need to rotate on a schedule. Its own forwarding is
 unchanged: while it runs it holds the single-forwarder lease (section 3)
 and sends with its host device token as today.
 
-### What runs until W8d ships
+### How Desktop implements it (W8d)
 
-- **macOS:** nothing writes the file yet, so the headless owner reports
+`apps/LatchDesktop`: `ForwardingCredential.swift` and `ControlPlaneHost`.
+Mints and revocations run one at a time, and a mint still in flight when the
+file is invalidated is discarded. Any failed mint deletes the file and is
+retried with backoff. Desktop checks the file and the forwarder status every
+10 s while Remote Access is on, and replaces a refused credential at most
+once a minute. Remote Access settings show "Alerts continue when Latch
+Desktop is closed: yes" or "no" with the reason. Desktop has no sign-out
+action; forgetting the enrollment (changing the control-plane address) is the
+unpair path.
+
+### What runs without a Desktop-written file
+
+- **macOS:** with an older Desktop, or an undeployed control plane, nothing writes the file, so the headless owner reports
   "not enrolled" and forwards nothing; `latch attention list` (mode `on`)
   says "phone alerts are not being sent: this host has no control-plane
   enrollment the headless owner can use". Desktop forwards exactly as before

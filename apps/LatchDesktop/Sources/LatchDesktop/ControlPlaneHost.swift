@@ -256,6 +256,9 @@ protocol ControlPlaneHostAPI: Sendable {
     /// Asks for one attention alert, optionally carrying a payload sealed to
     /// the phone. Returns whether it was delivered.
     func notifyAttention(deviceToken: String, clientDeviceID: String, eventID: String, sealed: String?, incidentID: String?) async throws -> Bool
+    /// Mints the alert-only forwarding credential, replacing any earlier one.
+    func mintAttentionCredential(deviceToken: String) async throws -> String
+    func revokeAttentionCredential(deviceToken: String) async throws
 }
 
 actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
@@ -362,6 +365,30 @@ actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
         return response.delivered
     }
 
+    func mintAttentionCredential(deviceToken: String) async throws -> String {
+        struct Response: Decodable { let version: Int; let scope: String; let token: String }
+        let response: Response
+        do {
+            response = try await send(
+                path: "/v1/attention-credentials", method: "POST", token: deviceToken, body: [:]
+            )
+        } catch ControlPlaneHostError.malformedResponse {
+            // A decoding diagnostic must never carry the response onwards.
+            throw ControlPlaneHostError.malformedResponse("unreadable alert credential")
+        }
+        guard response.version == 1, response.scope == "attention",
+              ForwardingCredentialFile.isForwardingToken(response.token) else {
+            throw ControlPlaneHostError.malformedResponse("unsupported alert credential")
+        }
+        return response.token
+    }
+
+    func revokeAttentionCredential(deviceToken: String) async throws {
+        let _: Empty = try await send(
+            path: "/v1/attention-credentials/current", method: "DELETE", token: deviceToken, body: nil
+        )
+    }
+
     private struct Empty: Decodable {
         init() {}
         init(from decoder: Decoder) throws {}
@@ -421,11 +448,24 @@ final class ControlPlaneHost {
     private let apiFactory: @Sendable (URL) -> ControlPlaneHostAPI
     private var ownerInvitation: String?
 
+    /// `nil` leaves the headless forwarder's credential alone entirely.
+    private let forwardingFile: ForwardingCredentialFile?
+    /// Minting is allowed only while Remote Access is on.
+    private var mayMintForwardingCredential = false
+    /// Advances whenever the file is invalidated, so a mint that was already
+    /// in flight can never write it back.
+    private var forwardingGeneration = 0
+    /// Mints and revocations run one at a time, in the order requested.
+    private var forwardingQueue: Task<Void, Never>?
+    private(set) var forwardingCredentialMintedAt: Date?
+
     init(
         store: HostEnrollmentStoring = KeychainHostEnrollmentStore(),
         defaults: UserDefaults = LatchClient.preferences,
-        apiFactory: @escaping @Sendable (URL) -> ControlPlaneHostAPI = { HTTPControlPlaneHostAPI(baseURL: $0) }
+        apiFactory: @escaping @Sendable (URL) -> ControlPlaneHostAPI = { HTTPControlPlaneHostAPI(baseURL: $0) },
+        forwardingFile: ForwardingCredentialFile? = nil
     ) {
+        self.forwardingFile = forwardingFile
         self.store = store
         self.defaults = defaults
         self.apiFactory = apiFactory
@@ -483,14 +523,18 @@ final class ControlPlaneHost {
                     deviceToken: existing.deviceToken, deviceID: existing.deviceID, publicKey: publicKey
                 )
             } catch let error as ControlPlaneHostError where error.isStaleCredential {
+                invalidateForwardingCredential()
                 try await store.clear()
                 return try await freshEnrollment(api: api, address: address, publicKey: publicKey, name: name)
             }
+            // Rotation revoked the forwarding credential at the control plane.
+            invalidateForwardingCredential()
             let rotated = HostEnrollment(
                 address: existing.address, accountToken: existing.accountToken,
                 deviceID: existing.deviceID, deviceToken: existing.deviceToken, publicKey: publicKey
             )
             try await store.save(rotated)
+            await mintAfterEnrollmentChange()
             return rotated
         }
         return try await freshEnrollment(api: api, address: address, publicKey: publicKey, name: name)
@@ -515,7 +559,9 @@ final class ControlPlaneHost {
             address: address.absoluteString, accountToken: accountToken,
             deviceID: host.deviceID, deviceToken: host.deviceToken, publicKey: publicKey
         )
+        invalidateForwardingCredential()
         try await store.save(result)
+        await mintAfterEnrollmentChange()
         return result
     }
 
@@ -527,6 +573,7 @@ final class ControlPlaneHost {
         do {
             opened = try await api.openEnrollment(deviceToken: credentials.deviceToken)
         } catch let error as ControlPlaneHostError where error.isStaleCredential {
+            invalidateForwardingCredential()
             try await store.clear()
             credentials = try await enrollment(publicKey: publicKey, name: macName)
             opened = try await api.openEnrollment(deviceToken: credentials.deviceToken)
@@ -662,7 +709,114 @@ final class ControlPlaneHost {
         )
     }
 
-    func forgetEnrollment() async throws { try await store.clear() }
+    func forgetEnrollment() async throws {
+        // Captured first, so the old credential can still be revoked at the
+        // old address without holding up the change that forgot it.
+        let previous = try? await store.load()
+        discardForwardingCredential(revokingWith: previous)
+        try await store.clear()
+        invalidateForwardingCredential()
+    }
+
+    // MARK: - Alert-only forwarding credential
+
+    var hasForwardingCredentialFile: Bool { forwardingFile?.exists ?? false }
+
+    var hasUsableForwardingCredential: Bool {
+        guard let address else { return false }
+        return forwardingFile?.isUsable(address: address.absoluteString) ?? false
+    }
+
+    var headlessForwarderRejectedCredential: Bool {
+        forwardingFile?.headlessRejected(after: forwardingCredentialMintedAt) ?? false
+    }
+
+    func allowForwardingCredential(_ allowed: Bool) { mayMintForwardingCredential = allowed }
+
+    /// Mints and writes the credential when the file is not usable, or when
+    /// `replacing` says the current one is no longer good. A failure leaves
+    /// no file behind.
+    func ensureForwardingCredential(replacing: Bool = false) async throws {
+        guard let forwardingFile, mayMintForwardingCredential else { return }
+        try await enqueueForwarding { [self] in
+            guard mayMintForwardingCredential else { return }
+            if !replacing, hasUsableForwardingCredential { return }
+            try await mintForwardingCredential(into: forwardingFile)
+        }.value
+    }
+
+    /// Remote Access was turned off: the file goes now, and the credential is
+    /// revoked behind it. The returned task ends when the revocation does.
+    @discardableResult
+    func retireForwardingCredential() -> Task<Void, Never> {
+        mayMintForwardingCredential = false
+        return discardForwardingCredential(revokingWith: nil)
+    }
+
+    private func invalidateForwardingCredential() {
+        forwardingGeneration += 1
+        forwardingFile?.delete()
+    }
+
+    @discardableResult
+    private func discardForwardingCredential(revokingWith known: HostEnrollment?) -> Task<Void, Never> {
+        guard forwardingFile != nil else { return Task {} }
+        invalidateForwardingCredential()
+        let revocation = enqueueForwarding { [self] in
+            var enrollment = known
+            if enrollment == nil { enrollment = try await store.load() }
+            guard let enrollment, let url = try? Self.normalize(enrollment.address) else { return }
+            // Offline is fine: the file is gone, and revoking the host later
+            // invalidates the credential anyway.
+            try await apiFactory(url).revokeAttentionCredential(deviceToken: enrollment.deviceToken)
+        }
+        return Task { _ = await revocation.result }
+    }
+
+    private func mintForwardingCredential(into file: ForwardingCredentialFile) async throws {
+        let generation = forwardingGeneration
+        var minted: (ControlPlaneHostAPI, String)?
+        do {
+            let (address, credentials) = try await configuredCredentials()
+            let api = apiFactory(address)
+            let token = try await api.mintAttentionCredential(deviceToken: credentials.deviceToken)
+            minted = (api, credentials.deviceToken)
+            guard generation == forwardingGeneration, mayMintForwardingCredential else {
+                // Whatever is on disk was replaced by this mint.
+                file.delete()
+                return
+            }
+            try file.write(address: credentials.address, token: token)
+            forwardingCredentialMintedAt = Date()
+        } catch {
+            guard generation == forwardingGeneration else { return }
+            file.delete()
+            if let (api, deviceToken) = minted {
+                try? await api.revokeAttentionCredential(deviceToken: deviceToken)
+            }
+            // The host token is invalid or the host was revoked.
+            if case .http(401, _, _)? = error as? ControlPlaneHostError { try? await store.clear() }
+            throw error
+        }
+    }
+
+    /// The maintenance loop retries and reports a failure, so enrollment
+    /// itself does not fail on it.
+    private func mintAfterEnrollmentChange() async {
+        try? await ensureForwardingCredential(replacing: true)
+    }
+
+    private func enqueueForwarding(
+        _ operation: @escaping @MainActor () async throws -> Void
+    ) -> Task<Void, Error> {
+        let previous = forwardingQueue
+        let task = Task { @MainActor in
+            await previous?.value
+            try await operation()
+        }
+        forwardingQueue = Task { _ = await task.result }
+        return task
+    }
 
     private func configuredCredentials() async throws -> (URL, HostEnrollment) {
         guard let address, let credentials = try await store.load(),

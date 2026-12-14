@@ -30,11 +30,16 @@ final class RemoteAccessController: ObservableObject {
     }
     @Published private(set) var isOnExternalPower = false
     @Published private(set) var isPreventingSleep = false
+    @Published private(set) var headlessAlerts = HeadlessAlerts.stopped("Remote Access is off")
 
     static let keepAwakeKey = "remoteAccessKeepAwakeWhilePluggedIn"
     private static let powerPollInterval: Duration = .seconds(30)
     /// Directory re-check while no phone is linked.
     static let idleLinkPollInterval: Duration = .seconds(20)
+    private static let credentialCheckInterval: Duration = .seconds(10)
+    /// Spacing between replacements the headless forwarder asks for, so a
+    /// control plane that refuses every new credential cannot cause a loop.
+    private static let rejectionRemintSpacing: TimeInterval = 60
     private let client: LatchClient
     private let controlPlane: ControlPlaneHost
     private let defaults: UserDefaults
@@ -42,6 +47,9 @@ final class RemoteAccessController: ObservableObject {
     private let powerSource: any PowerSourceObserving
     private var powerWatch: Task<Void, Never>?
     private var attention: Task<Void, Never>?
+    private var credentialMaintenance: Task<Void, Never>?
+    private var replaceCredential = false
+    private var lastRejectionRemint: Date?
     private var supervision: Task<Void, Never>?
     private var gatewaySupervision: Task<Void, Never>?
     private var gatewaySupervisor: RemoteGatewaySupervisor?
@@ -56,7 +64,9 @@ final class RemoteAccessController: ObservableObject {
     private var pendingPhoneName: String?
     private var terminationObserver: NSObjectProtocol?
 
-    convenience init() { self.init(client: LatchClient(), controlPlane: ControlPlaneHost()) }
+    convenience init() {
+        self.init(client: LatchClient(), controlPlane: ControlPlaneHost(forwardingFile: ForwardingCredentialFile()))
+    }
 
     init(
         client: LatchClient,
@@ -109,10 +119,12 @@ final class RemoteAccessController: ObservableObject {
         do {
             if enabled {
                 try await client.enableRemoteAccess()
+                replaceCredential = true
                 await refresh()
                 startSupervision()
             } else {
                 stopSupervision()
+                retireHeadlessAlerts()
                 dismissPairing()
                 try await client.disableRemoteAccess()
                 phase = .off
@@ -130,6 +142,7 @@ final class RemoteAccessController: ObservableObject {
     private func startSupervision() {
         guard supervision == nil, gatewaySupervision == nil else { return }
         phase = .starting
+        startCredentialMaintenance()
         startAttentionForwarding()
         startPowerWatch()
         startAssignmentSupervision()
@@ -391,6 +404,65 @@ final class RemoteAccessController: ObservableObject {
         attention = Task { await forwarder.run() }
     }
 
+    /// Keeps the headless forwarder's credential in place while Desktop runs
+    /// with Remote Access on.
+    private func startCredentialMaintenance() {
+        controlPlane.allowForwardingCredential(true)
+        guard credentialMaintenance == nil else { return }
+        headlessAlerts = .stopped("still being set up")
+        credentialMaintenance = Task { [weak self] in
+            var backoff = CrashLoopBackoff()
+            while !Task.isCancelled {
+                guard let succeeded = await self?.maintainHeadlessAlerts() else { return }
+                if succeeded {
+                    backoff.reset()
+                    try? await Task.sleep(for: Self.credentialCheckInterval)
+                } else {
+                    backoff.recordFailure()
+                    await backoff.wait()
+                }
+            }
+        }
+    }
+
+    /// One maintenance pass: mints when needed, then says whether alerts
+    /// would continue without Desktop. Returns `false` to back off.
+    @discardableResult
+    func maintainHeadlessAlerts() async -> Bool {
+        var replacing = replaceCredential
+        if controlPlane.headlessForwarderRejectedCredential,
+           lastRejectionRemint.map({ Date().timeIntervalSince($0) >= Self.rejectionRemintSpacing }) ?? true {
+            lastRejectionRemint = Date()
+            replacing = true
+        }
+        var failure: Error?
+        do {
+            try await controlPlane.ensureForwardingCredential(replacing: replacing)
+            replaceCredential = false
+        } catch {
+            failure = error
+        }
+        let mode = try? await client.attentionMode()
+        guard !Task.isCancelled, status.enabled else { return failure == nil }
+        let next: HeadlessAlerts
+        if mode == "off" {
+            next = .stopped("attention.watchdog is off")
+        } else if let failure {
+            next = .stopped(HeadlessAlerts.reason(for: failure))
+        } else if controlPlane.hasUsableForwardingCredential {
+            next = .continuing
+        } else {
+            next = .stopped("this Mac is not enrolled with a control plane yet")
+        }
+        if headlessAlerts != next { headlessAlerts = next }
+        return failure == nil
+    }
+
+    private func retireHeadlessAlerts() {
+        controlPlane.retireForwardingCredential()
+        headlessAlerts = .stopped("Remote Access is off")
+    }
+
     private func restartSupervision(clearLinks: Bool = false) {
         guard status.enabled else { return }
         if clearLinks {
@@ -408,6 +480,9 @@ final class RemoteAccessController: ObservableObject {
         for peerID in Array(activeAssignments.keys) { stopLink(peerID) }
         attention?.cancel()
         attention = nil
+        credentialMaintenance?.cancel()
+        credentialMaintenance = nil
+        controlPlane.allowForwardingCredential(false)
         powerWatch?.cancel()
         powerWatch = nil
         linkStatuses = [:]
@@ -431,6 +506,8 @@ final class RemoteAccessController: ObservableObject {
             if !status.enabled {
                 phase = .off
                 stopSupervision()
+                // Turned off outside Desktop, or an earlier delete was missed.
+                if controlPlane.hasForwardingCredentialFile { retireHeadlessAlerts() }
             } else if supervision == nil {
                 phase = .starting
             }

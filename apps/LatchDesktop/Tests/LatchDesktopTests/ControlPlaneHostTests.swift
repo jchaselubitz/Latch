@@ -1,7 +1,7 @@
 import XCTest
 @testable import LatchDesktop
 
-private final class StubControlPlaneHostAPI: ControlPlaneHostAPI, @unchecked Sendable {
+final class StubControlPlaneHostAPI: ControlPlaneHostAPI, @unchecked Sendable {
     struct Completion: Equatable {
         let enrollmentID: String
         let key: String
@@ -101,6 +101,29 @@ private final class StubControlPlaneHostAPI: ControlPlaneHostAPI, @unchecked Sen
         sealedAttention.append(sealed)
         incidentAttention.append(incidentID)
         return true
+    }
+
+    var mints: [String] = []
+    var credentialRevocations: [String] = []
+    var mintError: ControlPlaneHostError?
+    var revokeError: ControlPlaneHostError?
+    /// Runs inside a mint, before it answers.
+    var duringMint: (@Sendable () async -> Void)?
+
+    func mintAttentionCredential(deviceToken: String) async throws -> String {
+        mints.append(deviceToken)
+        await duringMint?()
+        if let mintError { throw mintError }
+        return Self.forwardingToken(mints.count)
+    }
+
+    func revokeAttentionCredential(deviceToken: String) async throws {
+        credentialRevocations.append(deviceToken)
+        if let revokeError { throw revokeError }
+    }
+
+    static func forwardingToken(_ number: Int) -> String {
+        "afc_\(String(format: "%032x", number)).\(String(repeating: "c", count: 64))"
     }
 }
 
