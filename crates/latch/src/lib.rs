@@ -12,3 +12,4 @@ mod hex;
 pub mod observer;
 pub mod session;
 mod util;
+pub mod watchdog;

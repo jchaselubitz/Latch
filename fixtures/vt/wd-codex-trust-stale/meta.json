@@ -1,0 +1,24 @@
+{
+  "name": "wd-codex-trust-stale",
+  "description": "The codex.project_trust prompt answered and left above newer output and an idle composer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 379
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). Trust prompt wording not captured.",
+    "rule": "codex.project_trust",
+    "variant": "stale",
+    "expect": null,
+    "signature": true
+  }
+}

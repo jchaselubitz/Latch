@@ -1,0 +1,6 @@
+[H[2Juser@host:~/project$ cat prompt.txt
+› run the tests
+
+• Reconnecting... 2/5 (12s • esc to interrupt)
+  └ stream disconnected before completion: error sending request
+user@host:~/project$[?25h

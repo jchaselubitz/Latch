@@ -1,0 +1,11 @@
+{
+  "description": "Hand-authored screen; the stream paints exactly these rows.",
+  "size": {
+    "cols": 80,
+    "rows": 24
+  },
+  "alternate_screen": true,
+  "contains": [
+    "Enter to confirm · Esc to cancel"
+  ]
+}

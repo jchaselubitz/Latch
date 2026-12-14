@@ -1,0 +1,18 @@
+[H[2J  Would you like to run the following command?
+
+  Reason: Create the marker file the test expects
+
+  $ touch build/marker
+
+[38;5;153m› 1. Yes, proceed (y)[0m
+  2. Yes, and don't ask again for this command (a)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+
+• Ran touch build/marker
+  └ (no output)
+
+› Ask Codex to do anything
+
+  100% context left · ? for shortcuts[?25h

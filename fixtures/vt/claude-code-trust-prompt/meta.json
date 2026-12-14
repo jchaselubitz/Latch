@@ -12,5 +12,20 @@
     "term": "xterm-256color",
     "platform": "linux",
     "bytes": 1210
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": false,
+    "rule": "claude.workspace_trust",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.workspace_trust",
+      "rule_version": 1,
+      "category": "needs_input",
+      "kind": "workspace_trust"
+    },
+    "signature": true,
+    "version_note": "Captured from a live claude; the version was not recorded at capture time."
   }
 }

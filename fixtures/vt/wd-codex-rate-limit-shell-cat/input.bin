@@ -1,0 +1,6 @@
+[H[2Juser@host:~/project$ cat prompt.txt
+› fix the failing test
+
+■ You've hit your usage limit. Upgrade to Pro (https://example.invalid/pricing), or try again in 2
+  hours 5 minutes.
+user@host:~/project$[?25h

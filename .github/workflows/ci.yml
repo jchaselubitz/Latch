@@ -24,6 +24,10 @@ jobs:
       # crates/latch/tests/attention_contract.rs.
       - name: Generated attention contracts
         run: python3 scripts/generate-attention-types.py --check
+      # Hand-authored watchdog screens in fixtures/vt/ must match their
+      # generator; the screen rules themselves run in the Rust suite.
+      - name: Synthetic watchdog fixtures
+        run: python3 scripts/synth-watchdog-vt.py --check
       # The mobile app generates its Swift types from the same schemas and
       # vendors the copies it was generated from. This fails while the app
       # still speaks an older contract than the one in this commit, which is

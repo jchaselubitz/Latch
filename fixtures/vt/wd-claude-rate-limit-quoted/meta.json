@@ -1,0 +1,24 @@
+{
+  "name": "wd-claude-rate-limit-quoted",
+  "description": "The claude.rate_limit prompt quoted in assistant output above an idle composer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 1230
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Limit dialog wording not captured.",
+    "rule": "claude.rate_limit",
+    "variant": "quoted",
+    "expect": null,
+    "signature": true
+  }
+}

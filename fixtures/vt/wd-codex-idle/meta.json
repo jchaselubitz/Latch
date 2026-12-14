@@ -1,0 +1,24 @@
+{
+  "name": "wd-codex-idle",
+  "description": "Codex idle at its composer: signature only.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 575
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer).",
+    "rule": null,
+    "variant": "idle-agent",
+    "expect": null,
+    "signature": true
+  }
+}

@@ -1,0 +1,11 @@
+[H[2Juser@host:~/project$ cat prompt.txt
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────[22m
+ You've hit your limit · resets 3pm (Europe/Berlin)
+
+ What do you want to do?
+
+[38;5;153m ❯ 1. Stop and wait for limit to reset[0m
+   2. Upgrade your plan
+
+ Enter to confirm · Esc to cancel
+user@host:~/project$[?25h

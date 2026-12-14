@@ -13,5 +13,20 @@
     "platform": "linux",
     "bytes": 2174
   },
-  "notes": "Recorded in a container whose child processes have no Claude credentials, so the turn ends in a login-expired result frame rather than an assistant reply. Everything the emulator is being tested on is present and real — prompt echo, spinner frames, in-place status-line rewrites, OSC title updates, cursor save/restore. Re-record on an authenticated machine with `scripts/capture-vt.py claude-code-turn` to carry a model reply as well; no test needs to change."
+  "notes": "Recorded in a container whose child processes have no Claude credentials, so the turn ends in a login-expired result frame rather than an assistant reply. Everything the emulator is being tested on is present and real — prompt echo, spinner frames, in-place status-line rewrites, OSC title updates, cursor save/restore. Re-record on an authenticated machine with `scripts/capture-vt.py claude-code-turn` to carry a model reply as well; no test needs to change.",
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.221",
+    "synthetic": false,
+    "rule": "claude.login_required",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.login_required",
+      "rule_version": 1,
+      "category": "sign_in_required",
+      "kind": "sign_in"
+    },
+    "signature": true,
+    "version_note": "Read from the recorded startup banner."
+  }
 }

@@ -1,0 +1,35 @@
+{
+  "name": "wd-claude-rate-limit-80x24",
+  "description": "claude.rate_limit prompt, live, at 80x24.",
+  "size": {
+    "cols": 80,
+    "rows": 24
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 755
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Limit dialog wording not captured.",
+    "rule": "claude.rate_limit",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.rate_limit",
+      "rule_version": 1,
+      "category": "rate_limited",
+      "kind": "rate_limit",
+      "retry_at": {
+        "type": "clock_time",
+        "hour": 15,
+        "minute": 0,
+        "zone": "Europe/Berlin"
+      }
+    },
+    "signature": true
+  }
+}

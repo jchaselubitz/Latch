@@ -1,0 +1,24 @@
+{
+  "name": "wd-codex-rate-limit-quoted",
+  "description": "The codex.rate_limit prompt quoted in assistant output above an idle composer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 806
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). Usage-limit error cell wording not captured.",
+    "rule": "codex.rate_limit",
+    "variant": "quoted",
+    "expect": null,
+    "signature": true
+  }
+}

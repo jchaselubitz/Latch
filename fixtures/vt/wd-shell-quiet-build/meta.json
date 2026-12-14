@@ -1,0 +1,24 @@
+{
+  "name": "wd-shell-quiet-build",
+  "description": "A build running with no output yet: no rule matches.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 162
+  },
+  "watchdog": {
+    "agent": null,
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "A bash prompt.",
+    "rule": null,
+    "variant": "quiet-build",
+    "expect": null,
+    "signature": false
+  }
+}

@@ -1,0 +1,5 @@
+[H[2Juser@host:~/project$ ls
+Cargo.toml  README.md  src
+user@host:~/project$ git status --short
+ M src/lib.rs
+user@host:~/project$[?25h

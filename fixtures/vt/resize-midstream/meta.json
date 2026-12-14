@@ -23,5 +23,14 @@
       "cols": 72,
       "rows": 18
     }
-  ]
+  ],
+  "watchdog": {
+    "agent": null,
+    "agent_version": null,
+    "synthetic": false,
+    "rule": null,
+    "variant": "pager",
+    "expect": null,
+    "signature": false
+  }
 }

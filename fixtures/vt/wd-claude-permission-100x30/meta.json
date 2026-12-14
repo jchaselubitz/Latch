@@ -1,0 +1,29 @@
+{
+  "name": "wd-claude-permission-100x30",
+  "description": "claude.permission prompt, live, at 100x30.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 944
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Dialog rows as the connector tests paint them (jsonl/tests.rs permission_dialog); footer wording not captured.",
+    "rule": "claude.permission",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.permission",
+      "rule_version": 1,
+      "category": "needs_input",
+      "kind": "permission"
+    },
+    "signature": true
+  }
+}

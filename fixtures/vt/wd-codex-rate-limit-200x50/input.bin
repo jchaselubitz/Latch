@@ -1,0 +1,14 @@
+[H[2J╭────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.177.3)                 │
+│                                            │
+│ model:     default        /model to change │
+│ directory: ~/project                       │
+╰────────────────────────────────────────────╯
+
+› fix the failing test
+
+■ You've hit your usage limit. Upgrade to Pro (https://example.invalid/pricing), or try again in 2 hours 5 minutes.
+
+› Ask Codex to do anything
+
+  100% context left · ? for shortcuts[?25h

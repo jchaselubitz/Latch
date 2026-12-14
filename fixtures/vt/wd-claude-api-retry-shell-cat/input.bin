@@ -1,0 +1,8 @@
+[H[2Juser@host:~/project$ cat prompt.txt
+❯ run the tests
+
+● I'll run the test suite.
+
+✶ Pondering… (12s · esc to interrupt)
+  ⎿  API Error (Connection error.) · Retrying in 4 seconds… (attempt 3/10)
+user@host:~/project$[?25h

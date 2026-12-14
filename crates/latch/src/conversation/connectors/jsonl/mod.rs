@@ -65,7 +65,8 @@ use redaction::{sanitize_part, sanitize_summary};
 use requests::{
     claude_permission_metadata, claude_question_metadata, permission_option_id, request_mutation,
 };
-use screen::{is_empty_composer, painted_request, visible_choices};
+pub(crate) use screen::{is_empty_composer, numbered_option};
+use screen::{painted_request, visible_choices};
 use source::read_bounded;
 use tool_outcome::{claude_tool_outcome, safe_tool_summary};
 
