@@ -131,9 +131,11 @@ async fn native_tls_ipv6_rejects_a_certificate_for_another_host() {
         let _ = acceptor.accept(tcp).await;
     });
     let url = format!("wss://[::1]:{}/v1/connect", address.port());
-    assert!(WssRecordIo::connect_with_test_ca(&url, "ipv6-admission", ca.as_bytes())
-        .await
-        .is_err());
+    assert!(
+        WssRecordIo::connect_with_test_ca(&url, "ipv6-admission", ca.as_bytes())
+            .await
+            .is_err()
+    );
     server.await.unwrap();
 }
 
