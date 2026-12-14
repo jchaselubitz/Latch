@@ -1,0 +1,27 @@
+{
+  "name": "codex-update-prompt",
+  "description": "Codex startup while a newer release exists: the full-screen 'Update available' prompt.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "codex"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 5308,
+    "agent_version": "0.177.3"
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": "0.177.3",
+    "synthetic": false,
+    "rule": null,
+    "variant": "known-gap",
+    "expect": null,
+    "signature": false,
+    "version_note": "Captured live in W14: shown before a hosted Codex session starts and waits for input. No rule reads it yet (W14 defect D6)."
+  }
+}

@@ -40,20 +40,23 @@ pub(super) static RULES: [&RuleMeta; 7] = [
 
 static WORKSPACE_TRUST: RuleMeta = RuleMeta {
     id: "claude.workspace_trust",
-    version: 1,
+    version: 2,
     agent: Agent::ClaudeCode,
     purpose: RulePurpose::Blocker {
         category: AttentionCategory::NeedsInput,
         kinds: &[AttentionKind::WorkspaceTrust],
     },
     prompt: "Startup workspace-trust dialog (\"Yes, I trust this folder\" / \"No, exit\")",
-    evidence: "Primary screen; exactly two numbered options with the ❯ pointer on one, \
-               option 1 \"Yes, I trust…\", option 2 \"No…\"; an \"Enter to confirm\" footer \
-               within two blank rows; the footer is the last content on the screen.",
+    evidence: "Primary screen; an \"Enter to confirm\" footer (any case) within two blank rows \
+               of the options, as the last content on the screen; and either exactly two numbered \
+               options with the ❯ pointer on one, option 1 \"Yes, I trust…\", option 2 \"No…\", \
+               or (2.1.346 and later) exactly two adjacent unnumbered, aligned options \"No, exit\" \
+               and \"Yes, I trust…\" in either order with the ❯ pointer on one, under an \
+               \"Accessing workspace:\" heading in the same dialog.",
     languages: EN,
     known_gaps: &[
         "Older trust dialogs (\"Do you trust the files in this folder?\" with \"Yes, proceed\") are not matched.",
-        "The captured fixture did not record the Claude Code version.",
+        "The first captured fixture did not record the Claude Code version; the unnumbered dialog is captured from 2.1.346.",
     ],
 };
 
@@ -216,22 +219,70 @@ fn workspace_trust(screen: &Screen<'_>) -> Option<Finding> {
     if screen.alternate_screen() {
         return None;
     }
-    let dialog = trailing_dialog(screen, POINTER, |row| {
+    let numbered = trailing_dialog(screen, POINTER, |row| {
         footer_has(row, &["Enter to confirm"])
-    })?;
-    let options = &dialog.options;
-    (options.labels.len() == 2
-        && options.label_starts_with(0, "Yes, I trust")
-        && options.label_starts_with(1, "No"))
-    .then(|| {
-        dialog_finding(
+    })
+    .filter(|dialog| {
+        let options = &dialog.options;
+        options.labels.len() == 2
+            && options.label_starts_with(0, "Yes, I trust")
+            && options.label_starts_with(1, "No")
+    });
+    if let Some(dialog) = numbered {
+        return Some(dialog_finding(
             &WORKSPACE_TRUST,
             &dialog,
-            options.start,
+            dialog.options.start,
             AttentionKind::WorkspaceTrust,
             None,
-        )
-    })
+        ));
+    }
+    unnumbered_workspace_trust(screen)
+}
+
+/// The 2.1.346 dialog: `❯ No, exit` above `  Yes, I trust this folder` (or
+/// the other way round), no numbers, a lowercase "enter to confirm" footer,
+/// and an "Accessing workspace:" heading inside the dialog's top rule.
+fn unnumbered_workspace_trust(screen: &Screen<'_>) -> Option<Finding> {
+    let rows = screen.rows();
+    let footer = screen.last_content()?;
+    if !footer_has(rows[footer].trim(), &["Enter to confirm"]) {
+        return None;
+    }
+    let second = prev_content(rows, footer)?;
+    if footer - second > 3 || second == 0 {
+        return None;
+    }
+    let first = second - 1;
+    let a = unnumbered_option(rows[first])?;
+    let b = unnumbered_option(rows[second])?;
+    let labels = [a.1, b.1];
+    let aligned = a.0 == b.0;
+    let one_pointer = a.2 != b.2;
+    let yes_and_no = (starts_with_ignore_case(labels[0], "Yes, I trust")
+        && starts_with_ignore_case(labels[1], "No"))
+        || (starts_with_ignore_case(labels[0], "No")
+            && starts_with_ignore_case(labels[1], "Yes, I trust"));
+    let headed = rows_above(rows, first, 12)
+        .any(|(_, row)| starts_with_ignore_case(row.trim(), "Accessing workspace:"));
+    (aligned && one_pointer && yes_and_no && headed)
+        .then(|| WORKSPACE_TRUST.finding(AttentionKind::WorkspaceTrust, first..footer + 1, None))
+}
+
+/// One unnumbered option row: the label's column, the label, and whether the
+/// ❯ pointer is on it.
+fn unnumbered_option(row: &str) -> Option<(usize, &str, bool)> {
+    let column = indent(row);
+    let trimmed = row.trim_start();
+    if let Some(rest) = trimmed.strip_prefix(POINTER) {
+        let gap = indent(rest);
+        let label = rest.trim();
+        return (gap > 0 && !label.is_empty()).then_some((column + 1 + gap, label, true));
+    }
+    if trimmed.is_empty() || trimmed.starts_with(['❯', '›', '>']) {
+        return None;
+    }
+    Some((column, trimmed.trim_end(), false))
 }
 
 fn permission(screen: &Screen<'_>) -> Option<Finding> {

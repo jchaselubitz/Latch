@@ -349,7 +349,7 @@ fn an_unviewed_blocking_prompt_is_observed_passively_within_five_seconds() {
     assert_eq!(evidence.category, AttentionCategory::NeedsInput);
     assert_eq!(evidence.kind, AttentionKind::WorkspaceTrust);
     assert_eq!(evidence.agent, Some(Agent::ClaudeCode));
-    assert_eq!(evidence.rule.map(|rule| rule.version), Some(1));
+    assert_eq!(evidence.rule.map(|rule| rule.version), Some(2));
     assert!(evidence.screen_hash.is_some());
 
     // Watched from creation: the creation notice, not the 10 s scan.

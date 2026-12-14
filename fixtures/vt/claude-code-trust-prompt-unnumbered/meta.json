@@ -1,0 +1,32 @@
+{
+  "name": "claude-code-trust-prompt-unnumbered",
+  "description": "Claude Code startup in an untrusted directory, the unnumbered dialog ('No, exit' first, lowercase 'enter to confirm'), first seen in 2.1.346.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 1264,
+    "agent_version": "2.1.346"
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.346",
+    "synthetic": false,
+    "rule": "claude.workspace_trust",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.workspace_trust",
+      "rule_version": 2,
+      "category": "needs_input",
+      "kind": "workspace_trust"
+    },
+    "signature": true,
+    "version_note": "Captured live on macOS in W14 from Claude Code 2.1.346: unnumbered options, 'No, exit' first."
+  }
+}

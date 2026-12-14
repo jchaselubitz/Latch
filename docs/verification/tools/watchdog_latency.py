@@ -56,7 +56,7 @@ SIMULATED = {
 # Text that shows the trust prompt is on screen, per agent.
 MARKERS = {
     "claude": ["trust this folder", "one you trust"],
-    "codex": ["trust the contents of this directory", "Do you trust"],
+    "codex": ["trust the contents of this directory", "Do you trust", "Trust this folder?"],
 }
 
 
@@ -160,8 +160,11 @@ class Lab:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
-def one_run(lab: Lab, agent: str, argv: list[str], timeout: float, capture: Path | None, index: int) -> dict:
+def one_run(lab: Lab, agent: str, argv: list[str], timeout: float, capture: Path | None, index: int,
+            git: bool = False) -> dict:
     folder = Path(tempfile.mkdtemp(prefix="untrusted-", dir="/tmp"))
+    if git:
+        subprocess.run(["git", "init", "-q", str(folder)], check=True)
     cursor = lab.cursor()
     launched = time.time()
     session = lab.create(argv, folder)
@@ -236,6 +239,11 @@ def main() -> None:
     parser.add_argument("--agent", choices=["claude", "codex"], required=True)
     parser.add_argument("--live", action="store_true", help="run the installed agent instead of a recorded screen")
     parser.add_argument("--agent-path", help="the agent executable for --live (default: found on PATH)")
+    parser.add_argument("--fixture", help="a fixtures/vt case to replay instead of the agent's default simulated screen")
+    parser.add_argument("--git", action="store_true",
+                        help="make each run folder a git repository (Codex asks about trust only there)")
+    parser.add_argument("--agent-arg", action="append", default=[],
+                        help="an argument for the live agent; repeat for more (e.g. -c check_for_update_on_startup=false for codex)")
     parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--timeout", type=float, default=15.0)
     parser.add_argument("--latch", type=Path, default=REPO / "target/release/latch")
@@ -254,16 +262,17 @@ def main() -> None:
     lab = Lab(args.latch.resolve(), args.latchd.resolve(), agent_path)
     try:
         if args.live:
-            argv = [agent_path]
+            argv = [agent_path, *args.agent_arg]
         else:
             script = lab.root / "bin" / args.agent
             script.parent.mkdir(parents=True, exist_ok=True)
-            script.write_text(f"#!/bin/sh\ncat '{SIMULATED[args.agent]}'\nexec sleep 600\n")
+            screen = REPO / "fixtures/vt" / args.fixture / "input.bin" if args.fixture else SIMULATED[args.agent]
+            script.write_text(f"#!/bin/sh\ncat '{screen}'\nexec sleep 600\n")
             script.chmod(0o755)
             argv = [str(script)]
         results = []
         for index in range(1, args.runs + 1):
-            result = one_run(lab, args.agent, argv, args.timeout, args.capture, index)
+            result = one_run(lab, args.agent, argv, args.timeout, args.capture, index, args.git)
             results.append(result)
             print(json.dumps(result), flush=True)
         paint = [r["paint_to_incident_s"] for r in results if "paint_to_incident_s" in r]

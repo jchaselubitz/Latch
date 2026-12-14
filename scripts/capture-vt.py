@@ -242,6 +242,19 @@ def agent_version(argv0: str):
     return match.group(0) if match else None
 
 
+def _fresh_dir(git: bool = False) -> str:
+    """A new empty directory no agent has seen, so it is untrusted.
+
+    Codex asks about trust only inside a git repository, so `git` makes one.
+    """
+    import tempfile
+
+    path = tempfile.mkdtemp(prefix="latch-vt-untrusted-", dir="/tmp")
+    if git:
+        subprocess.run(["git", "init", "-q", path], check=True)
+    return path
+
+
 def case_definitions():
     long_file = _scratch(
         "pager.txt",
@@ -326,6 +339,30 @@ def case_definitions():
             cwd="/tmp",
             seconds=10.0,
             note="Codex startup in an untrusted directory: the project-trust prompt (signed in).",
+        ),
+        "claude-code-trust-prompt-unnumbered": dict(
+            argv=["claude"],
+            cwd=_fresh_dir(),
+            seconds=8.0,
+            note=(
+                "Claude Code startup in an untrusted directory, the unnumbered dialog "
+                "('No, exit' first, lowercase 'enter to confirm'), first seen in 2.1.346."
+            ),
+        ),
+        "codex-trust-prompt-no-update-check": dict(
+            argv=["codex", "-c", "check_for_update_on_startup=false"],
+            cwd=_fresh_dir(git=True),
+            seconds=10.0,
+            note=(
+                "Codex startup in an untrusted git repository with the update check off: "
+                "the 'Folder access / Trust this folder?' prompt (0.177.3)."
+            ),
+        ),
+        "codex-update-prompt": dict(
+            argv=["codex"],
+            cwd=_fresh_dir(),
+            seconds=10.0,
+            note="Codex startup while a newer release exists: the full-screen 'Update available' prompt.",
         ),
         "codex-approval": dict(
             argv=["codex", "--ask-for-approval", "untrusted"],

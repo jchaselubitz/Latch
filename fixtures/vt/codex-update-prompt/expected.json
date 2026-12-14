@@ -1,0 +1,17 @@
+{
+  "description": "The 0.177.3 update prompt, drawn on the alternate screen with the cursor hidden and mouse reporting on.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "cursor": {
+    "visible": false
+  },
+  "contains": [
+    "Update available",
+    "1. Update now",
+    "2. Skip",
+    "enter continue · esc skip"
+  ]
+}

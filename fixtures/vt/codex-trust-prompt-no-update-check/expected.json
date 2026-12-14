@@ -1,0 +1,17 @@
+{
+  "description": "The 0.177.3 folder-trust dialog, drawn on the alternate screen with the cursor hidden.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "cursor": {
+    "visible": false
+  },
+  "contains": [
+    "Folder access",
+    "Trust this folder?",
+    "1. Trust and continue",
+    "enter continue · esc back"
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "name": "codex-trust-prompt-no-update-check",
+  "description": "Codex startup in an untrusted git repository with the update check off: the 'Folder access / Trust this folder?' prompt (0.177.3).",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "codex",
+      "-c",
+      "check_for_update_on_startup=false"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 5973,
+    "agent_version": "0.177.3"
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": "0.177.3",
+    "synthetic": false,
+    "rule": null,
+    "variant": "known-gap",
+    "expect": null,
+    "signature": false,
+    "version_note": "Captured live in W14 from a plain `codex` in a fresh git repository. Latch hosts Codex through its app-server, where this dialog is not shown, so no rule reads it yet."
+  }
+}

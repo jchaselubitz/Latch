@@ -14,13 +14,13 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
 
 | Rule | Agent | Category | Kinds | Versions covered by captured fixtures | Positives (captured / synthetic) | Negatives |
 | --- | --- | --- | --- | --- | --- | --- |
-| `claude.workspace_trust@1` | Claude Code | `needs_input` | `workspace_trust` | unrecorded | 1 / 3 | 3 |
+| `claude.workspace_trust@2` | Claude Code | `needs_input` | `workspace_trust` | 2.1.346, unrecorded | 2 / 3 | 3 |
 | `claude.permission@1` | Claude Code | `needs_input` | `permission` | none (synthetic only) | 0 / 3 | 4 |
 | `claude.rate_limit@1` | Claude Code | `rate_limited` | `rate_limit` | none (synthetic only) | 0 / 4 | 3 |
 | `claude.choice@1` | Claude Code | `needs_input` | `choice`, `confirmation` | none (synthetic only) | 0 / 4 | 3 |
 | `claude.login_required@1` | Claude Code | `sign_in_required` | `sign_in` | 2.1.221 | 1 / 2 | 3 |
 | `claude.api_retry@1` | Claude Code | `connection_problem` | `retrying` | none (synthetic only) | 0 / 3 | 3 |
-| `claude.signature@1` | Claude Code | signature | — | 2.1.221, unrecorded | 0 / 0 | 0 |
+| `claude.signature@1` | Claude Code | signature | — | 2.1.221, 2.1.346, unrecorded | 0 / 0 | 0 |
 | `codex.sign_in@1` | Codex | `sign_in_required` | `sign_in` | unrecorded | 1 / 3 | 3 |
 | `codex.project_trust@1` | Codex | `needs_input` | `workspace_trust` | none (synthetic only) | 0 / 3 | 3 |
 | `codex.approval@1` | Codex | `needs_input` | `permission` | none (synthetic only) | 0 / 3 | 4 |
@@ -30,19 +30,19 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
 
 ## Rules
 
-### `claude.workspace_trust@1`
+### `claude.workspace_trust@2`
 
 - **Agent:** Claude Code
 - **Prompt:** Startup workspace-trust dialog ("Yes, I trust this folder" / "No, exit")
-- **Required evidence:** Primary screen; exactly two numbered options with the ❯ pointer on one, option 1 "Yes, I trust…", option 2 "No…"; an "Enter to confirm" footer within two blank rows; the footer is the last content on the screen.
+- **Required evidence:** Primary screen; an "Enter to confirm" footer (any case) within two blank rows of the options, as the last content on the screen; and either exactly two numbered options with the ❯ pointer on one, option 1 "Yes, I trust…", option 2 "No…", or (2.1.346 and later) exactly two adjacent unnumbered, aligned options "No, exit" and "Yes, I trust…" in either order with the ❯ pointer on one, under an "Accessing workspace:" heading in the same dialog.
 - **Languages:** en
-- **Positive fixtures:** `claude-code-trust-prompt` (100x30, captured, version not recorded); `wd-claude-trust-100x30` (100x30, synthetic); `wd-claude-trust-200x50` (200x50, synthetic); `wd-claude-trust-80x24` (80x24, synthetic)
+- **Positive fixtures:** `claude-code-trust-prompt` (100x30, captured, version not recorded); `claude-code-trust-prompt-unnumbered` (100x30, captured, v2.1.346); `wd-claude-trust-100x30` (100x30, synthetic); `wd-claude-trust-200x50` (200x50, synthetic); `wd-claude-trust-80x24` (80x24, synthetic)
 - **Negative (quoted):** `wd-claude-trust-quoted` (100x30, synthetic)
 - **Negative (shell-cat):** `wd-claude-trust-shell-cat` (100x30, synthetic)
 - **Negative (stale):** `wd-claude-trust-stale` (100x30, synthetic)
 - **Known gaps:**
   - Older trust dialogs ("Do you trust the files in this folder?" with "Yes, proceed") are not matched.
-  - The captured fixture did not record the Claude Code version.
+  - The first captured fixture did not record the Claude Code version; the unnumbered dialog is captured from 2.1.346.
 
 ### `claude.permission@1`
 
@@ -123,7 +123,7 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
 - **Prompt:** The screen belongs to Claude Code
 - **Required evidence:** The empty composer frame (rule, ❯, rule, indented footer) is the last content, or a Claude Code blocker rule matches. The "Claude Code vX" banner supplies the version but never establishes the agent on its own.
 - **Languages:** en
-- **Screens it must recognise:** `claude-code-resize-alt-screen` (100x30, captured, v2.1.221); `claude-code-startup` (100x30, captured, v2.1.221); `claude-code-trust-prompt` (100x30, captured, version not recorded); `claude-code-turn` (100x30, captured, v2.1.221); `wd-claude-api-retry-100x30` (100x30, synthetic); `wd-claude-api-retry-200x50` (200x50, synthetic); `wd-claude-api-retry-80x24` (80x24, synthetic); `wd-claude-api-retry-quoted` (100x30, synthetic); `wd-claude-api-retry-stale` (100x30, synthetic); `wd-claude-choice-100x30` (100x30, synthetic); `wd-claude-choice-200x50` (200x50, synthetic); `wd-claude-choice-80x24` (80x24, synthetic); `wd-claude-choice-confirmation-100x30` (100x30, synthetic); `wd-claude-choice-quoted` (100x30, synthetic); `wd-claude-choice-stale` (100x30, synthetic); `wd-claude-login-200x50` (200x50, synthetic); `wd-claude-login-80x24` (80x24, synthetic); `wd-claude-login-quoted` (100x30, synthetic); `wd-claude-login-stale` (100x30, synthetic); `wd-claude-permission-100x30` (100x30, synthetic); `wd-claude-permission-200x50` (200x50, synthetic); `wd-claude-permission-80x24` (80x24, synthetic); `wd-claude-permission-quoted` (100x30, synthetic); `wd-claude-permission-stale` (100x30, synthetic); `wd-claude-rate-limit-100x30` (100x30, synthetic); `wd-claude-rate-limit-200x50` (200x50, synthetic); `wd-claude-rate-limit-80x24` (80x24, synthetic); `wd-claude-rate-limit-quoted` (100x30, synthetic); `wd-claude-rate-limit-result-100x30` (100x30, synthetic); `wd-claude-rate-limit-stale` (100x30, synthetic); `wd-claude-spinner` (100x30, synthetic); `wd-claude-trust-100x30` (100x30, synthetic); `wd-claude-trust-200x50` (200x50, synthetic); `wd-claude-trust-80x24` (80x24, synthetic); `wd-claude-trust-quoted` (100x30, synthetic); `wd-claude-trust-stale` (100x30, synthetic)
+- **Screens it must recognise:** `claude-code-resize-alt-screen` (100x30, captured, v2.1.221); `claude-code-startup` (100x30, captured, v2.1.221); `claude-code-trust-prompt` (100x30, captured, version not recorded); `claude-code-trust-prompt-unnumbered` (100x30, captured, v2.1.346); `claude-code-turn` (100x30, captured, v2.1.221); `wd-claude-api-retry-100x30` (100x30, synthetic); `wd-claude-api-retry-200x50` (200x50, synthetic); `wd-claude-api-retry-80x24` (80x24, synthetic); `wd-claude-api-retry-quoted` (100x30, synthetic); `wd-claude-api-retry-stale` (100x30, synthetic); `wd-claude-choice-100x30` (100x30, synthetic); `wd-claude-choice-200x50` (200x50, synthetic); `wd-claude-choice-80x24` (80x24, synthetic); `wd-claude-choice-confirmation-100x30` (100x30, synthetic); `wd-claude-choice-quoted` (100x30, synthetic); `wd-claude-choice-stale` (100x30, synthetic); `wd-claude-login-200x50` (200x50, synthetic); `wd-claude-login-80x24` (80x24, synthetic); `wd-claude-login-quoted` (100x30, synthetic); `wd-claude-login-stale` (100x30, synthetic); `wd-claude-permission-100x30` (100x30, synthetic); `wd-claude-permission-200x50` (200x50, synthetic); `wd-claude-permission-80x24` (80x24, synthetic); `wd-claude-permission-quoted` (100x30, synthetic); `wd-claude-permission-stale` (100x30, synthetic); `wd-claude-rate-limit-100x30` (100x30, synthetic); `wd-claude-rate-limit-200x50` (200x50, synthetic); `wd-claude-rate-limit-80x24` (80x24, synthetic); `wd-claude-rate-limit-quoted` (100x30, synthetic); `wd-claude-rate-limit-result-100x30` (100x30, synthetic); `wd-claude-rate-limit-stale` (100x30, synthetic); `wd-claude-spinner` (100x30, synthetic); `wd-claude-trust-100x30` (100x30, synthetic); `wd-claude-trust-200x50` (200x50, synthetic); `wd-claude-trust-80x24` (80x24, synthetic); `wd-claude-trust-quoted` (100x30, synthetic); `wd-claude-trust-stale` (100x30, synthetic)
 - **Known gaps:**
   - A composer holding a draft is not recognised.
 
@@ -214,6 +214,8 @@ Evaluated against every rule of both agents; no rule may match.
 - `bracketed-paste` (100x30, captured) — idle-shell
 - `claude-code-resize-alt-screen` (100x30, captured, v2.1.221) — idle-agent, Claude Code screen
 - `claude-code-startup` (100x30, captured, v2.1.221) — idle-agent, Claude Code screen
+- `codex-trust-prompt-no-update-check` (100x30, captured, v0.177.3) — known-gap, Codex screen
+- `codex-update-prompt` (100x30, captured, v0.177.3) — known-gap, Codex screen
 - `cursor-rewrite-progress` (100x30, captured) — spinner
 - `high-rate-output` (100x30, captured) — shell-output
 - `resize-midstream` (100x30, captured) — pager

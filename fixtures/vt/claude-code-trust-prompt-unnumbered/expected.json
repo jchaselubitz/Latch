@@ -1,0 +1,17 @@
+{
+  "description": "The 2.1.346 trust dialog is drawn on the primary screen with the cursor hidden; unnumbered options and a lowercase footer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": false,
+  "cursor": {
+    "visible": false
+  },
+  "contains": [
+    "Accessing workspace:",
+    "❯ No, exit",
+    "Yes, I trust this folder",
+    "enter to confirm · esc to cancel"
+  ]
+}
