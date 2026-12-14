@@ -1,0 +1,19 @@
+[H[2J╭────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.177.3)                 │
+│                                            │
+│ model:     default        /model to change │
+│ directory: ~/project                       │
+╰────────────────────────────────────────────╯
+
+› what does that prompt look like?
+
+• It looks like this:
+
+    › run the tests
+    
+    • Reconnecting... 2/5 (12s • esc to interrupt)
+    └ stream disconnected before completion: error sending request
+
+› Ask Codex to do anything
+
+  100% context left · ? for shortcuts[?25h

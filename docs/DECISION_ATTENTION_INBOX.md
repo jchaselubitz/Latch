@@ -1,6 +1,8 @@
 # Decision: the attention inbox keeps a derived local incident log
 
-**Status:** decided, contracts only. No store, route or command exists yet.
+**Status:** decided. The contracts and the store with its incident engine
+are implemented (`crates/latch/src/attention/`). The gateway routes and
+`latch attention` (objective coo:1513.0y72) read and manage it.
 **Date:** 2026-12-14
 **Mission:** coo:1513.yz0n
 **Scope:** `schemas/attention/v1/`, the future `~/.latch/attention/` store and
@@ -63,6 +65,28 @@ The numbers are plan defaults to tune, not product requirements.
 - The store stays entirely inside `~/.latch/attention/` (directory `0700`,
   files `0600`), so removing Latch needs no special case.
 
+### How D4 is implemented
+
+- The gateway owner (`latch serve` or the headless owner) starts the engine
+  next to the watchdog runtime (`watchdog::owner::start_in_owner`) unless
+  `attention.watchdog = "off"`; it is the only writer.
+- `state.json` is the commit point: a change is written there with the
+  events it produced listed as pending, then appended to `events.jsonl`.
+  Opening the store appends a pending event the journal lacks, drops a torn
+  final line, and deletes a temporary file a crash left before its rename.
+  An unreadable `state.json`, or a journal that is lost or corrupt in the
+  middle, starts a new store epoch, so every reader resyncs.
+- Blocker keys (rule ids, Hub request ids) are kept only as digests in the
+  occurrence counters; incidents and journal lines are contract records.
+- Pruning keeps an event past the age bound while an `active` or `failing`
+  destination's outbox cursor has not passed it; the 5,000-event count is a
+  hard cap. A reader whose cursor is before any removed event gets a gap.
+- `clear_history` also answers older cursors with a gap, because the events
+  it removed may include the `resolved` of an incident a reader holds open.
+- An `agent_stopped` incident of a session that ended stays open as its
+  terminal state and resolves as `expired` after 24 hours; every other open
+  incident of an ending session resolves as `session_exited`.
+
 ## Completion alerts (D3, accepted 2026-12-14)
 
 "Finished working" alerts stay a notification on the existing attention path.
@@ -95,8 +119,7 @@ and the Swift types from `apps/LatchMobile/Tools/generate-contract.py`.
 
 ## Sealed push payload, version 2 keys
 
-Documented here; no code that seals or opens a payload has changed. An incident
-alert adds three keys to the sealed object described in
+An incident alert adds three keys to the sealed object described in
 `crates/latch/src/cli/serve/attention/seal.rs`:
 
 | Key | Type | Meaning |
@@ -105,12 +128,19 @@ alert adds three keys to the sealed object described in
 | `c` | string | Incident category code. |
 | `x` | integer | Expiry, Unix seconds. A phone drops an alert past it. |
 
-**Not yet settled.** The phone shipped today
-(`apps/LatchMobile/Sources/LatchNotificationKit/AttentionPayload.swift`) refuses
-any `v` other than `1`, and any `k` other than `approval` or `completion`. It
-ignores keys it does not know. So a host that sends `"v": 2` leaves every
-current phone with the generic alert, which does not open the session. Adding
-`i`, `c` and `x` while keeping `"v": 1` and `"k": "approval"` avoids that. The
-phone-push objective must take this to the owner before it changes the version
-byte, and must recheck the longest payload against the phone's 2,048 hex
-character limit with the new keys in it.
+**Version byte (W8).** The phone shipped before incident alerts
+(`apps/LatchMobile/Sources/LatchNotificationKit/AttentionPayload.swift`)
+refused any `v` other than `1` and any `k` other than `approval` or
+`completion`, and ignores keys it does not know. So the Mac sends incident
+alerts with `"v": 1` and `"k": "approval"` plus `i`, `c` and `x`, under the
+unchanged HPKE `info` `latch-attention/v1`: a shipped phone opens them and
+shows its generic "Needs your input", a current phone words the alert from
+`c` and honours `x`. A current phone also accepts `"v": 2`, so the version
+byte (`seal::PAYLOAD_VERSION`) can move once the owner decides the shipped
+phones are gone. The longest incident payload stays within the phone's
+2,048 hex character limit (`seal::tests::the_largest_incident_alert_fits_the_phone_limit`).
+
+Only the incident id leaves the Mac in the clear, as `incidentId` on
+`POST /v1/attention`; the control plane uses it as `apns-collapse-id` and
+stores and logs nothing new. The category, session name and title travel
+only inside the sealed blob.

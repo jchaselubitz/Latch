@@ -95,9 +95,11 @@ private final class StubControlPlaneHostAPI: ControlPlaneHostAPI, @unchecked Sen
 
     var attention: [(String, String)] = []
     var sealedAttention: [String?] = []
-    func notifyAttention(deviceToken: String, clientDeviceID: String, eventID: String, sealed: String?) async throws -> Bool {
+    var incidentAttention: [String?] = []
+    func notifyAttention(deviceToken: String, clientDeviceID: String, eventID: String, sealed: String?, incidentID: String?) async throws -> Bool {
         attention.append((clientDeviceID, eventID))
         sealedAttention.append(sealed)
+        incidentAttention.append(incidentID)
         return true
     }
 }

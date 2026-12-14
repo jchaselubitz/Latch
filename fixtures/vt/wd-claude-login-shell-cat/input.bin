@@ -1,0 +1,7 @@
+[H[2Juser@host:~/project$ cat prompt.txt
+❯ fix the failing test
+
+● Login expired · Please run /login
+
+✻ Churned for 0s
+user@host:~/project$[?25h

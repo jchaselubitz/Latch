@@ -16,5 +16,14 @@
     "term": "xterm-256color",
     "platform": "linux",
     "bytes": 338894
+  },
+  "watchdog": {
+    "agent": null,
+    "agent_version": null,
+    "synthetic": false,
+    "rule": null,
+    "variant": "shell-output",
+    "expect": null,
+    "signature": false
   }
 }

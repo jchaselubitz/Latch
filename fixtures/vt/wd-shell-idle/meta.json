@@ -1,0 +1,24 @@
+{
+  "name": "wd-shell-idle",
+  "description": "An idle shell prompt: no rule matches.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 142
+  },
+  "watchdog": {
+    "agent": null,
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "A bash prompt.",
+    "rule": null,
+    "variant": "idle-shell",
+    "expect": null,
+    "signature": false
+  }
+}

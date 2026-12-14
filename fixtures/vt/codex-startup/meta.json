@@ -13,5 +13,20 @@
     "platform": "linux",
     "bytes": 12259
   },
-  "notes": "The recording machine has no Codex credentials, so startup lands on the sign-in screen. That screen is still a real full-viewport Codex paint and carries the sequences this suite exists to check."
+  "notes": "The recording machine has no Codex credentials, so startup lands on the sign-in screen. That screen is still a real full-viewport Codex paint and carries the sequences this suite exists to check.",
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": false,
+    "rule": "codex.sign_in",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.sign_in",
+      "rule_version": 1,
+      "category": "sign_in_required",
+      "kind": "sign_in"
+    },
+    "signature": true,
+    "version_note": "Captured from a live codex; the version was not recorded at capture time."
+  }
 }

@@ -27,6 +27,13 @@ public struct AttentionPayload: Decodable, Equatable, Sendable {
     public let appName: String?
     /// Background tasks a completed turn left running; nil when none were.
     public let backgroundTasks: UInt32?
+    /// Incident id (`inc_…`) of an incident alert; nil on a transition alert.
+    public let incidentID: String?
+    /// Incident category code (`needs_input`, `sign_in_required`, …) of an
+    /// incident alert. A code this build does not know reads as generic.
+    public let category: String?
+    /// Unix seconds after which the alert is stale and is not shown.
+    public let expiresAt: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case version = "v"
@@ -37,9 +44,12 @@ public struct AttentionPayload: Decodable, Equatable, Sendable {
         case requestKind = "r"
         case appName = "a"
         case backgroundTasks = "b"
+        case incidentID = "i"
+        case category = "c"
+        case expiresAt = "x"
     }
 
-    public init(sessionID: String, name: String, title: String?, kind: Kind, requestKind: String? = nil, appName: String? = nil, backgroundTasks: UInt32? = nil) {
+    public init(sessionID: String, name: String, title: String?, kind: Kind, requestKind: String? = nil, appName: String? = nil, backgroundTasks: UInt32? = nil, incidentID: String? = nil, category: String? = nil, expiresAt: UInt64? = nil) {
         self.sessionID = sessionID
         self.name = name
         self.title = title
@@ -47,11 +57,17 @@ public struct AttentionPayload: Decodable, Equatable, Sendable {
         self.requestKind = requestKind
         self.appName = appName
         self.backgroundTasks = backgroundTasks
+        self.incidentID = incidentID
+        self.category = category
+        self.expiresAt = expiresAt
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        guard try container.decode(Int.self, forKey: .version) == 1 else {
+        // Incident alerts add `i`, `c` and `x` and still say version 1 so the
+        // phones shipped before them open them too; version 2 is accepted
+        // for when the Mac moves the version byte.
+        guard Self.supportedVersions.contains(try container.decode(Int.self, forKey: .version)) else {
             throw AttentionPayloadError.unsupportedVersion
         }
         sessionID = try container.decode(String.self, forKey: .sessionID)
@@ -61,6 +77,18 @@ public struct AttentionPayload: Decodable, Equatable, Sendable {
         requestKind = try container.decodeIfPresent(String.self, forKey: .requestKind)
         appName = try container.decodeIfPresent(String.self, forKey: .appName)
         backgroundTasks = try? container.decodeIfPresent(UInt32.self, forKey: .backgroundTasks)
+        incidentID = try? container.decodeIfPresent(String.self, forKey: .incidentID)
+        category = try? container.decodeIfPresent(String.self, forKey: .category)
+        expiresAt = try? container.decodeIfPresent(UInt64.self, forKey: .expiresAt)
+    }
+
+    /// Payload versions this build opens.
+    public static let supportedVersions: Set<Int> = [1, 2]
+
+    /// Whether the alert is past its expiry at `now` (Unix seconds). An
+    /// alert without one never expires here.
+    public func isExpired(now: UInt64) -> Bool {
+        expiresAt.map { now >= $0 } ?? false
     }
 
     /// HPKE `info`, identical to the Mac's.

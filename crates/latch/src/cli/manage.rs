@@ -83,6 +83,7 @@ pub fn list(options: ListOptions) -> anyhow::Result<ListReport> {
                     .filter(|id| !id.trim().is_empty()),
             }),
             agent_phase: None,
+            attention: None,
         });
     }
     sessions.sort_by_key(|session| session.idle_ms);
@@ -533,6 +534,7 @@ pub fn capabilities() -> CapabilitiesReport {
                 AGENT_LAUNCH_EXTENSION.to_owned(),
                 CREATE_REQUEST_ID_EXTENSION.to_owned(),
                 "saved-chats".to_owned(),
+                crate::cli::attention::EXTENSION.to_owned(),
             ],
         },
     }

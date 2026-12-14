@@ -1,0 +1,83 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "connection-retries-exhausted",
+  "description": "Retries exhausted is alertable at once, before the 60 s threshold.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 1000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.api_retry",
+        "category": "connection_problem",
+        "kind": "retrying",
+        "retryAfterSeconds": 4
+      }
+    },
+    {
+      "at": 20000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.api_retry",
+        "category": "connection_problem",
+        "kind": "retries_exhausted",
+        "screen": "h3"
+      }
+    },
+    {
+      "at": 40000,
+      "phase": "idle"
+    },
+    {
+      "at": 50000,
+      "clear": {
+        "source": "screen",
+        "key": "claude.api_retry"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "waiting",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 20000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 50000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "status": "resolved",
+        "resolution": "resumed",
+        "kind": "retries_exhausted",
+        "summaryCode": "connection_retries_exhausted",
+        "humanAction": true
+      }
+    }
+  },
+  "mode": "on"
+}

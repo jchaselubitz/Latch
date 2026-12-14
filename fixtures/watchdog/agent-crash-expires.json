@@ -1,0 +1,56 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "agent-crash-expires",
+  "description": "An agent_stopped incident of an exited session ages out as expired history after 24 h.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 5000,
+      "exited": {
+        "status": 3
+      }
+    },
+    {
+      "at": 7000,
+      "tick": true
+    },
+    {
+      "at": 86405000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "agent_stopped",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 7000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "agent_stopped",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 86405000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "status": "resolved",
+        "resolution": "expired",
+        "kind": "exited_error"
+      }
+    }
+  },
+  "mode": "on"
+}

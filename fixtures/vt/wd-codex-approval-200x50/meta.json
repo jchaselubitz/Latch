@@ -1,0 +1,29 @@
+{
+  "name": "wd-codex-approval-200x50",
+  "description": "codex.approval prompt, live, at 200x50.",
+  "size": {
+    "cols": 200,
+    "rows": 50
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 897
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). Approval view wording not captured.",
+    "rule": "codex.approval",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.approval",
+      "rule_version": 1,
+      "category": "needs_input",
+      "kind": "permission"
+    },
+    "signature": true
+  }
+}

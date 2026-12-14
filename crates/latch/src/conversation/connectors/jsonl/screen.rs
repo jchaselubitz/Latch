@@ -103,7 +103,7 @@ impl JsonlConnector {
     }
 }
 
-pub(super) fn is_empty_composer(connector: &str, line: &str) -> bool {
+pub(crate) fn is_empty_composer(connector: &str, line: &str) -> bool {
     if connector == "cursor" {
         return super::cursor::is_empty_composer(line);
     }
@@ -181,18 +181,25 @@ fn visible_choices_with_keys(screen: &str, prompt: &str) -> Vec<(String, String)
         .iter()
         .copied()
         .filter_map(|line| {
-            let line = line
-                .trim_start()
-                .trim_start_matches(['❯', '>'])
-                .trim_start();
-            let (number, label) = line.split_once('.')?;
-            let number = number.trim();
-            let label = label.trim();
-            (!label.is_empty()
-                && matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
-            .then(|| (number.to_owned(), label.to_owned()))
+            let (number, label) = numbered_option(line)?;
+            Some((number.to_owned(), label.to_owned()))
         })
         .collect()
+}
+
+/// One numbered decision row of an agent dialog, `❯ 1. Yes` or `  2. No`:
+/// its single-digit key and its label. The selection pointer, if any, is
+/// skipped; callers that need to know where it was look for it themselves.
+pub(crate) fn numbered_option(line: &str) -> Option<(&str, &str)> {
+    let line = line
+        .trim_start()
+        .trim_start_matches(['❯', '>'])
+        .trim_start();
+    let (number, label) = line.split_once('.')?;
+    let number = number.trim();
+    let label = label.trim();
+    (!label.is_empty() && matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+        .then_some((number, label))
 }
 
 pub(super) fn visible_choices(screen: &str, prompt: &str) -> Vec<String> {

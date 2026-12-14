@@ -427,6 +427,161 @@ Conversation Hub own ordering, pending requests, and action durability. Do not
 parse Codex or Claude transcripts, synthesize a second event stream, or send
 terminal input to imitate conversation actions.
 
+### Attention incidents
+
+When a session needs a person (a trust or permission prompt, a sign-in, a rate
+limit, a dropped connection, a stopped agent, a possible stall) the watchdog
+records an incident. Check `features.attention` in `GET /v2/capabilities`
+(major version `1`; absent when the watchdog is off) and the optional
+`attention` object on `GET /v2/sessions` rows (the most urgent open incident of
+that session). The contract is `schemas/attention/v1/`; the grants follow the
+rest of the gateway.
+
+| Route | Grant | Answer |
+| --- | --- | --- |
+| `GET /v2/attention` (`status`, `category`, `urgency`, `sessionRef`: comma-separated) | Observe | `attention-list` (`latch.attention.list/1`) |
+| `GET /v2/attention/{id}` | Observe | `attention-incident` (the bare incident) |
+| `GET /v2/attention/history` (`page`, `limit`) | Observe | `attention-history` |
+| `GET /v2/attention/events` (`after`, `limit`, `wait`) | Observe | `attention-snapshot` schema: events after the cursor, or `gap: true` with a snapshot |
+| `GET /v2/attention/preferences` | Observe | `attention-preferences` |
+| `POST /v2/attention/{id}/acknowledge` (`{"note"?}`) | Interact | the incident; never resolves it |
+| `PUT /v2/attention/preferences` | Control | the stored preferences |
+| `PUT /v2/attention/sessions/{session}/mute` (`{"muted": bool}`) | Control | the stored preferences |
+| `PUT /v2/attention/sessions/{session}/watch` (`{"agent": "claude"\|"codex"\|null}`) | Control | the stored preferences |
+| `POST /v2/attention/clear` (`{"scope": "history"\|"all"}`) | Control | `latch.attention.clear/1` counts |
+
+A device with a lower grant gets `403` and no body of the resource; a revoked
+device is refused at the Remote Link proxy and an open event stream is closed
+within a second. The routes answer `503 attention_unavailable` when the
+watchdog is off.
+
+Events are read by cursor (`<storeEpoch>:<seq>`, opaque). Take `asOf` from a
+list or `cursor` from an event, and ask for `events?after=<cursor>`. With
+`wait=<seconds>` (at most 30) the request is a long poll that answers when an
+event arrives, a gap is detected or the time is up. When the cursor is from
+another epoch or older than retention the answer is `gap: true`,
+`gapReason` (`epoch_changed` or `cursor_expired`) and a `snapshot` of the open
+incidents: replace what you hold with it. This cursor is the one documented
+exception to the rule that clients keep none; conversation clients still take
+server-first state. The same reads exist offline as `latch attention` (see
+[the CLI](CLI.md#attention-inbox)).
+
+**What the store keeps.** Incidents and their journal live under
+`~/.latch/attention/` (directory `0700`, files `0600`), written only by the
+gateway owner. Open incidents are capped at 200; resolved history keeps 500
+incidents or 30 days; the journal keeps 5,000 events or 30 days (an event an
+active destination has not been sent is kept up to the hard caps). Records hold
+codes and ids only: no screen text, directory, command or transcript content.
+Remove it with `latch attention clear --history` (resolved incidents and their
+events; open incidents stay) or `latch attention clear --all` (everything,
+under a new store epoch; a blocker still on screen appears again as a new
+incident). Both work with or without a running owner and, through a gateway,
+need Control. Deleting `~/.latch/attention/` by hand while an owner runs is not
+supported.
+
+### Attention for assistants (MCP)
+
+Latch serves the attention inbox to MCP clients, so an assistant can see that a
+session is blocked and say so. It is metadata only: categories, codes,
+timestamps and session ids. No tool returns screen text, directories, commands,
+session names or transcript content, and no tool reads or drives a terminal.
+The protocol revision is MCP `2025-11-25` (`2025-06-18` is also accepted at
+`initialize`); the stateless `2026-07-28` revision is not implemented.
+
+**1. Create a destination for the client.** Every MCP client is one
+destination record, created explicitly. It starts with no grants; give only
+what it needs, and limit it to the sessions it should see:
+
+```bash
+latch attention destinations add --kind mcp --observe --all-sessions
+latch attention destinations add --kind mcp --observe --manage --session ses_0123abc
+```
+
+| Grant | Flag | Allows |
+| --- | --- | --- |
+| `observeIncidents` | `--observe` | `list_attention`, `get_attention`, `get_attention_history`, `get_attention_events`, `list_sessions` |
+| `manageIncidents` | `--manage` | `acknowledge_attention` |
+| `inspectTerminal`, `controlSession` | none | reserved, always `false`; no tool implements them |
+
+The command prints the destination id (`dst_...`) and a bearer token. The token
+is shown once; Latch keeps only its SHA-256 digest
+(`~/.latch/attention/mcp/<id>.sha256`, `0600`). `latch attention destinations
+list|show|pause|resume|revoke` manage the records. Pausing makes every request
+fail with `destination_paused` until `resume`; revoking deletes the token and is
+final. Both apply to the next request.
+
+**2a. A local client (stdio).** Point the MCP host at `latch mcp`:
+
+```json
+{
+  "mcpServers": {
+    "latch-attention": {
+      "command": "latch",
+      "args": ["mcp", "--destination", "dst_..."]
+    }
+  }
+}
+```
+
+The process runs as you, so it needs no token, but it still acts as that
+destination: its grants and session filter apply. Each request reaches the
+store the way `latch attention` does (the running owner's socket, or, with no
+owner, the gateway lock for that one request), so it never holds the lock
+while waiting.
+
+**2b. A client over HTTP (loopback).** Set a port and restart the gateway owner
+(`latch serve`, or the background owner `latch` starts while sessions run):
+
+```bash
+latch config attention.mcp_http_port 4620
+```
+
+The owner then serves Streamable HTTP on `http://127.0.0.1:4620/mcp` only (the
+URL is also written to `~/.latch/watchdog/mcp-http.json`). Every request needs
+`Authorization: Bearer <token>`; a missing, wrong or revoked token is `401`. A
+browser `Origin` that is not loopback is `403`. Each POST carries one JSON-RPC
+message and gets one `application/json` answer; there is no SSE stream, no
+`GET` stream and no `MCP-Session-Id`. The endpoint lives as long as the owner:
+the background owner exits a while after the last session ends, and the
+endpoint with it.
+
+To reach it from an assistant that runs elsewhere (Dot, through OpenAI Secure
+MCP Tunnel), run the tunnel's client on this Mac pointed at that loopback URL,
+configured to send the bearer token. Latch opens no listener beyond loopback.
+
+**Tools.**
+
+| Tool | Grant | Arguments | Answer (`structuredContent`, also as JSON text) |
+| --- | --- | --- | --- |
+| `list_attention` | observe | `status` (`open`\|`resolved`), `categories[]`, `urgencies[]`, `sessions[]` | `latch.attention.list/1` |
+| `get_attention` | observe | `incidentId` | the incident (`attention-incident`) |
+| `get_attention_history` | observe | `page`, `limit` (1–100) | `latch.attention.history/1` |
+| `get_attention_events` | observe | `after` (a cursor), `limit` (1–100) | `attention-snapshot` schema: events after the cursor, or `gap: true` with a snapshot |
+| `list_sessions` | observe | none | `latch.mcp.sessions/1`: per session `sessionRef`, `coverage`, `reason`, `openIncidents`, `attention` (the most urgent open incident) |
+| `acknowledge_attention` | manage | `incidentId` | the incident; without observe, `latch.mcp.acknowledged/1` (`incidentId`, `acknowledged`) |
+
+The read tools are annotated `readOnlyHint: true`. A tool whose grant the
+destination lacks is not listed and is refused if called. An incident outside
+the destination's session filter reads exactly like one that does not exist.
+
+`acknowledge_attention` records the destination as an `agent` with the note
+`investigating`. Every inbox shows it (`latch attention show`, the gateway,
+Desktop, Mobile). It never resolves the incident, never answers or approves
+the prompt, and never silences the person's own alerts: only the person can
+answer a prompt in the terminal.
+
+**Errors.** Access problems are JSON-RPC errors with code `-32001` and
+`error.data.code`: `destination_not_found`, `destination_paused`,
+`destination_revoked`, `grant_required` (with `error.data.grant`),
+`rate_limited` (120 tool calls a minute per destination), `watchdog_off`
+(`attention.watchdog = "off"`: nothing is read or written) and
+`owner_unavailable`. Bad arguments and unknown incidents are tool results with
+`isError: true` (`invalid_arguments`, `not_found`, `already_resolved`,
+`invalid_cursor`). Messages are limited to 64 KiB; batches are refused.
+
+Event subscriptions (MCP Events) and webhooks are not part of this server yet;
+an MCP destination's `eventTypes` filter is empty, so nothing is pushed to it.
+
 ## Overlord-specific notes
 
 For Overlord, set `display.source.kind` to `overlord` and use the Overlord run

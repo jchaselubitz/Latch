@@ -19,5 +19,15 @@
       "cols": 72,
       "rows": 20
     }
-  ]
+  ],
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.221",
+    "synthetic": false,
+    "rule": null,
+    "variant": "idle-agent",
+    "expect": null,
+    "signature": true,
+    "version_note": "Read from the recorded startup banner."
+  }
 }

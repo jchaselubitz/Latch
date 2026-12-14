@@ -1,0 +1,29 @@
+{
+  "name": "wd-codex-stream-retry-100x30",
+  "description": "codex.stream_retry prompt, live, at 100x30.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 716
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). Reconnecting status wording not captured.",
+    "rule": "codex.stream_retry",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.stream_retry",
+      "rule_version": 1,
+      "category": "connection_problem",
+      "kind": "retrying"
+    },
+    "signature": true
+  }
+}

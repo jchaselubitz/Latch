@@ -506,6 +506,24 @@ impl ConversationHub {
         });
         Ok(true)
     }
+    /// Claims the observer for a session only when none runs. Unlike
+    /// [`Self::request_observation`] it never wakes a running observer, so a
+    /// periodic caller does not turn into a periodic refresh.
+    pub fn claim_observation(&self, id: &ConversationId) -> Result<bool> {
+        let mut hub = self.inner.lock().expect("hub poisoned");
+        let actor = hub
+            .sessions
+            .get_mut(id)
+            .ok_or_else(|| anyhow::anyhow!("unknown conversation"))?;
+        if actor.observation.is_some() {
+            return Ok(false);
+        }
+        actor.observation = Some(Observation {
+            wake: Arc::new(ObservationWake::new()?),
+            refresh_pending: false,
+        });
+        Ok(true)
+    }
     pub fn release_observation(&self, id: &ConversationId) {
         if let Ok(mut hub) = self.inner.lock() {
             if let Some(actor) = hub.sessions.get_mut(id) {

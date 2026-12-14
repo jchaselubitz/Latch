@@ -1,0 +1,1121 @@
+//! The watchdog runtime against the real `latchd`.
+//!
+//! Sessions run scripted fake agents that replay recorded or synthetic PTY
+//! bytes from `fixtures/vt/` and then block. They are not live agents: what
+//! these tests prove is that the runtime reads an unviewed session passively
+//! and reports what the screen rules find, not that a given agent version
+//! still draws its prompts that way (`docs/WATCHDOG_COVERAGE.md`).
+//!
+//! Needs a built daemon, like the kernel parity suite:
+//!
+//! ```text
+//! cargo build -p latchd && cargo test -p latch --test watchdog_runtime -- --test-threads=1
+//! ```
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use latch::attention::contract::{
+    AttentionCategory, AttentionCoverage, AttentionCoverageReason, AttentionKind,
+    AttentionObservation, AttentionSource,
+};
+use latch::session::paths::LatchHome;
+use latch::watchdog::rules::Agent;
+use latch::watchdog::{
+    ClearReason, Runtime, RuntimeConfig, UnwatchReason, WatchChange, WatchEvent,
+};
+use serde_json::{json, Value};
+use tokio::sync::broadcast::{self, error::TryRecvError};
+
+const TRUST_RULE: &str = "claude.workspace_trust";
+const TRUST_TEXT: &str = "Yes, I trust this folder";
+
+/// The suite measures latency and holds real PTYs: one case at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root")
+}
+
+fn daemon_binary() -> PathBuf {
+    let path = std::env::var_os("LATCH_E2E_LATCHD_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_BIN_EXE_latch"))
+                .parent()
+                .expect("latch test binary has a parent")
+                .join("latchd")
+        });
+    fs::canonicalize(&path).unwrap_or_else(|error| {
+        panic!(
+            "latchd binary {} is unavailable: {error}; run `cargo build -p latchd` or set LATCH_E2E_LATCHD_BIN",
+            path.display()
+        )
+    })
+}
+
+fn trust_fixture() -> PathBuf {
+    repo_root().join("fixtures/vt/claude-code-trust-prompt/input.bin")
+}
+
+struct Harness {
+    temp: tempfile::TempDir,
+    home: PathBuf,
+    daemon: PathBuf,
+}
+
+impl Harness {
+    /// A fresh Latch root. `watchdog` decides whether `latch create` may
+    /// start a headless owner (decision D1); cases that run their own
+    /// runtime in-process turn it off so there is exactly one watcher.
+    fn new(watchdog: bool) -> Self {
+        let temp = tempfile::Builder::new()
+            .prefix("latch-wd-")
+            .tempdir_in("/tmp")
+            .expect("temp dir");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+        if !watchdog {
+            fs::write(home.join("config.toml"), "attention.watchdog = \"off\"\n").unwrap();
+        }
+        Self {
+            temp,
+            home,
+            daemon: daemon_binary(),
+        }
+    }
+
+    fn latch_home(&self) -> LatchHome {
+        LatchHome::new(&self.home)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_latch"));
+        command
+            .env("LATCH_HOME", &self.home)
+            .env("LATCH_LATCHD_BIN", &self.daemon)
+            .env("LATCHD_SOCKET_DIR", self.temp.path().join("s"))
+            // A headless owner started by these commands leaves soon after
+            // its last session (debug builds only).
+            .env("LATCH_WATCHDOG_OWNER_IDLE_MS", "1500")
+            .env_remove("LATCH_SESSION_ID")
+            .env_remove("TMUX");
+        command
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.temp.path().join(name)
+    }
+
+    /// A fake Claude Code: an executable named `claude` that paints the
+    /// recorded trust prompt and then blocks reading its terminal, copying
+    /// anything it receives to `input.log`.
+    fn fake_claude(&self) -> PathBuf {
+        let bin = self.path("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("claude");
+        if script.is_file() {
+            return script;
+        }
+        fs::write(
+            &script,
+            "#!/bin/sh\ncat \"$LATCH_TEST_FIXTURE\"\nstty raw -echo 2>/dev/null\nexec cat > \"$LATCH_TEST_INPUT_LOG\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    fn create(&self, argv: &[&str], cols: u16, rows: u16) -> String {
+        let manifest = json!({
+            "format_version": 1,
+            "launch": {
+                "argv": argv,
+                "cwd": self.temp.path(),
+                "env": {
+                    "LATCH_TEST_FIXTURE": trust_fixture(),
+                    "LATCH_TEST_INPUT_LOG": self.path("input.log"),
+                },
+                "inherit_env": true,
+                "size": {"cols": cols, "rows": rows},
+            },
+            "display": {"name": "watchdog", "source": {"kind": "test"}}
+        });
+        let mut child = self
+            .command()
+            .args(["create", "--manifest-file", "-", "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn latch create");
+        serde_json::to_writer(child.stdin.take().unwrap(), &manifest).unwrap();
+        let output = child.wait_with_output().expect("wait for create");
+        assert_success(&output);
+        let created: Value = serde_json::from_slice(&output.stdout).expect("create JSON");
+        created["session"]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn create_fake_claude(&self) -> String {
+        let claude = self.fake_claude();
+        self.create(&[claude.to_str().unwrap()], 100, 30)
+    }
+
+    fn record(&self, id: &str) -> latchd::paths::KernelRecord {
+        latchd::paths::KernelRecord::read(&self.home.join("sessions").join(id))
+            .expect("kernel record")
+            .expect("kernel record present")
+    }
+
+    fn stat(&self, id: &str) -> latchd::protocol::Stat {
+        latchd::client::stat(&self.record(id).socket).expect("stat")
+    }
+
+    fn visible(&self, id: &str) -> String {
+        latchd::client::call(
+            &self.record(id).socket,
+            &latchd::protocol::Request::Snapshot {
+                format: latchd::protocol::SnapshotFormat::Text,
+                scrollback_lines: 0,
+            },
+        )
+        .ok()
+        .and_then(|reply| reply.text)
+        .unwrap_or_default()
+    }
+
+    /// When the prompt was first on screen, polled every 5 ms.
+    fn wait_painted(&self, id: &str) -> Instant {
+        wait_until(
+            || self.visible(id).contains(TRUST_TEXT),
+            "the fake agent never painted the trust prompt",
+            Duration::from_secs(5),
+        );
+        Instant::now()
+    }
+
+    fn stop(&self, id: &str) {
+        let _ = self
+            .command()
+            .args(["stop", id, "--force"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    fn remove_all(&self) {
+        for entry in fs::read_dir(self.home.join("sessions"))
+            .into_iter()
+            .flatten()
+        {
+            let Ok(entry) = entry else { continue };
+            let _ = self
+                .command()
+                .args(["remove", entry.file_name().to_str().unwrap(), "--force"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    fn runtime(&self) -> Runtime {
+        Runtime::start(RuntimeConfig::new(self.latch_home()), None).expect("runtime starts")
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.remove_all();
+    }
+}
+
+/// Everything a receiver has seen, with waiting helpers.
+struct Stream {
+    receiver: broadcast::Receiver<WatchEvent>,
+    seen: Vec<WatchEvent>,
+}
+
+impl Stream {
+    fn of(runtime: &Runtime) -> Self {
+        Self {
+            receiver: runtime.handle().subscribe().0,
+            seen: Vec::new(),
+        }
+    }
+
+    fn drain(&mut self) {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(event) => self.seen.push(event),
+                Err(TryRecvError::Lagged(skipped)) => panic!("stream lagged by {skipped}"),
+                Err(TryRecvError::Empty | TryRecvError::Closed) => return,
+            }
+        }
+    }
+
+    /// Waits for the first new event matching `want`; returns it and when it
+    /// arrived.
+    fn wait(
+        &mut self,
+        within: Duration,
+        mut want: impl FnMut(&WatchEvent) -> bool,
+    ) -> Option<(WatchEvent, Instant)> {
+        let deadline = Instant::now() + within;
+        let mut checked = self.seen.len();
+        loop {
+            self.drain();
+            if let Some(found) = self.seen[checked..].iter().find(|event| want(event)) {
+                return Some((found.clone(), Instant::now()));
+            }
+            checked = self.seen.len();
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn for_session<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a WatchChange> {
+        self.seen
+            .iter()
+            .filter(move |event| event.session == session)
+            .map(|event| &event.change)
+    }
+}
+
+fn observed<'a>(session: &'a str, rule: &'static str) -> impl Fn(&WatchEvent) -> bool + 'a {
+    move |event| {
+        event.session == session
+            && matches!(&event.change, WatchChange::Observed { evidence }
+                if evidence.source == AttentionSource::Screen && evidence.key == rule)
+    }
+}
+
+fn assert_success(output: &Output) {
+    assert!(
+        output.status.success(),
+        "command failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn wait_until(mut predicate: impl FnMut() -> bool, message: &str, within: Duration) {
+    let deadline = Instant::now() + within;
+    while !predicate() {
+        assert!(Instant::now() < deadline, "{message}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The central claim: a session started with no viewer, showing a blocking
+/// prompt, produces one confirmed observation within five seconds, with no
+/// surface ever attached, no input sent and the PTY size untouched.
+#[test]
+fn an_unviewed_blocking_prompt_is_observed_passively_within_five_seconds() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    let id = harness.create_fake_claude();
+    let painted = harness.wait_painted(&id);
+
+    let (event, at) = stream
+        .wait(Duration::from_secs(5), observed(&id, TRUST_RULE))
+        .expect("no confirmed observation within 5 s of the prompt being painted");
+    let latency = at.saturating_duration_since(painted);
+    eprintln!(
+        "watchdog latency, prompt on screen -> confirmed observation: {} ms",
+        latency.as_millis()
+    );
+    let WatchChange::Observed { evidence } = event.change else {
+        unreachable!()
+    };
+    assert_eq!(evidence.category, AttentionCategory::NeedsInput);
+    assert_eq!(evidence.kind, AttentionKind::WorkspaceTrust);
+    assert_eq!(evidence.agent, Some(Agent::ClaudeCode));
+    assert_eq!(evidence.rule.map(|rule| rule.version), Some(1));
+    assert!(evidence.screen_hash.is_some());
+
+    // Watched from creation: the creation notice, not the 10 s scan.
+    let watching = stream
+        .for_session(&id)
+        .find_map(|change| match change {
+            WatchChange::Watching { coverage } => Some(*coverage),
+            _ => None,
+        })
+        .expect("a watching event");
+    assert_eq!(watching.coverage, AttentionCoverage::Limited);
+    assert_eq!(watching.reason, Some(AttentionCoverageReason::ScreenOnly));
+
+    // Two more evaluation periods: still one observation, nothing cleared.
+    thread::sleep(Duration::from_secs(3));
+    stream.drain();
+    let observations = stream
+        .for_session(&id)
+        .filter(|change| matches!(change, WatchChange::Observed { .. }))
+        .count();
+    assert_eq!(observations, 1, "{:#?}", stream.seen);
+    assert!(!stream
+        .for_session(&id)
+        .any(|change| matches!(change, WatchChange::Cleared { .. })));
+
+    let stat = harness.stat(&id);
+    assert_eq!(stat.surface_attaches, 0, "the watchdog took the surface");
+    assert_eq!(stat.bytes_to_surfaces, 0);
+    assert!(!stat.attached);
+    assert_eq!((stat.cols, stat.rows), (100, 30), "the PTY was resized");
+    assert_eq!(
+        fs::read(harness.path("input.log")).unwrap_or_default(),
+        b"",
+        "input reached the agent"
+    );
+    let view = runtime
+        .handle()
+        .sessions()
+        .into_iter()
+        .find(|view| view.session == id)
+        .expect("session view");
+    assert_eq!(view.evidence.len(), 1);
+    assert_eq!(view.observation, AttentionObservation::Live);
+
+    // Session end clears the evidence and ends the watch.
+    harness.stop(&id);
+    stream
+        .wait(Duration::from_secs(5), |event| {
+            event.session == id
+                && matches!(
+                    event.change,
+                    WatchChange::Unwatched {
+                        reason: UnwatchReason::Exited
+                    }
+                )
+        })
+        .expect("the exit was reported");
+    let changes: Vec<_> = stream.for_session(&id).cloned().collect();
+    assert!(changes
+        .iter()
+        .any(|change| matches!(change, WatchChange::Exited { .. })));
+    assert!(changes.iter().any(|change| matches!(
+        change,
+        WatchChange::Cleared { key, reason: ClearReason::SessionExited, .. } if key == TRUST_RULE
+    )));
+    runtime.stop();
+}
+
+#[test]
+fn a_session_running_before_the_runtime_starts_is_found_and_observed() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let id = harness.create_fake_claude();
+    harness.wait_painted(&id);
+    let started = Instant::now();
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    stream
+        .wait(Duration::from_secs(5), observed(&id, TRUST_RULE))
+        .expect("an already running session was not observed");
+    eprintln!(
+        "watchdog latency, runtime start -> confirmed observation of a running session: {} ms",
+        started.elapsed().as_millis()
+    );
+    assert_eq!(harness.stat(&id).surface_attaches, 0);
+    runtime.stop();
+}
+
+/// A person viewing the session, and a phone viewer that connects and drops
+/// away, take and release the surface while the prompt stays up. The
+/// observation stands, nothing is cleared, and every attach the kernel
+/// counts is the viewers' own.
+#[test]
+fn viewers_attaching_and_detaching_do_not_disturb_the_observation() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    let id = harness.create_fake_claude();
+    stream
+        .wait(Duration::from_secs(6), observed(&id, TRUST_RULE))
+        .expect("observed before viewers arrive");
+    let socket = harness.record(&id).socket;
+
+    // A desktop viewer at the session's own size, then a phone at its size,
+    // which steals the surface and then disconnects without a goodbye.
+    let desktop = latchd::client::attach(&socket, 100, 30).expect("desktop attach");
+    thread::sleep(Duration::from_millis(2500));
+    let phone = latchd::client::attach(&socket, 60, 30).expect("phone attach");
+    thread::sleep(Duration::from_millis(2500));
+    drop(phone);
+    drop(desktop);
+    thread::sleep(Duration::from_secs(3));
+    stream.drain();
+
+    assert!(
+        !stream.for_session(&id).any(|change| matches!(
+            change,
+            WatchChange::Cleared { .. } | WatchChange::Observation { .. }
+        )),
+        "{:#?}",
+        stream.seen
+    );
+    let view = runtime
+        .handle()
+        .sessions()
+        .into_iter()
+        .find(|view| view.session == id)
+        .unwrap();
+    assert_eq!(view.evidence.len(), 1);
+    assert_eq!(view.evidence[0].key, TRUST_RULE);
+    assert_eq!(
+        harness.stat(&id).surface_attaches,
+        2,
+        "only the two viewers attached"
+    );
+    runtime.stop();
+}
+
+/// The owner restarts: the new runtime rechecks the session from scratch and
+/// reports the same prompt under the same key, confirmed again.
+#[test]
+fn an_owner_restart_rechecks_and_reports_the_same_prompt_again() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let first = harness.runtime();
+    let mut before = Stream::of(&first);
+    let id = harness.create_fake_claude();
+    let (first_seen, _) = before
+        .wait(Duration::from_secs(6), observed(&id, TRUST_RULE))
+        .expect("first owner observed it");
+    first.stop();
+    before.drain();
+    assert!(before.for_session(&id).any(|change| matches!(
+        change,
+        WatchChange::Unwatched {
+            reason: UnwatchReason::Stopped
+        }
+    )));
+
+    let restarted = Instant::now();
+    let second = harness.runtime();
+    let mut after = Stream::of(&second);
+    let (second_seen, _) = after
+        .wait(Duration::from_secs(5), observed(&id, TRUST_RULE))
+        .expect("the restarted owner observed it again");
+    eprintln!(
+        "watchdog latency, owner restart -> confirmed observation: {} ms",
+        restarted.elapsed().as_millis()
+    );
+    let (WatchChange::Observed { evidence: a }, WatchChange::Observed { evidence: b }) =
+        (first_seen.change, second_seen.change)
+    else {
+        unreachable!()
+    };
+    assert_eq!((a.source, &a.key), (b.source, &b.key));
+    assert_eq!(a.screen_hash, b.screen_hash);
+    assert_eq!(harness.stat(&id).surface_attaches, 0);
+    second.stop();
+}
+
+/// `latch stop` tells the owner before it signals the session, so the
+/// incident engine can tell a stop requested through Latch from a crash.
+#[test]
+fn a_stop_through_latch_is_announced_before_the_exit() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    let id = harness.create_fake_claude();
+    stream
+        .wait(Duration::from_secs(6), observed(&id, TRUST_RULE))
+        .expect("observed");
+    // Created with the watchdog off so no headless owner competes for the
+    // owner socket; `latch stop` sends its notice only when it is on.
+    fs::write(
+        harness.home.join("config.toml"),
+        "attention.watchdog = \"shadow\"\n",
+    )
+    .unwrap();
+    assert_success(&harness.command().args(["stop", &id]).output().unwrap());
+    stream
+        .wait(Duration::from_secs(10), |event| {
+            event.session == id && matches!(event.change, WatchChange::Exited { .. })
+        })
+        .expect("the exit is observed");
+    let changes: Vec<&WatchChange> = stream.for_session(&id).collect();
+    let stop = changes
+        .iter()
+        .position(|change| matches!(change, WatchChange::StopRequested))
+        .expect("a stop notice");
+    let exit = changes
+        .iter()
+        .position(|change| matches!(change, WatchChange::Exited { .. }))
+        .unwrap();
+    assert!(stop < exit, "{changes:#?}");
+    runtime.stop();
+}
+
+/// A daemon that stops answering (here: stopped with SIGSTOP) makes the
+/// session `unknown` after a request deadline. Nothing is cleared or newly
+/// observed while it is unknown, and observation resumes when it answers.
+#[test]
+fn a_kernel_that_stops_answering_is_unknown_and_resolves_nothing() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    let id = harness.create_fake_claude();
+    stream
+        .wait(Duration::from_secs(6), observed(&id, TRUST_RULE))
+        .expect("observed before the daemon stops");
+    let daemon = harness.record(&id).pid;
+    assert_eq!(unsafe { libc::kill(daemon, libc::SIGSTOP) }, 0);
+    let unknown = stream.wait(Duration::from_secs(5), |event| {
+        event.session == id
+            && matches!(
+                event.change,
+                WatchChange::Observation {
+                    observation: AttentionObservation::Unknown
+                }
+            )
+    });
+    thread::sleep(Duration::from_secs(3));
+    stream.drain();
+    let frozen = runtime
+        .handle()
+        .sessions()
+        .into_iter()
+        .find(|view| view.session == id)
+        .unwrap();
+    let coverage = runtime
+        .handle()
+        .coverage()
+        .into_iter()
+        .find(|coverage| coverage.session_ref == id)
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(daemon, libc::SIGCONT) }, 0);
+    unknown.expect("a stopped daemon was not reported unknown");
+    assert_eq!(frozen.observation, AttentionObservation::Unknown);
+    assert_eq!(
+        frozen.evidence.len(),
+        1,
+        "evidence must stand while unknown"
+    );
+    assert_eq!(coverage.coverage, AttentionCoverage::Unavailable);
+    assert_eq!(
+        coverage.reason,
+        Some(AttentionCoverageReason::ObservationLost)
+    );
+
+    stream
+        .wait(Duration::from_secs(5), |event| {
+            event.session == id
+                && matches!(
+                    event.change,
+                    WatchChange::Observation {
+                        observation: AttentionObservation::Live
+                    }
+                )
+        })
+        .expect("observation came back");
+    thread::sleep(Duration::from_secs(1));
+    stream.drain();
+    let observed_count = stream
+        .for_session(&id)
+        .filter(|change| matches!(change, WatchChange::Observed { .. }))
+        .count();
+    assert_eq!(observed_count, 1, "{:#?}", stream.seen);
+    assert!(!stream
+        .for_session(&id)
+        .any(|change| matches!(change, WatchChange::Cleared { .. })));
+    runtime.stop();
+}
+
+/// A stand-in for the Conversation Hub: what a test sets is what it says.
+#[derive(Default)]
+struct FakeHub {
+    view: Mutex<Option<latch::watchdog::StructuredView>>,
+    observed: Mutex<Vec<String>>,
+    released: Mutex<Vec<String>>,
+}
+
+impl latch::watchdog::StructuredSource for FakeHub {
+    fn observe(&self, session: &str) -> bool {
+        let mut observed = self.observed.lock().unwrap();
+        if !observed.iter().any(|known| known == session) {
+            observed.push(session.to_owned());
+        }
+        true
+    }
+    fn view(&self, _session: &str) -> Option<latch::watchdog::StructuredView> {
+        self.view.lock().unwrap().clone()
+    }
+    fn release(&self, session: &str) {
+        self.released.lock().unwrap().push(session.to_owned());
+    }
+}
+
+/// Structured evidence: a pending Hub request is reported at once (no
+/// second read: the Hub is authoritative), cleared when it resolves, and
+/// together with screen rules gives full coverage.
+#[test]
+fn hub_requests_are_structured_evidence_and_clear_when_resolved() {
+    use latch::watchdog::{AgentPhase, PendingRequest, StructuredView};
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let hub = std::sync::Arc::new(FakeHub::default());
+    *hub.view.lock().unwrap() = Some(StructuredView {
+        phase: AgentPhase::Working,
+        pending: None,
+    });
+    let runtime = Runtime::start(
+        RuntimeConfig::new(harness.latch_home()),
+        Some(hub.clone() as std::sync::Arc<dyn latch::watchdog::StructuredSource>),
+    )
+    .unwrap();
+    let mut stream = Stream::of(&runtime);
+    let id = harness.create_fake_claude();
+    stream
+        .wait(Duration::from_secs(5), |event| {
+            event.session == id
+                && matches!(
+                    event.change,
+                    WatchChange::Phase {
+                        phase: AgentPhase::Working
+                    }
+                )
+        })
+        .expect("the Hub phase was reported");
+    *hub.view.lock().unwrap() = Some(StructuredView {
+        phase: AgentPhase::AwaitingInput,
+        pending: Some(PendingRequest {
+            request_id: "req_1".into(),
+            request_kind: Some("command".into()),
+        }),
+    });
+    let (event, _) = stream
+        .wait(Duration::from_secs(3), |event| {
+            event.session == id
+                && matches!(&event.change, WatchChange::Observed { evidence }
+                    if evidence.source == AttentionSource::Structured)
+        })
+        .expect("the pending request was reported");
+    let WatchChange::Observed { evidence } = event.change else {
+        unreachable!()
+    };
+    assert_eq!(evidence.key, "req_1");
+    assert_eq!(evidence.kind, AttentionKind::Permission);
+    assert_eq!(evidence.request_kind.as_deref(), Some("command"));
+    let coverage = runtime
+        .handle()
+        .coverage()
+        .into_iter()
+        .find(|coverage| coverage.session_ref == id)
+        .unwrap();
+    assert_eq!(coverage.coverage, AttentionCoverage::Full);
+
+    *hub.view.lock().unwrap() = Some(StructuredView {
+        phase: AgentPhase::Working,
+        pending: None,
+    });
+    stream
+        .wait(Duration::from_secs(3), |event| {
+            event.session == id
+                && matches!(&event.change, WatchChange::Cleared { source: AttentionSource::Structured, key, reason: ClearReason::Gone } if key == "req_1")
+        })
+        .expect("the resolved request was cleared");
+    harness.stop(&id);
+    stream
+        .wait(Duration::from_secs(5), |event| {
+            event.session == id && matches!(event.change, WatchChange::Unwatched { .. })
+        })
+        .expect("unwatched after exit");
+    assert_eq!(*hub.observed.lock().unwrap(), vec![id.clone()]);
+    assert_eq!(*hub.released.lock().unwrap(), vec![id]);
+    runtime.stop();
+}
+
+/// More running sessions than the limit: the most recently active are
+/// watched and the rest are reported, not silently dropped.
+#[test]
+fn capacity_overflow_reports_the_sessions_left_unwatched() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let ids: Vec<String> = (0..3)
+        .map(|_| harness.create(&["/bin/sh", "-c", "exec sleep 600"], 80, 24))
+        .collect();
+    let mut config = RuntimeConfig::new(harness.latch_home());
+    config.capacity = 2;
+    let runtime = Runtime::start(config, None).unwrap();
+    let handle = runtime.handle();
+    wait_until(
+        || {
+            let capacity = handle.capacity();
+            capacity.watched == 2 && capacity.dropped == 1
+        },
+        "capacity was not reported",
+        Duration::from_secs(5),
+    );
+    let capacity = handle.capacity();
+    assert_eq!(capacity.limit, 2);
+    let coverage = handle.coverage();
+    assert_eq!(coverage.len(), 3);
+    let excess: Vec<_> = coverage
+        .iter()
+        .filter(|coverage| coverage.reason == Some(AttentionCoverageReason::Capacity))
+        .collect();
+    assert_eq!(excess.len(), 1);
+    assert_eq!(excess[0].coverage, AttentionCoverage::Unavailable);
+    assert!(ids.contains(&excess[0].session_ref));
+    runtime.stop();
+}
+
+/// A shell that prints an agent's prompt is still a shell: the identical
+/// screen is evaluated only when a known agent executable leads the
+/// foreground job and the screen carries that agent's signature.
+#[test]
+fn shell_output_alone_never_marks_a_session_as_an_agent() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    // A job-control shell runs `cat`, which prints the prompt and blocks.
+    let fixture = trust_fixture();
+    let printed = harness.create(
+        &[
+            "/bin/bash",
+            "-c",
+            &format!("set -m; cat '{}' -; sleep 600", fixture.display()),
+        ],
+        100,
+        30,
+    );
+    harness.wait_painted(&printed);
+    // The same, but the foreground executable is named `claude`.
+    let bin = harness.path("agent-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let cat = ["/bin/cat", "/usr/bin/cat"]
+        .into_iter()
+        .find(|path| Path::new(path).exists())
+        .expect("cat");
+    fs::copy(cat, bin.join("claude")).unwrap();
+    let agent = harness.create(
+        &[
+            "/bin/bash",
+            "-c",
+            &format!(
+                "set -m; '{}' '{}' -; sleep 600",
+                bin.join("claude").display(),
+                fixture.display()
+            ),
+        ],
+        100,
+        30,
+    );
+    harness.wait_painted(&agent);
+
+    stream
+        .wait(Duration::from_secs(6), observed(&agent, TRUST_RULE))
+        .expect("an agent in a shell's foreground was not observed");
+    thread::sleep(Duration::from_secs(3));
+    stream.drain();
+    assert!(
+        !stream
+            .for_session(&printed)
+            .any(|change| matches!(change, WatchChange::Observed { .. })),
+        "{:#?}",
+        stream.seen
+    );
+    let views = runtime.handle().sessions();
+    let shell = views.iter().find(|view| view.session == printed).unwrap();
+    assert_eq!(shell.agent, None);
+    assert_eq!(shell.coverage.coverage, AttentionCoverage::Unavailable);
+    assert_eq!(
+        shell.coverage.reason,
+        Some(AttentionCoverageReason::UnsupportedAgent)
+    );
+    let identified = views.iter().find(|view| view.session == agent).unwrap();
+    assert_eq!(identified.agent, Some(Agent::ClaudeCode));
+    assert!(identified.agent_from_foreground);
+    assert!(stream.for_session(&agent).any(|change| matches!(
+        change,
+        WatchChange::Foreground {
+            agent: Some(Agent::ClaudeCode)
+        }
+    )));
+    runtime.stop();
+}
+
+/// An explicit watch setting reads a shell session's screen as an agent's,
+/// and turning it off stops reading it.
+#[test]
+fn an_explicit_watch_setting_overrides_identity() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let handle = runtime.handle();
+    let mut stream = Stream::of(&runtime);
+    let fixture = trust_fixture();
+    let id = harness.create(
+        &[
+            "/bin/sh",
+            "-c",
+            &format!("cat '{}'; exec sleep 600", fixture.display()),
+        ],
+        100,
+        30,
+    );
+    harness.wait_painted(&id);
+    thread::sleep(Duration::from_secs(2));
+    handle.set_watch(&id, latch::watchdog::WatchSetting::Agent(Agent::ClaudeCode));
+    stream
+        .wait(Duration::from_secs(5), observed(&id, TRUST_RULE))
+        .expect("the explicit watch read the screen");
+    handle.set_watch(&id, latch::watchdog::WatchSetting::Off);
+    stream
+        .wait(Duration::from_secs(5), |event| {
+            event.session == id
+                && matches!(&event.change, WatchChange::Cleared { key, .. } if key == TRUST_RULE)
+        })
+        .expect("turning the watch off cleared the screen evidence");
+    runtime.stop();
+}
+
+/// Decision D1 end to end: `latch create` with no owner running starts a
+/// headless owner that watches the session; `latch serve` takes the Hub
+/// over from it; with the gateway gone and every session ended, a new
+/// headless owner leaves on its own.
+#[test]
+fn latch_create_starts_a_headless_owner_that_yields_to_serve_and_exits_with_the_last_session() {
+    let _serial = serial();
+    let harness = Harness::new(true);
+    let home = harness.latch_home();
+    assert!(!latch::watchdog::owner::owner_running(&home));
+    let claude = harness.fake_claude();
+    let mut create = harness.command();
+    let manifest = json!({
+        "format_version": 1,
+        "launch": {
+            "argv": [claude],
+            "cwd": harness.temp.path(),
+            "env": {
+                "LATCH_TEST_FIXTURE": trust_fixture(),
+                "LATCH_TEST_INPUT_LOG": harness.path("input.log"),
+            },
+            "inherit_env": true,
+            "size": {"cols": 100, "rows": 30},
+        },
+        "display": {"name": "watchdog", "source": {"kind": "test"}}
+    });
+    let mut child = create
+        .args(["create", "--manifest-file", "-", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &manifest).unwrap();
+    // `create --json` must return promptly: the owner holds none of its pipes.
+    let returned = Instant::now();
+    let output = child.wait_with_output().unwrap();
+    assert!(returned.elapsed() < Duration::from_secs(5));
+    assert_success(&output);
+    let created: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let id = created["session"]["id"].as_str().unwrap().to_owned();
+
+    let log = harness.home.join("watchdog/headless.log");
+    wait_until(
+        || {
+            fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains(&format!("{id} #"))
+                && fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .contains("observed Screen claude.workspace_trust NeedsInput/WorkspaceTrust")
+        },
+        "the headless owner did not observe the prompt",
+        Duration::from_secs(10),
+    );
+    assert!(latch::watchdog::owner::owner_running(&home));
+    let headless: i32 = fs::read_to_string(harness.home.join("watchdog/headless.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(!text.contains(TRUST_TEXT), "screen text reached the log");
+
+    // The gateway starts and takes the Hub over.
+    let token = harness.path("serve.token");
+    let ready = harness.path("serve.ready.json");
+    let mut serve = harness
+        .command()
+        .args(["serve", "--bind", "127.0.0.1:0", "--token-file"])
+        .arg(&token)
+        .arg("--ready-file")
+        .arg(&ready)
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(harness.path("serve.log")).unwrap())
+        .spawn()
+        .unwrap();
+    wait_until(
+        || ready.is_file(),
+        "latch serve did not take over from the headless owner",
+        Duration::from_secs(10),
+    );
+    let holder: u32 = fs::read_to_string(harness.home.join("conversation-gateway.lock"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(holder, serve.id(), "serve holds the Hub lock");
+    assert!(fs::read_to_string(&log)
+        .unwrap()
+        .contains(&format!("headless owner {headless} exiting (signalled)")));
+    // The gateway hosts the runtime too, with the Hub as structured source.
+    wait_until(
+        || {
+            let log = fs::read_to_string(harness.path("serve.log")).unwrap_or_default();
+            log.contains(&format!("{id} #"))
+                && log.contains("observed Screen claude.workspace_trust")
+                && log.contains("coverage Full")
+        },
+        "the gateway's watchdog did not observe the prompt with Hub coverage",
+        Duration::from_secs(10),
+    );
+    assert_eq!(harness.stat(&id).surface_attaches, 0);
+    let _ = serve.kill();
+    let _ = serve.wait();
+
+    // No owner now. The next `latch create` starts a new headless owner,
+    // which leaves once every session has ended.
+    let shell = harness.create(&["/bin/sh", "-c", "exec sleep 600"], 80, 24);
+    wait_until(
+        || latch::watchdog::owner::owner_running(&home),
+        "no headless owner after the gateway left",
+        Duration::from_secs(5),
+    );
+    harness.stop(&id);
+    harness.stop(&shell);
+    wait_until(
+        || !latch::watchdog::owner::owner_running(&home),
+        "the headless owner outlived the last session",
+        Duration::from_secs(15),
+    );
+    assert!(fs::read_to_string(&log)
+        .unwrap()
+        .contains("exiting (no sessions)"));
+}
+
+fn own_cpu() -> Duration {
+    // SAFETY: getrusage fills a struct we own.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+    let time = |value: libc::timeval| {
+        Duration::from_secs(value.tv_sec as u64) + Duration::from_micros(value.tv_usec as u64)
+    };
+    time(usage.ru_utime) + time(usage.ru_stime)
+}
+
+/// CPU the session daemons used, from `/proc` (Linux only).
+fn daemons_cpu(pids: &[i32]) -> Option<Duration> {
+    // SAFETY: sysconf only reads a constant.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if ticks <= 0 {
+        return None;
+    }
+    let mut total = 0u64;
+    for pid in pids {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+        total += fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
+    }
+    Some(Duration::from_secs_f64(total as f64 / ticks as f64))
+}
+
+/// Idle cost with 32 sessions: 16 fake agents holding a confirmed prompt
+/// (the 2 s cadence) and 16 idle shells (the 10 s cadence). Prints the
+/// runtime's own CPU and the extra CPU its requests cost the daemons.
+///
+/// `cargo test -p latch --test watchdog_runtime -- --ignored --nocapture idle_cost`
+#[test]
+#[ignore = "a measurement, not a check; takes about two minutes"]
+fn idle_cost_with_32_sessions() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let mut ids = Vec::new();
+    for _ in 0..16 {
+        ids.push(harness.create_fake_claude());
+    }
+    for _ in 0..16 {
+        ids.push(harness.create(&["/bin/sh", "-c", "exec sleep 600"], 80, 24));
+    }
+    let pids: Vec<i32> = ids.iter().map(|id| harness.record(id).pid).collect();
+    thread::sleep(Duration::from_secs(5));
+    let window = Duration::from_secs(45);
+
+    let before = daemons_cpu(&pids);
+    thread::sleep(window);
+    let baseline = daemons_cpu(&pids)
+        .zip(before)
+        .map(|(after, before)| after - before);
+
+    let runtime = harness.runtime();
+    wait_until(
+        || runtime.handle().capacity().watched == 32,
+        "not every session is watched",
+        Duration::from_secs(15),
+    );
+    // Let every prompt be confirmed and every shell settle on its idle timer.
+    thread::sleep(Duration::from_secs(15));
+    let confirmed = runtime
+        .handle()
+        .sessions()
+        .iter()
+        .filter(|view| !view.evidence.is_empty())
+        .count();
+    assert_eq!(confirmed, 16);
+    let own_before = own_cpu();
+    let before = daemons_cpu(&pids);
+    thread::sleep(window);
+    let own = own_cpu() - own_before;
+    let watched = daemons_cpu(&pids)
+        .zip(before)
+        .map(|(after, before)| after - before);
+    runtime.stop();
+
+    let percent = |cpu: Duration| 100.0 * cpu.as_secs_f64() / window.as_secs_f64();
+    eprintln!(
+        "watchdog idle cost, 32 sessions over {} s: runtime {:.3}% of one core ({} ms)",
+        window.as_secs(),
+        percent(own),
+        own.as_millis()
+    );
+    if let (Some(baseline), Some(watched)) = (baseline, watched) {
+        eprintln!(
+            "  daemons: {:.3}% of one core unwatched, {:.3}% watched ({} ms vs {} ms)",
+            percent(baseline),
+            percent(watched),
+            baseline.as_millis(),
+            watched.as_millis()
+        );
+    }
+    assert!(
+        percent(own) < 1.0,
+        "runtime idle cost is 1% of a core or more"
+    );
+}

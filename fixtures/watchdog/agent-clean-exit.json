@@ -1,0 +1,38 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "agent-clean-exit",
+  "description": "Exit status 0 is a clean exit, during work or not; a non-zero exit while idle is not 'during work'. No incident.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 0,
+      "session": "ses_b2",
+      "phase": "idle"
+    },
+    {
+      "at": 5000,
+      "exited": {
+        "status": 0
+      }
+    },
+    {
+      "at": 6000,
+      "session": "ses_b2",
+      "exited": {
+        "status": 1
+      }
+    },
+    {
+      "at": 20000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [],
+    "alerts": []
+  },
+  "mode": "on"
+}

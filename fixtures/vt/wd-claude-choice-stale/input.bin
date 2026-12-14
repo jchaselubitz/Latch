@@ -1,0 +1,21 @@
+[H[2J[2m────────────────────────────────────────────────────────────────────────────────────────────────────[22m
+ ☐ Approach
+
+ Which approach should we take for the cache?
+
+[38;5;153m ❯ 1. In-memory LRU[0m
+      Fast, but lost on restart
+   2. On-disk store
+      Survives restarts
+   3. Type something.
+
+ Enter to select · ↑/↓ to navigate · Esc to cancel
+
+● Done: the marker file exists.
+
+✻ Worked for 2s
+
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────[22m
+❯ 
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────[22m
+  ⏸ manual mode on · ? for shortcuts · ← for agents[?25h

@@ -1,0 +1,24 @@
+[H[2J╭────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.177.3)                 │
+│                                            │
+│ model:     default        /model to change │
+│ directory: ~/project                       │
+╰────────────────────────────────────────────╯
+
+› what does that prompt look like?
+
+• It looks like this:
+
+    > You are in /home/user/project
+    
+    Do you trust the contents of this directory? Working with untrusted contents comes with
+    higher risk of prompt injection.
+    
+[38;5;153m    › 1. Yes, continue[0m
+    2. No, quit
+    
+    Press enter to continue
+
+› Ask Codex to do anything
+
+  100% context left · ? for shortcuts[?25h

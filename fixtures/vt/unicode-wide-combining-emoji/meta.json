@@ -17,5 +17,14 @@
     "platform": "linux",
     "bytes": 476
   },
-  "notes": "Rows 4 and 5 (a ZWJ family sequence and variation selectors) carry no row or cell expectation on purpose: how many cells a ZWJ cluster occupies is a real difference between emulators, and pinning one answer here would decide the M1 backend evaluation by fixture rather than on merit. They are still fed, and the snapshot round-trip still has to reproduce whatever the chosen emulator does with them."
+  "notes": "Rows 4 and 5 (a ZWJ family sequence and variation selectors) carry no row or cell expectation on purpose: how many cells a ZWJ cluster occupies is a real difference between emulators, and pinning one answer here would decide the M1 backend evaluation by fixture rather than on merit. They are still fed, and the snapshot round-trip still has to reproduce whatever the chosen emulator does with them.",
+  "watchdog": {
+    "agent": null,
+    "agent_version": null,
+    "synthetic": false,
+    "rule": null,
+    "variant": "shell-output",
+    "expect": null,
+    "signature": false
+  }
 }

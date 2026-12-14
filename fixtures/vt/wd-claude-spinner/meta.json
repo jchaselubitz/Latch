@@ -1,0 +1,24 @@
+{
+  "name": "wd-claude-spinner",
+  "description": "Claude Code working: only the spinner row is redrawn. No rule matches.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 3075
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn).",
+    "rule": null,
+    "variant": "spinner",
+    "expect": null,
+    "signature": true
+  }
+}

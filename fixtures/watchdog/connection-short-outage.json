@@ -1,0 +1,66 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "connection-short-outage",
+  "description": "A connection retry banner that clears within 60 s shows status only and never alerts.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 1000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.api_retry",
+        "category": "connection_problem",
+        "kind": "retrying",
+        "retryAfterSeconds": 4
+      }
+    },
+    {
+      "at": 20000,
+      "tick": true
+    },
+    {
+      "at": 45000,
+      "clear": {
+        "source": "screen",
+        "key": "claude.api_retry"
+      }
+    },
+    {
+      "at": 120000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "waiting",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "waiting",
+        "revision": 2,
+        "at": 45000
+      }
+    ],
+    "alerts": [],
+    "final": {
+      "A": {
+        "status": "resolved",
+        "resolution": "resumed",
+        "kind": "retrying",
+        "humanAction": false
+      }
+    }
+  },
+  "mode": "on"
+}

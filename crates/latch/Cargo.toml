@@ -56,5 +56,9 @@ security-framework.workspace = true
 # Validates the schema examples in tests/attention_contract.rs. No default
 # features: the schemas are loaded from the tree, never fetched.
 jsonschema = { version = "0.66", default-features = false }
+# The watchdog rule suite replays fixtures/vt/ through the real emulator and
+# property-tests the rules.
+latch-term = { path = "../latch-term" }
 libc.workspace = true
+proptest.workspace = true
 tempfile.workspace = true

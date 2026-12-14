@@ -1,0 +1,131 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "observation-lost",
+  "description": "Lost observation freezes incidents as unknown; when it returns nothing is reported until the recheck, which resolves a blocker that went away and confirms one that stayed.",
+  "steps": [
+    {
+      "at": 1000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.workspace_trust",
+        "category": "needs_input",
+        "kind": "workspace_trust",
+        "screen": "t1"
+      }
+    },
+    {
+      "at": 1000,
+      "session": "ses_b2",
+      "observe": {
+        "source": "screen",
+        "key": "claude.workspace_trust",
+        "category": "needs_input",
+        "kind": "workspace_trust",
+        "screen": "t1"
+      }
+    },
+    {
+      "at": 5000,
+      "observation": "unknown"
+    },
+    {
+      "at": 5000,
+      "session": "ses_b2",
+      "observation": "unknown"
+    },
+    {
+      "at": 200000,
+      "tick": true
+    },
+    {
+      "at": 300000,
+      "observation": "live"
+    },
+    {
+      "at": 300000,
+      "session": "ses_b2",
+      "observation": "live"
+    },
+    {
+      "at": 300500,
+      "clear": {
+        "source": "screen",
+        "key": "claude.workspace_trust"
+      }
+    },
+    {
+      "at": 301000,
+      "tick": true
+    },
+    {
+      "at": 301500,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "opened",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 5000
+      },
+      {
+        "type": "updated",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 5000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 301500
+      },
+      {
+        "type": "updated",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 301500
+      }
+    ],
+    "alerts": [
+      "A",
+      "B"
+    ],
+    "final": {
+      "A": {
+        "resolution": "answered"
+      },
+      "B": {
+        "status": "open",
+        "observation": "live"
+      }
+    }
+  },
+  "mode": "on"
+}

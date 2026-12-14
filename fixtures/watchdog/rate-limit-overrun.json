@@ -1,0 +1,69 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "rate-limit-overrun",
+  "description": "A short rate limit that is still blocking after 5 minutes becomes alertable.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 1000,
+      "observe": {
+        "source": "screen",
+        "key": "codex.rate_limit",
+        "category": "rate_limited",
+        "kind": "rate_limit",
+        "retryAfterSeconds": 60,
+        "screen": "r3"
+      }
+    },
+    {
+      "at": 300000,
+      "tick": true
+    },
+    {
+      "at": 302000,
+      "tick": true
+    },
+    {
+      "at": 400000,
+      "clear": {
+        "source": "screen",
+        "key": "codex.rate_limit"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "rate_limited",
+        "urgency": "waiting",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "rate_limited",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 302000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "rate_limited",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 400000
+      }
+    ],
+    "alerts": [
+      "A"
+    ]
+  },
+  "mode": "on"
+}

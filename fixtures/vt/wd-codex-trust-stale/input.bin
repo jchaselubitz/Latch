@@ -1,0 +1,16 @@
+[H[2J> You are in /home/user/project
+
+  Do you trust the contents of this directory? Working with untrusted contents comes with higher
+  risk of prompt injection.
+
+[38;5;153m› 1. Yes, continue[0m
+  2. No, quit
+
+  Press enter to continue
+
+• Ran touch build/marker
+  └ (no output)
+
+› Ask Codex to do anything
+
+  100% context left · ? for shortcuts[?25h

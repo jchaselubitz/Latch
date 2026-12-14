@@ -34,8 +34,16 @@ export type ApnsOutcome = 'delivered' | 'invalid_token' | 'failed';
 export interface ApnsDelivery {
   /** Hex APNs device token. */
   readonly token: string;
-  /** Opaque collapse identifier; identical repeats replace each other. */
+  /**
+   * Opaque collapse identifier; identical repeats replace each other. The
+   * incident id when the host names one, else the event id.
+   */
   readonly collapseId: string;
+  /**
+   * The event id the sealed blob is bound to, when it differs from
+   * {@link collapseId} (an incident alert). Absent otherwise.
+   */
+  readonly eventId?: string;
   /** Unix seconds after which APNs discards an undelivered alert. */
   readonly expiresAt: number;
   /** Opaque hex ciphertext for the phone's notification extension. */
@@ -64,11 +72,11 @@ export const ATTENTION_CATEGORY = 'LATCH_ATTENTION';
  * mutable and carries the blob and the event id it is bound to, which is
  * everything the extension needs and nothing this service can read.
  */
-export function attentionPayload(delivery: Pick<ApnsDelivery, 'collapseId' | 'sealed'>): object {
+export function attentionPayload(delivery: Pick<ApnsDelivery, 'collapseId' | 'eventId' | 'sealed'>): object {
   if (!delivery.sealed) return ATTENTION_PAYLOAD;
   return {
     aps: { ...ATTENTION_PAYLOAD.aps, 'mutable-content': 1, category: ATTENTION_CATEGORY },
-    latch: { e: delivery.collapseId, c: delivery.sealed },
+    latch: { e: delivery.eventId ?? delivery.collapseId, c: delivery.sealed },
   };
 }
 

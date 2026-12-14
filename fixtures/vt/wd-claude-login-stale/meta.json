@@ -1,0 +1,24 @@
+{
+  "name": "wd-claude-login-stale",
+  "description": "The claude.login_required prompt answered and left above newer output and an idle composer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 848
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Result row wording from the captured claude-code-turn case.",
+    "rule": "claude.login_required",
+    "variant": "stale",
+    "expect": null,
+    "signature": true
+  }
+}

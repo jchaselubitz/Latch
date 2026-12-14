@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::attention::contract::{AttentionCursor, AttentionIncident, AttentionSessionSummary};
 use crate::session::manifest::TerminalSize;
 use crate::session::meta::ExitRecord;
 use crate::session::timing::LaunchPhase;
@@ -73,6 +74,13 @@ pub struct SessionSummary {
     /// "not known here", never "not an agent".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_phase: Option<String>,
+    /// The most urgent open attention incident on this session.
+    ///
+    /// Only the gateway fills it, and only when it serves attention;
+    /// `latch list --json` never does. Absent means "none open, or not
+    /// known here", never "this session cannot block".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<AttentionSessionSummary>,
 }
 
 /// `latch list --json`.
@@ -397,4 +405,94 @@ pub struct CreatedSession {
     /// RFC 3339 creation timestamp.
     #[serde(rename = "createdAt")]
     pub created_at: String,
+}
+
+/// The `schema` value of `latch attention show|ack --json`.
+pub const ATTENTION_INCIDENT_REPORT_SCHEMA: &str = "latch.attention.incident/1";
+/// The `schema` value of `latch attention clear --json` and the clear route.
+pub const ATTENTION_CLEAR_REPORT_SCHEMA: &str = "latch.attention.clear/1";
+/// The `schema` value of a failed `latch attention ... --json`.
+pub const ATTENTION_ERROR_REPORT_SCHEMA: &str = "latch.attention.error/1";
+
+/// `latch attention show|ack --json`: one incident.
+///
+/// The W1 incident document has no `schema` member and is closed, so the
+/// command wraps it. The gateway route answers with the bare incident.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionIncidentReport {
+    /// `latch.attention.incident/1`.
+    pub schema: String,
+    /// Attention contract major version.
+    pub protocol_version: u64,
+    /// The incident, valid against `attention-incident.schema.json`.
+    pub incident: AttentionIncident,
+}
+
+/// What `latch attention clear` removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionClearScope {
+    /// Resolved incidents and their journal events; open incidents stay.
+    History,
+    /// Everything, open incidents included, under a new store epoch.
+    All,
+}
+
+/// What a clear removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionClearCounts {
+    /// Open incidents removed (always 0 for `history`).
+    pub open_incidents: u64,
+    /// Resolved incidents removed.
+    pub resolved_incidents: u64,
+    /// Journal events removed.
+    pub events: u64,
+    /// Destination outbox cursors removed (always 0 for `history`).
+    pub outbox_cursors: u64,
+}
+
+/// `latch attention clear --json` and `POST /v2/attention/clear`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionClearReport {
+    /// `latch.attention.clear/1`.
+    pub schema: String,
+    /// Attention contract major version.
+    pub protocol_version: u64,
+    /// Which clear ran.
+    pub scope: AttentionClearScope,
+    /// What it removed.
+    pub removed: AttentionClearCounts,
+    /// Open incidents still held afterwards.
+    pub open_remaining: u64,
+    /// Whether the store epoch changed, so every reader resyncs.
+    pub epoch_changed: bool,
+    /// The journal position after the clear.
+    pub as_of: AttentionCursor,
+}
+
+/// The error inside [`AttentionErrorReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttentionError {
+    /// Stable code: `watchdog_off`, `not_found`, `already_resolved`,
+    /// `invalid_request`, `invalid_cursor`, `usage`, `confirmation_required`,
+    /// `owner_unavailable`, `store_error` or `failed`.
+    pub code: String,
+    /// Human-readable detail. No captured content.
+    pub message: String,
+}
+
+/// A failed `latch attention ... --json`, written to standard output with a
+/// non-zero exit status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionErrorReport {
+    /// `latch.attention.error/1`.
+    pub schema: String,
+    /// Attention contract major version.
+    pub protocol_version: u64,
+    /// What went wrong.
+    pub error: AttentionError,
 }

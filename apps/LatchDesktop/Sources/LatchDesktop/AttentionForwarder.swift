@@ -12,6 +12,12 @@ import Foundation
 /// poll until the gateway's own spool expiry discards it, so a control-plane
 /// outage costs at most a late alert, never a stuck spool.
 ///
+/// Incident alerts travel in the same shape, plus an opaque incident id the
+/// control plane uses as the APNs collapse id. The gateway rechecks every
+/// entry (incident still open and unmuted, device still allowed) each time
+/// this poll reads the spool, so a retry never sends a resolved incident;
+/// an entry past its own expiry is acknowledged here without a request.
+///
 /// Everything here is best effort. The phone refreshes on foreground whether
 /// or not a notification ever arrived.
 final class AttentionForwarder: @unchecked Sendable {
@@ -27,6 +33,8 @@ final class AttentionForwarder: @unchecked Sendable {
     /// The phone's control-plane id and the event, whose opaque `sealed`
     /// payload travels with the alert when present.
     typealias Notify = @Sendable (String, RemoteAttentionEvent) async throws -> Void
+    /// Unix seconds now.
+    typealias Now = @Sendable () -> UInt64
 
     static let interval: Duration = .seconds(2)
 
@@ -34,12 +42,20 @@ final class AttentionForwarder: @unchecked Sendable {
     private let acknowledge: Acknowledge
     private let directoryID: DirectoryID
     private let notify: Notify
+    private let now: Now
 
-    init(fetch: @escaping Fetch, acknowledge: @escaping Acknowledge, directoryID: @escaping DirectoryID, notify: @escaping Notify) {
+    init(
+        fetch: @escaping Fetch,
+        acknowledge: @escaping Acknowledge,
+        directoryID: @escaping DirectoryID,
+        notify: @escaping Notify,
+        now: @escaping Now = { UInt64(Date().timeIntervalSince1970) }
+    ) {
         self.fetch = fetch
         self.acknowledge = acknowledge
         self.directoryID = directoryID
         self.notify = notify
+        self.now = now
     }
 
     /// One pass over the spool.
@@ -48,6 +64,12 @@ final class AttentionForwarder: @unchecked Sendable {
         var outcome = Outcome()
         guard let events = try? await fetch() else { return outcome }
         for event in events {
+            if event.isExpired(now: now()) {
+                // Stale: the phone would drop it anyway.
+                try? await acknowledge(event.eventID)
+                outcome.skipped += 1
+                continue
+            }
             guard let clientID = await directoryID(event.deviceID) else {
                 try? await acknowledge(event.eventID)
                 outcome.skipped += 1

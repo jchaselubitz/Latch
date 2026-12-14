@@ -1,0 +1,239 @@
+# Watchdog screen-rule coverage
+
+Generated from the rule metadata in `crates/latch/src/watchdog/rules/` and the `watchdog` blocks of `fixtures/vt/*/meta.json` by `crates/latch/tests/watchdog_rules.rs`. Do not edit by hand; regenerate with
+
+```sh
+LATCH_UPDATE_WATCHDOG_COVERAGE=1 cargo test -p latch --test watchdog_rules
+```
+
+**Languages: English only** (decision D10). A rule matches only the English UI of its agent; a session whose agent runs in another language, or at a version no captured fixture covers, must be reported with `limited` coverage.
+
+A **captured** fixture is raw PTY output recorded from the live agent (`scripts/capture-vt.py`). A **synthetic** fixture is a hand-authored screen (`scripts/synth-watchdog-vt.py`) modeled on recorded layouts; it proves the rule's logic, not that the agent still draws that prompt that way. Only captured fixtures count as covered versions.
+
+## Summary
+
+| Rule | Agent | Category | Kinds | Versions covered by captured fixtures | Positives (captured / synthetic) | Negatives |
+| --- | --- | --- | --- | --- | --- | --- |
+| `claude.workspace_trust@1` | Claude Code | `needs_input` | `workspace_trust` | unrecorded | 1 / 3 | 3 |
+| `claude.permission@1` | Claude Code | `needs_input` | `permission` | none (synthetic only) | 0 / 3 | 4 |
+| `claude.rate_limit@1` | Claude Code | `rate_limited` | `rate_limit` | none (synthetic only) | 0 / 4 | 3 |
+| `claude.choice@1` | Claude Code | `needs_input` | `choice`, `confirmation` | none (synthetic only) | 0 / 4 | 3 |
+| `claude.login_required@1` | Claude Code | `sign_in_required` | `sign_in` | 2.1.221 | 1 / 2 | 3 |
+| `claude.api_retry@1` | Claude Code | `connection_problem` | `retrying` | none (synthetic only) | 0 / 3 | 3 |
+| `claude.signature@1` | Claude Code | signature | — | 2.1.221, unrecorded | 0 / 0 | 0 |
+| `codex.sign_in@1` | Codex | `sign_in_required` | `sign_in` | unrecorded | 1 / 3 | 3 |
+| `codex.project_trust@1` | Codex | `needs_input` | `workspace_trust` | none (synthetic only) | 0 / 3 | 3 |
+| `codex.approval@1` | Codex | `needs_input` | `permission` | none (synthetic only) | 0 / 3 | 4 |
+| `codex.rate_limit@1` | Codex | `rate_limited` | `rate_limit` | none (synthetic only) | 0 / 4 | 3 |
+| `codex.stream_retry@1` | Codex | `connection_problem` | `retrying` | none (synthetic only) | 0 / 3 | 3 |
+| `codex.signature@1` | Codex | signature | — | unrecorded | 0 / 0 | 0 |
+
+## Rules
+
+### `claude.workspace_trust@1`
+
+- **Agent:** Claude Code
+- **Prompt:** Startup workspace-trust dialog ("Yes, I trust this folder" / "No, exit")
+- **Required evidence:** Primary screen; exactly two numbered options with the ❯ pointer on one, option 1 "Yes, I trust…", option 2 "No…"; an "Enter to confirm" footer within two blank rows; the footer is the last content on the screen.
+- **Languages:** en
+- **Positive fixtures:** `claude-code-trust-prompt` (100x30, captured, version not recorded); `wd-claude-trust-100x30` (100x30, synthetic); `wd-claude-trust-200x50` (200x50, synthetic); `wd-claude-trust-80x24` (80x24, synthetic)
+- **Negative (quoted):** `wd-claude-trust-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-claude-trust-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-claude-trust-stale` (100x30, synthetic)
+- **Known gaps:**
+  - Older trust dialogs ("Do you trust the files in this folder?" with "Yes, proceed") are not matched.
+  - The captured fixture did not record the Claude Code version.
+
+### `claude.permission@1`
+
+- **Agent:** Claude Code
+- **Prompt:** Tool permission dialog ("Do you want to proceed?", "Do you want to make this edit…?")
+- **Required evidence:** A "Do you want to …?" question row directly above (at most one blank row) a numbered option list with the ❯ pointer on one option, option 1 "Yes…", last option "No…"; an "Esc to cancel" footer within two blank rows; the footer is the last content on the screen (primary or alternate).
+- **Languages:** en
+- **Positive fixtures:** `wd-claude-permission-100x30` (100x30, synthetic); `wd-claude-permission-200x50` (200x50, synthetic); `wd-claude-permission-80x24` (80x24, synthetic)
+- **Negative (pager):** `wd-shell-pager-claude-permission` (100x30, synthetic)
+- **Negative (quoted):** `wd-claude-permission-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-claude-permission-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-claude-permission-stale` (100x30, synthetic)
+- **Known gaps:**
+  - Boxed pre-2.0 dialogs without a footer are not matched.
+  - No live capture yet: fixtures are synthetic, modeled on the dialog rows the connector tests use.
+
+### `claude.rate_limit@1`
+
+- **Agent:** Claude Code
+- **Prompt:** Usage-limit wait: the limit options dialog, or a "limit reached · resets <time>" result above an idle composer
+- **Required evidence:** Either a selection dialog (pointer, numbered siblings, "Esc to cancel"/"Enter to confirm" footer as last content) whose heading names the limit; or a result row starting with ● at column 0 naming the limit and its reset, as the last transcript row above the composer frame, which is the last content. The reset time is parsed when shown as a clock time.
+- **Languages:** en
+- **Positive fixtures:** `wd-claude-rate-limit-100x30` (100x30, synthetic); `wd-claude-rate-limit-200x50` (200x50, synthetic); `wd-claude-rate-limit-80x24` (80x24, synthetic); `wd-claude-rate-limit-result-100x30` (100x30, synthetic)
+- **Negative (quoted):** `wd-claude-rate-limit-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-claude-rate-limit-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-claude-rate-limit-stale` (100x30, synthetic)
+- **Known gaps:**
+  - A reset shown with a date ("resets Dec 16, 3pm") is matched but retry_at is left empty.
+  - An API 429 retried automatically is reported by claude.api_retry as connection_problem.
+  - No live capture yet: fixtures are synthetic.
+
+### `claude.choice@1`
+
+- **Agent:** Claude Code
+- **Prompt:** Any other selection dialog (AskUserQuestion, plan approval, first-run pickers); a Yes/No pair is a confirmation
+- **Required evidence:** A numbered option list (descriptions allowed between options) with the ❯ pointer on exactly one option; an "Esc to cancel", "Enter to confirm" or "Enter to select" footer within two blank rows; the footer is the last content on the screen.
+- **Languages:** en
+- **Positive fixtures:** `wd-claude-choice-100x30` (100x30, synthetic); `wd-claude-choice-200x50` (200x50, synthetic); `wd-claude-choice-80x24` (80x24, synthetic); `wd-claude-choice-confirmation-100x30` (100x30, synthetic)
+- **Negative (quoted):** `wd-claude-choice-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-claude-choice-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-claude-choice-stale` (100x30, synthetic)
+- **Known gaps:**
+  - Plan approval is reported as choice, not plan_approval.
+  - Unnumbered pickers (checkbox lists without 1., 2.) are not matched.
+  - No live capture yet: fixtures are synthetic.
+
+### `claude.login_required@1`
+
+- **Agent:** Claude Code
+- **Prompt:** Turn ended with "Login expired · Please run /login" (or invalid API key / not logged in)
+- **Required evidence:** A result row starting with ● at column 0 that ends in "run /login" and names a login failure, as the last transcript row (an elapsed-time row may follow) directly above the empty composer frame, which is the last content on the screen.
+- **Languages:** en
+- **Positive fixtures:** `claude-code-turn` (100x30, captured, v2.1.221); `wd-claude-login-200x50` (200x50, synthetic); `wd-claude-login-80x24` (80x24, synthetic)
+- **Negative (quoted):** `wd-claude-login-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-claude-login-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-claude-login-stale` (100x30, synthetic)
+- **Known gaps:**
+  - The /login method picker is reported by claude.choice, not as sign-in.
+  - An assistant reply consisting of exactly the login result line would be indistinguishable.
+
+### `claude.api_retry@1`
+
+- **Agent:** Claude Code
+- **Prompt:** API error retry countdown ("API Error … · Retrying in N seconds… (attempt X/Y)")
+- **Required evidence:** A ⎿ status row reading "Retrying in … (attempt X/Y)" directly under the live activity row (spinner glyph and "esc to interrupt"), as the last transcript rows above the empty composer frame, which is the last content on the screen. The countdown is parsed.
+- **Languages:** en
+- **Positive fixtures:** `wd-claude-api-retry-100x30` (100x30, synthetic); `wd-claude-api-retry-200x50` (200x50, synthetic); `wd-claude-api-retry-80x24` (80x24, synthetic)
+- **Negative (quoted):** `wd-claude-api-retry-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-claude-api-retry-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-claude-api-retry-stale` (100x30, synthetic)
+- **Known gaps:**
+  - Retries exhausted (the final error result) is not distinguished from a normal failed turn.
+  - No live capture yet: fixtures are synthetic.
+
+### `claude.signature@1`
+
+- **Agent:** Claude Code
+- **Prompt:** The screen belongs to Claude Code
+- **Required evidence:** The empty composer frame (rule, ❯, rule, indented footer) is the last content, or a Claude Code blocker rule matches. The "Claude Code vX" banner supplies the version but never establishes the agent on its own.
+- **Languages:** en
+- **Screens it must recognise:** `claude-code-resize-alt-screen` (100x30, captured, v2.1.221); `claude-code-startup` (100x30, captured, v2.1.221); `claude-code-trust-prompt` (100x30, captured, version not recorded); `claude-code-turn` (100x30, captured, v2.1.221); `wd-claude-api-retry-100x30` (100x30, synthetic); `wd-claude-api-retry-200x50` (200x50, synthetic); `wd-claude-api-retry-80x24` (80x24, synthetic); `wd-claude-api-retry-quoted` (100x30, synthetic); `wd-claude-api-retry-stale` (100x30, synthetic); `wd-claude-choice-100x30` (100x30, synthetic); `wd-claude-choice-200x50` (200x50, synthetic); `wd-claude-choice-80x24` (80x24, synthetic); `wd-claude-choice-confirmation-100x30` (100x30, synthetic); `wd-claude-choice-quoted` (100x30, synthetic); `wd-claude-choice-stale` (100x30, synthetic); `wd-claude-login-200x50` (200x50, synthetic); `wd-claude-login-80x24` (80x24, synthetic); `wd-claude-login-quoted` (100x30, synthetic); `wd-claude-login-stale` (100x30, synthetic); `wd-claude-permission-100x30` (100x30, synthetic); `wd-claude-permission-200x50` (200x50, synthetic); `wd-claude-permission-80x24` (80x24, synthetic); `wd-claude-permission-quoted` (100x30, synthetic); `wd-claude-permission-stale` (100x30, synthetic); `wd-claude-rate-limit-100x30` (100x30, synthetic); `wd-claude-rate-limit-200x50` (200x50, synthetic); `wd-claude-rate-limit-80x24` (80x24, synthetic); `wd-claude-rate-limit-quoted` (100x30, synthetic); `wd-claude-rate-limit-result-100x30` (100x30, synthetic); `wd-claude-rate-limit-stale` (100x30, synthetic); `wd-claude-spinner` (100x30, synthetic); `wd-claude-trust-100x30` (100x30, synthetic); `wd-claude-trust-200x50` (200x50, synthetic); `wd-claude-trust-80x24` (80x24, synthetic); `wd-claude-trust-quoted` (100x30, synthetic); `wd-claude-trust-stale` (100x30, synthetic)
+- **Known gaps:**
+  - A composer holding a draft is not recognised.
+
+### `codex.sign_in@1`
+
+- **Agent:** Codex
+- **Prompt:** Sign-in screen: the sign-in method picker, or "Finish signing in via your browser"
+- **Required evidence:** Primary screen; either a numbered option list with the › pointer on one option and a "Sign in with …" option, with a "Press enter to continue" footer as the last content; or the "Finish signing in via your browser" heading with "Press esc to cancel" as the last content on the screen.
+- **Languages:** en
+- **Positive fixtures:** `codex-startup` (100x30, captured, version not recorded); `wd-codex-sign-in-100x30` (100x30, synthetic); `wd-codex-sign-in-200x50` (200x50, synthetic); `wd-codex-sign-in-80x24` (80x24, synthetic)
+- **Negative (quoted):** `wd-codex-sign-in-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-codex-sign-in-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-codex-sign-in-stale` (100x30, synthetic)
+- **Known gaps:**
+  - The device-code screen is not matched.
+  - The captured browser-wait screen did not record the Codex version.
+
+### `codex.project_trust@1`
+
+- **Agent:** Codex
+- **Prompt:** Startup project-trust prompt ("Do you trust the contents of this directory?")
+- **Required evidence:** Primary screen; a numbered option list with the › pointer on one option, option 1 "Yes…"; a heading about trusting the directory within ten rows above; a "Press enter to continue" footer within two blank rows as the last content on the screen.
+- **Languages:** en
+- **Positive fixtures:** `wd-codex-trust-100x30` (100x30, synthetic); `wd-codex-trust-200x50` (200x50, synthetic); `wd-codex-trust-80x24` (80x24, synthetic)
+- **Negative (quoted):** `wd-codex-trust-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-codex-trust-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-codex-trust-stale` (100x30, synthetic)
+- **Known gaps:**
+  - No live capture yet: fixtures are synthetic.
+
+### `codex.approval@1`
+
+- **Agent:** Codex
+- **Prompt:** Approval prompt ("Would you like to run the following command?", edits, permissions)
+- **Required evidence:** A "Would you like to …?" question within twelve rows above a numbered option list with the › pointer on one option and option 1 "Yes…"; a "Press enter to confirm" footer within two blank rows as the last content on the screen.
+- **Languages:** en
+- **Positive fixtures:** `wd-codex-approval-100x30` (100x30, synthetic); `wd-codex-approval-200x50` (200x50, synthetic); `wd-codex-approval-80x24` (80x24, synthetic)
+- **Negative (pager):** `wd-shell-pager-codex-approval` (100x30, synthetic)
+- **Negative (quoted):** `wd-codex-approval-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-codex-approval-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-codex-approval-stale` (100x30, synthetic)
+- **Known gaps:**
+  - MCP elicitation and request_user_input views are not matched.
+  - No live capture yet: fixtures are synthetic.
+
+### `codex.rate_limit@1`
+
+- **Agent:** Codex
+- **Prompt:** Usage limit reached ("■ You've hit your usage limit … try again in/at …")
+- **Required evidence:** An error cell starting with ■ at column 0 (continuation rows indented) naming the usage limit, as the last history cell directly above the composer, whose indented footer ends the screen. "try again in …" and "try again at <time>" are parsed.
+- **Languages:** en
+- **Positive fixtures:** `wd-codex-rate-limit-100x30` (100x30, synthetic); `wd-codex-rate-limit-200x50` (200x50, synthetic); `wd-codex-rate-limit-80x24` (80x24, synthetic); `wd-codex-rate-limit-clock-200x50` (200x50, synthetic)
+- **Negative (quoted):** `wd-codex-rate-limit-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-codex-rate-limit-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-codex-rate-limit-stale` (100x30, synthetic)
+- **Known gaps:**
+  - A retry time shown with a date is matched but retry_at is left empty.
+  - No live capture yet: fixtures are synthetic.
+
+### `codex.stream_retry@1`
+
+- **Agent:** Codex
+- **Prompt:** Stream error retry banner ("Reconnecting… 2/5" in the live status row)
+- **Required evidence:** The live status row (glyph, "Reconnecting"/"Retrying" with an N/M count, and "esc to interrupt"), optionally followed by indented └ detail rows, as the last history rows directly above the composer, whose indented footer ends the screen.
+- **Languages:** en
+- **Positive fixtures:** `wd-codex-stream-retry-100x30` (100x30, synthetic); `wd-codex-stream-retry-200x50` (200x50, synthetic); `wd-codex-stream-retry-80x24` (80x24, synthetic)
+- **Negative (quoted):** `wd-codex-stream-retry-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-codex-stream-retry-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-codex-stream-retry-stale` (100x30, synthetic)
+- **Known gaps:**
+  - Retries exhausted (the final stream error cell) is not distinguished from a failed turn.
+  - No live capture yet: fixtures are synthetic.
+
+### `codex.signature@1`
+
+- **Agent:** Codex
+- **Prompt:** The screen belongs to Codex
+- **Required evidence:** The composer with a Codex footer ("context left" or "? for shortcuts") ends the screen, or a Codex blocker rule matches. The ">_ OpenAI Codex (vX)" header supplies the version but never establishes the agent on its own.
+- **Languages:** en
+- **Screens it must recognise:** `codex-startup` (100x30, captured, version not recorded); `wd-codex-approval-100x30` (100x30, synthetic); `wd-codex-approval-200x50` (200x50, synthetic); `wd-codex-approval-80x24` (80x24, synthetic); `wd-codex-approval-quoted` (100x30, synthetic); `wd-codex-approval-stale` (100x30, synthetic); `wd-codex-idle` (100x30, synthetic); `wd-codex-rate-limit-100x30` (100x30, synthetic); `wd-codex-rate-limit-200x50` (200x50, synthetic); `wd-codex-rate-limit-80x24` (80x24, synthetic); `wd-codex-rate-limit-clock-200x50` (200x50, synthetic); `wd-codex-rate-limit-quoted` (100x30, synthetic); `wd-codex-rate-limit-stale` (100x30, synthetic); `wd-codex-sign-in-100x30` (100x30, synthetic); `wd-codex-sign-in-200x50` (200x50, synthetic); `wd-codex-sign-in-80x24` (80x24, synthetic); `wd-codex-sign-in-quoted` (100x30, synthetic); `wd-codex-sign-in-stale` (100x30, synthetic); `wd-codex-spinner` (100x30, synthetic); `wd-codex-stream-retry-100x30` (100x30, synthetic); `wd-codex-stream-retry-200x50` (200x50, synthetic); `wd-codex-stream-retry-80x24` (80x24, synthetic); `wd-codex-stream-retry-quoted` (100x30, synthetic); `wd-codex-stream-retry-stale` (100x30, synthetic); `wd-codex-trust-100x30` (100x30, synthetic); `wd-codex-trust-200x50` (200x50, synthetic); `wd-codex-trust-80x24` (80x24, synthetic); `wd-codex-trust-quoted` (100x30, synthetic); `wd-codex-trust-stale` (100x30, synthetic)
+- **Known gaps:** none recorded
+
+## Shared negatives
+
+Evaluated against every rule of both agents; no rule may match.
+
+- `alternate-screen-enter-exit` (100x30, captured) — pager
+- `bracketed-paste` (100x30, captured) — idle-shell
+- `claude-code-resize-alt-screen` (100x30, captured, v2.1.221) — idle-agent, Claude Code screen
+- `claude-code-startup` (100x30, captured, v2.1.221) — idle-agent, Claude Code screen
+- `cursor-rewrite-progress` (100x30, captured) — spinner
+- `high-rate-output` (100x30, captured) — shell-output
+- `resize-midstream` (100x30, captured) — pager
+- `unicode-wide-combining-emoji` (100x30, captured) — shell-output
+- `wd-claude-spinner` (100x30, synthetic) — spinner, Claude Code screen
+- `wd-codex-idle` (100x30, synthetic) — idle-agent, Codex screen
+- `wd-codex-spinner` (100x30, synthetic) — spinner, Codex screen
+- `wd-shell-idle` (100x30, synthetic) — idle-shell
+- `wd-shell-quiet-build` (100x30, synthetic) — quiet-build
+
+## Live captures still needed
+
+These prompts have no positive fixture recorded from a live agent. Record each on a machine where the agent is installed (`scripts/capture-vt.py <case>`), record the agent version in its meta.json, and replace the synthetic positives' expectations only if the live screen differs.
+
+- `claude.permission` — Claude Code: Tool permission dialog ("Do you want to proceed?", "Do you want to make this edit…?")
+- `claude.rate_limit` — Claude Code: Usage-limit wait: the limit options dialog, or a "limit reached · resets <time>" result above an idle composer
+- `claude.choice` — Claude Code: Any other selection dialog (AskUserQuestion, plan approval, first-run pickers); a Yes/No pair is a confirmation
+- `claude.api_retry` — Claude Code: API error retry countdown ("API Error … · Retrying in N seconds… (attempt X/Y)")
+- `codex.project_trust` — Codex: Startup project-trust prompt ("Do you trust the contents of this directory?")
+- `codex.approval` — Codex: Approval prompt ("Would you like to run the following command?", edits, permissions)
+- `codex.rate_limit` — Codex: Usage limit reached ("■ You've hit your usage limit … try again in/at …")
+- `codex.stream_retry` — Codex: Stream error retry banner ("Reconnecting… 2/5" in the live status row)
+- Re-record with the agent version: `claude-code-trust-prompt`, `codex-startup`

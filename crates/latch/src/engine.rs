@@ -97,7 +97,12 @@ pub struct StopRequest<'a> {
 }
 
 pub fn create(request: CreateRequest) -> Result<CreateResult> {
-    latchd_kernel::create(request)
+    let home = request.home.clone();
+    let result = latchd_kernel::create(request)?;
+    // Watching starts at creation, not at the owner's next scan. One
+    // non-blocking datagram; nothing happens when no owner listens.
+    crate::watchdog::owner::notify_created(&home, &result.id);
+    Ok(result)
 }
 
 pub fn launch_from_fifo(path: &Path) -> Result<()> {
@@ -447,6 +452,8 @@ pub fn stop(request: StopRequest<'_>) -> Result<SessionState> {
     if info.state == SessionState::Exited {
         return Ok(SessionState::Exited);
     }
+    // The watchdog must not report this exit as a crash.
+    crate::watchdog::owner::notify_stop(request.home, request.id);
     let signal = if request.force {
         libc::SIGKILL
     } else {

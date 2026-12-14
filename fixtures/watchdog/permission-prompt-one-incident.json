@@ -1,0 +1,255 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "permission-prompt-one-incident",
+  "description": "One permission prompt seen by the connector and the screen, through redraw, resize, detach, an observer restart and a receiver lag, is one incident with one alert; a second distinct request is a new incident.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 1000,
+      "observe": {
+        "source": "structured",
+        "key": "req1",
+        "category": "needs_input",
+        "kind": "permission"
+      }
+    },
+    {
+      "at": 1000,
+      "phase": "awaiting_input"
+    },
+    {
+      "at": 1500,
+      "observe": {
+        "source": "screen",
+        "key": "claude.permission",
+        "category": "needs_input",
+        "kind": "permission",
+        "screen": "h1"
+      }
+    },
+    {
+      "at": 3000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.permission",
+        "category": "needs_input",
+        "kind": "permission",
+        "screen": "h2"
+      },
+      "note": "redraw"
+    },
+    {
+      "at": 5000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.permission",
+        "category": "needs_input",
+        "kind": "permission",
+        "screen": "h3"
+      },
+      "note": "resize to 100x30"
+    },
+    {
+      "at": 6000,
+      "tick": true,
+      "note": "viewer detached: nothing reaches the runtime"
+    },
+    {
+      "at": 8000,
+      "restart": {
+        "views": [
+          {
+            "evidence": [
+              {
+                "source": "structured",
+                "key": "req1",
+                "category": "needs_input",
+                "kind": "permission"
+              },
+              {
+                "source": "screen",
+                "key": "claude.permission",
+                "category": "needs_input",
+                "kind": "permission",
+                "screen": "h3"
+              }
+            ],
+            "phase": "awaiting_input"
+          }
+        ]
+      }
+    },
+    {
+      "at": 9000,
+      "tick": true
+    },
+    {
+      "at": 20000,
+      "tick": true
+    },
+    {
+      "at": 25000,
+      "resync": {
+        "views": [
+          {
+            "evidence": [
+              {
+                "source": "structured",
+                "key": "req1",
+                "category": "needs_input",
+                "kind": "permission"
+              },
+              {
+                "source": "screen",
+                "key": "claude.permission",
+                "category": "needs_input",
+                "kind": "permission",
+                "screen": "h3"
+              }
+            ],
+            "phase": "awaiting_input"
+          }
+        ]
+      }
+    },
+    {
+      "at": 30000,
+      "clear": {
+        "source": "structured",
+        "key": "req1"
+      }
+    },
+    {
+      "at": 30500,
+      "clear": {
+        "source": "screen",
+        "key": "claude.permission"
+      }
+    },
+    {
+      "at": 30500,
+      "phase": "working"
+    },
+    {
+      "at": 40000,
+      "observe": {
+        "source": "structured",
+        "key": "req2",
+        "category": "needs_input",
+        "kind": "permission"
+      }
+    },
+    {
+      "at": 40500,
+      "observe": {
+        "source": "screen",
+        "key": "claude.permission",
+        "category": "needs_input",
+        "kind": "permission",
+        "screen": "h4"
+      }
+    },
+    {
+      "at": 50000,
+      "clear": {
+        "source": "structured",
+        "key": "req2"
+      }
+    },
+    {
+      "at": 50000,
+      "clear": {
+        "source": "screen",
+        "key": "claude.permission"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 1500
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 30000,
+        "note": "the structured source left"
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 4,
+        "at": 30500
+      },
+      {
+        "type": "opened",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 40000
+      },
+      {
+        "type": "updated",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 40500
+      },
+      {
+        "type": "updated",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 50000
+      },
+      {
+        "type": "resolved",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 4,
+        "at": 50000
+      }
+    ],
+    "alerts": [
+      "A",
+      "B"
+    ],
+    "final": {
+      "A": {
+        "resolution": "answered",
+        "sources": [
+          "screen"
+        ]
+      },
+      "B": {
+        "resolution": "answered"
+      }
+    }
+  },
+  "mode": "on"
+}

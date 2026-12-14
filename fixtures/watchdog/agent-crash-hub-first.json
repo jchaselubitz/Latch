@@ -1,0 +1,47 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "agent-crash-hub-first",
+  "description": "The Hub can report the agent gone just before the kernel reports the signal: still a crash during work.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 4800,
+      "phase": "exited"
+    },
+    {
+      "at": 5000,
+      "exited": {
+        "signal": 6
+      }
+    },
+    {
+      "at": 8000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "agent_stopped",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 8000,
+        "occurredAt": 5000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "kind": "crashed"
+      }
+    }
+  },
+  "mode": "on"
+}

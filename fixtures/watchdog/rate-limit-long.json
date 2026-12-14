@@ -1,0 +1,61 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "rate-limit-long",
+  "description": "A rate limit that resets in an hour is alertable at once.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 1000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.rate_limit",
+        "category": "rate_limited",
+        "kind": "rate_limit",
+        "retryAfterSeconds": 3600,
+        "screen": "r2"
+      }
+    },
+    {
+      "at": 3602000,
+      "clear": {
+        "source": "screen",
+        "key": "claude.rate_limit"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "rate_limited",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "rate_limited",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 3602000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "status": "resolved",
+        "resolution": "resumed",
+        "retryAt": 3601000,
+        "humanAction": false
+      }
+    }
+  },
+  "mode": "on"
+}

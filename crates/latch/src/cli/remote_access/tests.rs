@@ -591,7 +591,21 @@ async fn scoped_diff_stream_closes_when_control_is_revoked() {
 }
 
 async fn assert_live_grant_change_closes_stream(request: &[u8], revoke_device: bool) {
-    let (_directory, home, key) = enrolled_home(DevicePermission::Control);
+    assert_live_grant_change_closes_stream_at(request, revoke_device, "control").await;
+}
+
+async fn assert_live_grant_change_closes_stream_at(
+    request: &[u8],
+    revoke_device: bool,
+    grant_header: &str,
+) {
+    let permission = match grant_header {
+        "observe" => DevicePermission::Observe,
+        "interact" => DevicePermission::Interact,
+        _ => DevicePermission::Control,
+    };
+    let grant_header = grant_header.to_owned();
+    let (_directory, home, key) = enrolled_home(permission);
     let device_id = list_devices(&home).unwrap().remove(0).device_id;
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = gateway.local_addr().unwrap();
@@ -601,7 +615,7 @@ async fn assert_live_grant_change_closes_stream(request: &[u8], revoke_device: b
         let count = stream.read(&mut request).await.unwrap();
         assert!(String::from_utf8_lossy(&request[..count])
             .to_ascii_lowercase()
-            .contains("x-latch-device-grant: control"));
+            .contains(&format!("x-latch-device-grant: {grant_header}")));
         stream.read_to_end(&mut Vec::new()).await.unwrap();
     });
     let (mut client, server) = tokio::io::duplex(4096);
@@ -633,6 +647,148 @@ async fn assert_live_grant_change_closes_stream(request: &[u8], revoke_device: b
         .unwrap()
         .unwrap();
     gateway_seen.await.unwrap();
+}
+
+/// Every attention route through the paired proxy: reads at Observe,
+/// acknowledge at Interact, everything that changes preferences or clears at
+/// Control, and nothing the table does not name.
+#[test]
+fn attention_routes_through_the_paired_proxy_need_their_grant() {
+    let id = format!("inc_{}", "a".repeat(32));
+    let routes = [
+        (
+            "GET",
+            "/v2/attention".to_owned(),
+            DevicePermission::Observe,
+            "",
+        ),
+        (
+            "GET",
+            "/v2/attention?status=open".to_owned(),
+            DevicePermission::Observe,
+            "",
+        ),
+        (
+            "GET",
+            "/v2/attention/history".to_owned(),
+            DevicePermission::Observe,
+            "",
+        ),
+        (
+            "GET",
+            "/v2/attention/events?after=a:1&wait=5".to_owned(),
+            DevicePermission::Observe,
+            "",
+        ),
+        (
+            "GET",
+            "/v2/attention/preferences".to_owned(),
+            DevicePermission::Observe,
+            "",
+        ),
+        (
+            "GET",
+            format!("/v2/attention/{id}"),
+            DevicePermission::Observe,
+            "",
+        ),
+        (
+            "POST",
+            format!("/v2/attention/{id}/acknowledge"),
+            DevicePermission::Interact,
+            "{}",
+        ),
+        (
+            "PUT",
+            "/v2/attention/preferences".to_owned(),
+            DevicePermission::Control,
+            "{}",
+        ),
+        (
+            "PUT",
+            "/v2/attention/sessions/ses_a1/mute".to_owned(),
+            DevicePermission::Control,
+            "{}",
+        ),
+        (
+            "PUT",
+            "/v2/attention/sessions/ses_a1/watch".to_owned(),
+            DevicePermission::Control,
+            "{}",
+        ),
+        (
+            "POST",
+            "/v2/attention/clear".to_owned(),
+            DevicePermission::Control,
+            "{}",
+        ),
+    ];
+    let rank = |permission: DevicePermission| match permission {
+        DevicePermission::Observe => 0,
+        DevicePermission::Interact => 1,
+        DevicePermission::Control => 2,
+    };
+    for (method, target, needs, body) in routes {
+        let request = format!(
+            "{method} {target} HTTP/1.1\r\nHost: latch\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        for permission in [
+            DevicePermission::Observe,
+            DevicePermission::Interact,
+            DevicePermission::Control,
+        ] {
+            let result = authorize_and_inject(
+                request.as_bytes().to_vec(),
+                permission,
+                "phone-local-id",
+                "internal-token",
+            );
+            if rank(permission) < rank(needs) {
+                assert!(result.is_err(), "{permission:?} must not {method} {target}");
+            } else {
+                let (injected, required) = result.unwrap_or_else(|error| {
+                    panic!("{permission:?} should {method} {target}: {error:?}")
+                });
+                assert_eq!(required, needs, "{method} {target}");
+                let text = String::from_utf8(injected).unwrap().to_ascii_lowercase();
+                assert!(text.contains(&format!(
+                    "x-latch-device-grant: {}",
+                    format!("{permission:?}").to_ascii_lowercase()
+                )));
+            }
+        }
+    }
+    for request in [
+        "DELETE /v2/attention/clear HTTP/1.1\r\nHost: latch\r\n\r\n",
+        "POST /v2/attention HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
+        "GET /v2/attention/a/b/c HTTP/1.1\r\nHost: latch\r\n\r\n",
+        "GET /v2/attention/../sessions HTTP/1.1\r\nHost: latch\r\n\r\n",
+        "PUT /v2/attention/sessions/ses_a1/other HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
+    ] {
+        assert!(
+            authorize_and_inject(
+                request.as_bytes().to_vec(),
+                DevicePermission::Control,
+                "phone-local-id",
+                "internal-token",
+            )
+            .is_err(),
+            "{request}"
+        );
+    }
+}
+
+/// A device revoked (or downgraded) while it long-polls the attention
+/// events loses the stream at once.
+#[tokio::test]
+async fn attention_event_stream_closes_when_the_device_is_revoked() {
+    assert_live_grant_change_closes_stream_at(
+        b"GET /v2/attention/events?after=a:1&wait=30 HTTP/1.1\r\nHost: latch\r\n\r\n",
+        true,
+        "observe",
+    )
+    .await;
 }
 
 /// The shared fixture is also read by the phone's tests and the contract

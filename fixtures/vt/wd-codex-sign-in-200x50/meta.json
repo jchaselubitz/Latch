@@ -1,0 +1,29 @@
+{
+  "name": "wd-codex-sign-in-200x50",
+  "description": "codex.sign_in prompt, live, at 200x50.",
+  "size": {
+    "cols": 200,
+    "rows": 50
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 471
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). Sign-in picker wording not captured; the browser-wait variant is captured (codex-startup).",
+    "rule": "codex.sign_in",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.sign_in",
+      "rule_version": 1,
+      "category": "sign_in_required",
+      "kind": "sign_in"
+    },
+    "signature": true
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "wd-claude-choice-100x30",
+  "description": "claude.choice prompt, live, at 100x30.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 892
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). AskUserQuestion layout and footer wording not captured.",
+    "rule": "claude.choice",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.choice",
+      "rule_version": 1,
+      "category": "needs_input",
+      "kind": "choice"
+    },
+    "signature": true
+  }
+}

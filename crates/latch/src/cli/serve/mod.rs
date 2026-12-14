@@ -42,6 +42,7 @@ pub use contract::{
     AgentModel, AgentModelCatalog, SavedChatList, SavedChatStatus, SavedChatSummary,
     SavedChatTarget, SessionAgent,
 };
+pub(crate) use conversation::ensure_observation;
 
 /// How the gateway should bind and authenticate.
 pub struct ServeOptions {
@@ -60,11 +61,18 @@ pub struct ServeOptions {
 }
 
 /// Mints a token if needed, then serves until interrupted.
+///
+/// When it stops cleanly and sessions are still running, the last thing it
+/// does is start the headless watchdog owner (owner decision, 2026-12-14),
+/// so watching continues. See [`crate::watchdog::owner::hand_off`] for the
+/// lock ordering.
 pub fn serve(options: ServeOptions) -> anyhow::Result<()> {
     refuse_non_loopback(&options)?;
     options.home.ensure()?;
+    // A gateway is an owner: it starts no other owner, at any point.
+    crate::watchdog::owner::mark_owner_process();
     if options.exit_with_parent {
-        install_parent_watchdog()?;
+        install_parent_watchdog(options.home.clone())?;
     }
     if !options.token_file.is_file() {
         let token = mint_token(&options.token_file)?;
@@ -73,11 +81,22 @@ pub fn serve(options: ServeOptions) -> anyhow::Result<()> {
             options.token_file.display()
         );
     }
+    let home = options.home.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("cannot start the serve runtime")?;
-    runtime.block_on(http::run(options))
+    let result = runtime.block_on(http::run(options));
+    // Everything the gateway ran on holds the Conversation Hub, and the Hub
+    // holds the gateway lock. Stop the runtime first so the lock is released
+    // before the next owner is asked to take it; a task that will not stop
+    // within the bound dies with this process a moment later, and the new
+    // owner waits for the lock for longer than that.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    if result.is_ok() {
+        crate::watchdog::owner::hand_off(&home);
+    }
+    result
 }
 
 /// A graceful HTTP shutdown can wait indefinitely for an existing WebSocket.
@@ -85,13 +104,18 @@ pub fn serve(options: ServeOptions) -> anyhow::Result<()> {
 /// terminates the gateway process outright and lets the kernel release the
 /// Conversation Hub advisory lock for the replacement owner.
 #[cfg(unix)]
-fn install_parent_watchdog() -> anyhow::Result<()> {
+fn install_parent_watchdog(home: LatchHome) -> anyhow::Result<()> {
     let parent = unsafe { libc::getppid() };
     std::thread::Builder::new()
         .name("latch-gateway-parent".into())
         .spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
             if unsafe { libc::getppid() } != parent {
+                // The supervisor is gone (Desktop quit), but the sessions
+                // live on. The headless owner waits for the lock this
+                // process still holds and takes it when the process exits
+                // on the next line.
+                crate::watchdog::owner::hand_off(&home);
                 std::process::exit(0);
             }
         })
@@ -100,7 +124,7 @@ fn install_parent_watchdog() -> anyhow::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn install_parent_watchdog() -> anyhow::Result<()> {
+fn install_parent_watchdog(_home: LatchHome) -> anyhow::Result<()> {
     Ok(())
 }
 

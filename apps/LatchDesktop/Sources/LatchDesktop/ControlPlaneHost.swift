@@ -255,7 +255,7 @@ protocol ControlPlaneHostAPI: Sendable {
     func renewRelayLease(deviceToken: String, leaseID: String) async throws -> ControlPlaneLeaseExtension
     /// Asks for one attention alert, optionally carrying a payload sealed to
     /// the phone. Returns whether it was delivered.
-    func notifyAttention(deviceToken: String, clientDeviceID: String, eventID: String, sealed: String?) async throws -> Bool
+    func notifyAttention(deviceToken: String, clientDeviceID: String, eventID: String, sealed: String?, incidentID: String?) async throws -> Bool
 }
 
 actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
@@ -351,10 +351,11 @@ actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
         )
     }
 
-    func notifyAttention(deviceToken: String, clientDeviceID: String, eventID: String, sealed: String?) async throws -> Bool {
+    func notifyAttention(deviceToken: String, clientDeviceID: String, eventID: String, sealed: String?, incidentID: String?) async throws -> Bool {
         struct Response: Decodable { let delivered: Bool }
         var body: [String: Any] = ["clientDeviceId": clientDeviceID, "eventId": eventID]
         if let sealed { body["sealed"] = sealed }
+        if let incidentID { body["incidentId"] = incidentID }
         let response: Response = try await send(
             path: "/v1/attention", method: "POST", token: deviceToken, body: body
         )
@@ -646,10 +647,11 @@ final class ControlPlaneHost {
         return admission
     }
 
-    func notifyAttention(clientDeviceID: String, eventID: String, sealed: String? = nil) async throws -> Bool {
+    func notifyAttention(clientDeviceID: String, eventID: String, sealed: String? = nil, incidentID: String? = nil) async throws -> Bool {
         let (address, credentials) = try await configuredCredentials()
         return try await apiFactory(address).notifyAttention(
-            deviceToken: credentials.deviceToken, clientDeviceID: clientDeviceID, eventID: eventID, sealed: sealed
+            deviceToken: credentials.deviceToken, clientDeviceID: clientDeviceID, eventID: eventID, sealed: sealed,
+            incidentID: incidentID
         )
     }
 
