@@ -50,11 +50,21 @@ struct AttentionCapacity: Decodable, Equatable, Sendable {
     let dropped: Int
 }
 
+/// Whether the list is current and complete. Older CLIs leave it out.
+struct AttentionHealth: Decodable, Equatable, Sendable {
+    /// False when no watchdog owner runs: the incidents are as last recorded.
+    let ownerRunning: Bool
+    /// Incidents not opened because the open-incident limit was reached.
+    let refusedOpen: Int
+    let openLimit: Int
+}
+
 struct AttentionList: Decodable, Equatable, Sendable {
     let incidents: [AttentionIncident]
     let asOf: String
     let coverage: [AttentionSessionCoverage]
     let capacity: AttentionCapacity
+    var health: AttentionHealth? = nil
 }
 
 struct AttentionPreferences: Codable, Equatable, Sendable {

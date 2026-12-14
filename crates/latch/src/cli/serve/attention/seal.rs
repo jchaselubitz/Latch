@@ -380,6 +380,53 @@ mod tests {
         }
     }
 
+    /// The fixed version 2 vector, sealed by CryptoKit: it opens here to the
+    /// exact plaintext, a current phone reads `v` 2 and the incident keys,
+    /// and a phone that accepts only versions 1 and 2 refuses version 3.
+    #[test]
+    fn the_version_2_incident_vector_opens_and_version_3_is_refused() {
+        let unhex = |value: &str| -> Vec<u8> {
+            (0..value.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let secret =
+            <X25519HkdfSha256 as hpke::Kem>::PrivateKey::from_bytes(&unhex(interop::SECRET))
+                .unwrap();
+        let opened = open(&secret, interop::EVENT, interop::INCIDENT_V2_WIRE);
+        assert_eq!(opened, interop::INCIDENT_V2_PLAINTEXT.as_bytes());
+        let payload = current_phone_opens(&opened).expect("a current phone opens version 2");
+        assert_eq!(payload.v, 2);
+        assert_eq!(payload.s, "ses_vector");
+        assert_eq!(
+            payload.i.as_deref(),
+            Some("inc_0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(payload.c.as_deref(), Some("needs_input"));
+        assert_eq!(payload.x, Some(1_800_000_600));
+        assert!(version_1_phone_opens(&opened).is_none());
+
+        // The same alert one version on: a current phone refuses it.
+        let version_3 = interop::INCIDENT_V2_PLAINTEXT.replacen(r#""v":2"#, r#""v":3"#, 1);
+        assert!(current_phone_opens(version_3.as_bytes()).is_none());
+
+        // And the vector is bound to its event.
+        let wire = unhex(interop::INCIDENT_V2_WIRE);
+        let (encapped, ciphertext) = wire.split_at(32);
+        assert!(
+            hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
+                &OpModeR::Base,
+                &secret,
+                &<X25519HkdfSha256 as hpke::Kem>::EncappedKey::from_bytes(encapped).unwrap(),
+                INFO,
+                ciphertext,
+                b"another event",
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn the_largest_incident_alert_fits_the_phone_limit() {
         let (_, public) = X25519HkdfSha256::gen_keypair();
@@ -428,6 +475,14 @@ pub(crate) mod interop {
     /// to version 2), same key and event:
     /// `{"v":1,"s":"ses_vector","n":"auth-refactor","t":"Refactor auth","k":"approval","i":"inc_0123456789abcdef0123456789abcdef","c":"needs_input","x":1800000600}`.
     pub const INCIDENT_WIRE: &str = "7239545aa568996c8c6a364f1e08c4cbec8b54bd576a8c8e94627c49a6820a1aaa7e72e5ec7f798561fdaf69b6fed18abce1de05c74e5bd7d71823145beb5435115da3735c1b8fd2abe67f86cda6ce6c9b5901e45853cb31c2e2645943898abaf0914184d00a03d91c0cfaafab2258b127cddbfda95bd980aaa1da2bb7604ddf933dc8d9a3bf29670be33e1ffe07dcceb144798cd043dba64a5faddde0603071d0c86fd2a5265daefb94623eb412dfda7626761e780755bc41491979df5a95c4004504ca09bb2dd788ac38";
+    /// Sealed incident alert with version 2 plaintext, the form every
+    /// payload sealed here now takes, same key and event:
+    /// `{"v":2,"s":"ses_vector","n":"auth-refactor","t":"Refactor auth","k":"approval","i":"inc_0123456789abcdef0123456789abcdef","c":"needs_input","x":1800000600}`.
+    /// Sealed once by CryptoKit (`HPKE.Sender`, the phone's implementation),
+    /// so opening it here checks the suite in the other direction.
+    pub const INCIDENT_V2_WIRE: &str = "b48e3bfc681abbd5b01c87375482c6006ac1c796afb791184761ac7af06d3530670867c6b3bf6497b54282a9bfb8f494b55c6738c3abdada5ad5f9e76aea6520023346a9875367b3f4e38d31765bade36667efd094fc4d299941665eebdc40adb6981a74517ea9521a4df9fb174ed8093a2dcea41aff240883e8d36de4a68b0667bbbed0ea4db5f6a03277c01c6154c0504a3f8e507fe523094e6b5302a7d44bbe21cd6409328aa1626cb2a67235d50d5c026a79b5142d3d17326a4997f94d42a02e0216fae7a21475e934";
+    /// The exact plaintext of [`INCIDENT_V2_WIRE`].
+    pub const INCIDENT_V2_PLAINTEXT: &str = r#"{"v":2,"s":"ses_vector","n":"auth-refactor","t":"Refactor auth","k":"approval","i":"inc_0123456789abcdef0123456789abcdef","c":"needs_input","x":1800000600}"#;
     /// Sealed (version 1 plaintext, as above) `{"v":1,"s":"ses_vector","n":"auth-refactor","t":"Refactor auth","k":"approval"}`.
     pub const WIRE: &str = "5395375bbdd01f8bf21bdef04680cbec79f3a2f8b3c110e5d0b3186636666c448553f9cf22c79b1b6ab25b15835e5f5256bacc499ec9f868201ccbdceea3c8f61a11422f256646f245c9acb01acb68787147a91ac93d9058e19acb2071a7acdbf93308d752a83beea3bea4abd7f8d548e758c16f473d3176e61a7541985ac6";
 

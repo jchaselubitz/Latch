@@ -45,5 +45,10 @@
     "watched": 2,
     "limit": 64,
     "dropped": 1
+  },
+  "health": {
+    "ownerRunning": true,
+    "refusedOpen": 0,
+    "openLimit": 200
   }
 }

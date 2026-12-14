@@ -846,6 +846,60 @@ mod tests {
         list["incidents"].as_array().unwrap().len()
     }
 
+    /// `list --json` says what the human output warns about: that no owner
+    /// is running (the incidents are as last recorded) and how many
+    /// incidents the open limit refused, so an inbox can warn too.
+    #[test]
+    fn list_json_reports_a_missing_owner_and_incidents_refused_at_the_open_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = LatchHome::new(dir.path());
+        home.ensure().unwrap();
+        let engine = crate::attention::Engine::open(
+            &attention_dir(&home),
+            crate::attention::EngineConfig {
+                mode: WatchdogMode::Shadow,
+                bounds: crate::attention::config::Bounds {
+                    max_open: 1,
+                    ..crate::attention::config::Bounds::default()
+                },
+                ..crate::attention::EngineConfig::default()
+            },
+            std::sync::Arc::new(crate::attention::SystemClock),
+            None,
+        )
+        .unwrap();
+        let limited = super::service::Service::new(crate::attention::Attention::new(engine), None);
+        observe(&limited, "ses_a1", 1, trust());
+        observe(&limited, "ses_b2", 1, trust());
+        drop(limited);
+
+        let mut out = Vec::new();
+        let mut console = Scripted {
+            interactive: false,
+            answer: false,
+            asked: Vec::new(),
+        };
+        run(
+            &home,
+            true,
+            Action::List {
+                status: None,
+                categories: Vec::new(),
+                urgencies: Vec::new(),
+                sessions: Vec::new(),
+            },
+            &mut out,
+            &mut console,
+        )
+        .unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(list["incidents"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            list["health"],
+            serde_json::json!({"ownerRunning": false, "refusedOpen": 1, "openLimit": 200})
+        );
+    }
+
     #[test]
     fn clear_needs_a_flag_and_a_confirmation_and_changes_nothing_without_them() {
         let (_dir, home) = home_with_one_open_incident();

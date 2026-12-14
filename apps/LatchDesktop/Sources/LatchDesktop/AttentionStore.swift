@@ -21,6 +21,7 @@ final class AttentionStore: ObservableObject {
     @Published private(set) var incidents: [AttentionIncident] = []
     @Published private(set) var coverage: [AttentionSessionCoverage] = []
     @Published private(set) var capacity: AttentionCapacity?
+    @Published private(set) var health: AttentionHealth?
     @Published private(set) var preferences: AttentionPreferences?
     /// Incidents are recorded in every mode but `off`; only `on` notifies.
     @Published private(set) var alertsEnabled = false
@@ -79,6 +80,13 @@ final class AttentionStore: ObservableObject {
     /// Capacity and coverage warnings, grouped by reason.
     func warnings(knownSessions: Set<String>) -> [String] {
         var lines: [String] = []
+        if health?.ownerRunning == false {
+            lines.append("No Latch watchdog is running: these incidents are as last recorded and new blockers are not being detected.")
+        }
+        if let health, health.refusedOpen > 0 {
+            let noun = health.refusedOpen == 1 ? "blocker was" : "blockers were"
+            lines.append("\(health.refusedOpen) \(noun) not recorded: the limit of \(health.openLimit) open incidents was reached.")
+        }
         if let capacity, capacity.dropped > 0 {
             let noun = capacity.dropped == 1 ? "session is" : "sessions are"
             lines.append("\(capacity.dropped) \(noun) not being watched: the limit of \(capacity.limit) watched sessions was reached.")
@@ -154,6 +162,7 @@ final class AttentionStore: ObservableObject {
         if !incidents.isEmpty { incidents = [] }
         if !coverage.isEmpty { coverage = [] }
         capacity = nil
+        health = nil
         cursor = nil
         notifier.removeAll()
     }
@@ -162,6 +171,7 @@ final class AttentionStore: ObservableObject {
         if incidents != list.incidents { incidents = list.incidents }
         if coverage != list.coverage { coverage = list.coverage }
         if capacity != list.capacity { capacity = list.capacity }
+        if health != list.health { health = list.health }
         cursor = list.asOf
         notify(list.incidents)
     }

@@ -1,6 +1,6 @@
 // Generated from the attention schema set, version 1, by
 // scripts/generate-attention-types.py; do not edit by hand.
-// Canonical schema set SHA-256: 5c801ddf2cb871af1d18157d4226bc0e22514cff47bb68b89967300ddd3751bd
+// Canonical schema set SHA-256: 9c1884cf0a7971e9003183eeb8706d65b5b24db26a2b6139d3e0a5b05bc7536f
 // Readers treat an unknown category, kind, summary code or suggested action
 // as generic.
 
@@ -220,6 +220,16 @@ export type AttentionCapacity = {
   dropped: number;
 };
 
+/** Whether the list is current and complete. Absent from producers older than this field; a reader treats absence as unknown. */
+export type AttentionHealth = {
+  /** False when no watchdog owner is running: the incidents are as last recorded and nothing new is being detected. */
+  ownerRunning: boolean;
+  /** Incidents not opened in this store epoch because the open-incident limit was reached. */
+  refusedOpen: number;
+  /** The open-incident limit. */
+  openLimit: number;
+};
+
 /** Incidents as of one journal position, with what is and is not being watched. */
 export type AttentionList = {
   schema: 'latch.attention.list/1';
@@ -228,6 +238,7 @@ export type AttentionList = {
   asOf: AttentionCursor;
   coverage: AttentionSessionCoverage[];
   capacity: AttentionCapacity;
+  health?: AttentionHealth;
 };
 
 /** A bounded, paged view of resolved incidents. */

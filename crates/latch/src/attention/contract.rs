@@ -1,6 +1,6 @@
 //! Generated from the attention schema set, version 1, by
 //! `scripts/generate-attention-types.py`; do not edit by hand.
-//! Canonical schema set SHA-256: 5c801ddf2cb871af1d18157d4226bc0e22514cff47bb68b89967300ddd3751bd
+//! Canonical schema set SHA-256: 9c1884cf0a7971e9003183eeb8706d65b5b24db26a2b6139d3e0a5b05bc7536f
 
 use serde::{Deserialize, Serialize};
 
@@ -427,6 +427,21 @@ pub struct AttentionCapacity {
     pub dropped: u64,
 }
 
+/// Whether the list is current and complete. Absent from producers older
+/// than this field; a reader treats absence as unknown.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionHealth {
+    /// False when no watchdog owner is running: the incidents are as last
+    /// recorded and nothing new is being detected.
+    pub owner_running: bool,
+    /// Incidents not opened in this store epoch because the open-incident limit
+    /// was reached.
+    pub refused_open: u64,
+    /// The open-incident limit.
+    pub open_limit: u64,
+}
+
 /// Incidents as of one journal position, with what is and is not being
 /// watched.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -444,6 +459,9 @@ pub struct AttentionList {
     pub coverage: Vec<AttentionSessionCoverage>,
     /// `capacity` on the wire.
     pub capacity: AttentionCapacity,
+    /// `health` on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<AttentionHealth>,
 }
 
 /// A bounded, paged view of resolved incidents.

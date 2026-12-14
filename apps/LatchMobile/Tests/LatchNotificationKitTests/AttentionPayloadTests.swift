@@ -13,6 +13,12 @@ final class AttentionPayloadTests: XCTestCase {
     /// `interop::INCIDENT_WIRE`: an incident alert, same key and event.
     let incidentWire = "7239545aa568996c8c6a364f1e08c4cbec8b54bd576a8c8e94627c49a6820a1aaa7e72e5ec7f798561fdaf69b6fed18abce1de05c74e5bd7d71823145beb5435115da3735c1b8fd2abe67f86cda6ce6c9b5901e45853cb31c2e2645943898abaf0914184d00a03d91c0cfaafab2258b127cddbfda95bd980aaa1da2bb7604ddf933dc8d9a3bf29670be33e1ffe07dcceb144798cd043dba64a5faddde0603071d0c86fd2a5265daefb94623eb412dfda7626761e780755bc41491979df5a95c4004504ca09bb2dd788ac38"
 
+    /// `interop::INCIDENT_V2_WIRE`: an incident alert with version 2
+    /// plaintext, the form the Mac seals now; same key and event. Its
+    /// plaintext is `interop::INCIDENT_V2_PLAINTEXT`, below.
+    let incidentV2Wire = "b48e3bfc681abbd5b01c87375482c6006ac1c796afb791184761ac7af06d3530670867c6b3bf6497b54282a9bfb8f494b55c6738c3abdada5ad5f9e76aea6520023346a9875367b3f4e38d31765bade36667efd094fc4d299941665eebdc40adb6981a74517ea9521a4df9fb174ed8093a2dcea41aff240883e8d36de4a68b0667bbbed0ea4db5f6a03277c01c6154c0504a3f8e507fe523094e6b5302a7d44bbe21cd6409328aa1626cb2a67235d50d5c026a79b5142d3d17326a4997f94d42a02e0216fae7a21475e934"
+    let incidentV2Plaintext = #"{"v":2,"s":"ses_vector","n":"auth-refactor","t":"Refactor auth","k":"approval","i":"inc_0123456789abcdef0123456789abcdef","c":"needs_input","x":1800000600}"#
+
     private var key: Curve25519.KeyAgreement.PrivateKey {
         try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(hex: secret)!)
     }
@@ -94,6 +100,39 @@ final class AttentionPayloadTests: XCTestCase {
         XCTAssertEqual(notification.body, "Needs your input")
         XCTAssertEqual(notification.sessionID, "ses_vector")
         XCTAssertEqual(notification.incidentID, "inc_0123456789abcdef0123456789abcdef")
+    }
+
+    /// The fixed version 2 vector shared with the Mac: it opens to the exact
+    /// plaintext, says `v` 2 and carries the incident keys; a version 3
+    /// alert sealed the same way is refused.
+    func testOpensTheVersion2IncidentVectorAndRefusesVersion3() throws {
+        let wire = try XCTUnwrap(Data(hex: incidentV2Wire))
+        var recipient = try HPKE.Recipient(
+            privateKey: key,
+            ciphersuite: .Curve25519_SHA256_ChachaPoly,
+            info: AttentionPayload.info,
+            encapsulatedKey: wire.prefix(32)
+        )
+        let plaintext = try recipient.open(wire.dropFirst(32), authenticating: Data(event.utf8))
+        XCTAssertEqual(String(decoding: plaintext, as: UTF8.self), incidentV2Plaintext)
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: plaintext) as? [String: Any])
+        XCTAssertEqual(raw["v"] as? Int, 2)
+
+        let payload = try AttentionPayload.open(sealedHex: incidentV2Wire, eventID: event, privateKey: key)
+        XCTAssertEqual(payload, AttentionPayload(
+            sessionID: "ses_vector", name: "auth-refactor", title: "Refactor auth", kind: .approval,
+            incidentID: "inc_0123456789abcdef0123456789abcdef", category: "needs_input", expiresAt: 1_800_000_600
+        ))
+        XCTAssertThrowsError(try AttentionPayload.open(sealedHex: incidentV2Wire, eventID: "another event", privateKey: key))
+
+        let version3 = incidentV2Plaintext.replacingOccurrences(of: #""v":2"#, with: #""v":3"#)
+        var sender = try HPKE.Sender(recipientKey: key.publicKey, ciphersuite: .Curve25519_SHA256_ChachaPoly, info: AttentionPayload.info)
+        let sealed = try sender.seal(Data(version3.utf8), authenticating: Data(event.utf8))
+        XCTAssertThrowsError(
+            try AttentionPayload.open(sealedHex: (sender.encapsulatedKey + sealed).lowercaseHex, eventID: event, privateKey: key)
+        ) { error in
+            XCTAssertEqual(error as? AttentionPayloadError, .unsupportedVersion)
+        }
     }
 
     /// What the phones shipped before incident alerts did with one: version

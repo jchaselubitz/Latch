@@ -37,6 +37,9 @@
     },
     "capacity": {
       "$ref": "#/$defs/AttentionCapacity"
+    },
+    "health": {
+      "$ref": "#/$defs/AttentionHealth"
     }
   },
   "$defs": {
@@ -92,6 +95,32 @@
           "type": "integer",
           "minimum": 0,
           "description": "Sessions left unwatched because the limit was hit."
+        }
+      }
+    },
+    "AttentionHealth": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Whether the list is current and complete. Absent from producers older than this field; a reader treats absence as unknown.",
+      "required": [
+        "ownerRunning",
+        "refusedOpen",
+        "openLimit"
+      ],
+      "properties": {
+        "ownerRunning": {
+          "type": "boolean",
+          "description": "False when no watchdog owner is running: the incidents are as last recorded and nothing new is being detected."
+        },
+        "refusedOpen": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Incidents not opened in this store epoch because the open-incident limit was reached."
+        },
+        "openLimit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The open-incident limit."
         }
       }
     }

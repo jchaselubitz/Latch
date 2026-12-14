@@ -44,6 +44,7 @@ use super::clock::{rfc3339, Clock};
 use super::config::{EngineConfig, WatchdogMode};
 use super::contract::{
     AttentionActorKind, AttentionCapacity, AttentionCategory, AttentionCoverage, AttentionCursor,
+    AttentionHealth,
     AttentionDestination, AttentionEvent, AttentionEventType, AttentionEventsPage,
     AttentionEventsResponse, AttentionGapReason, AttentionGapSnapshot, AttentionHistory,
     AttentionIncident, AttentionKind, AttentionList, AttentionNoteCode, AttentionObservation,
@@ -1579,6 +1580,14 @@ impl Engine {
             as_of: self.store.as_of(),
             coverage,
             capacity,
+            // An engine with a coverage source runs inside the watchdog
+            // owner; one without is a reader that took the gateway lock
+            // because no owner was running.
+            health: Some(AttentionHealth {
+                owner_running: self.source.is_some(),
+                refused_open: self.store.state.refused_open,
+                open_limit: self.config.bounds.max_open as u64,
+            }),
         }
     }
 

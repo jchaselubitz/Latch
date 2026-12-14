@@ -340,6 +340,27 @@ final class AttentionStoreTests: XCTestCase {
         )
     }
 
+    func testAMissingOwnerAndRefusedIncidentsAreWarned() async throws {
+        let commands = FakeCommands()
+        var current = list([incident()])
+        current.health = AttentionHealth(ownerRunning: false, refusedOpen: 3, openLimit: 200)
+        commands.current = current
+        let store = makeStore(commands)
+        await store.refresh()
+        await store.settleNotifications()
+        XCTAssertEqual(
+            store.warnings(knownSessions: [trustSession]),
+            [
+                "No Latch watchdog is running: these incidents are as last recorded and new blockers are not being detected.",
+                "3 blockers were not recorded: the limit of 200 open incidents was reached.",
+            ]
+        )
+        // A list from an older CLI says nothing about either.
+        commands.current = list([incident()])
+        await store.refresh()
+        XCTAssertEqual(store.warnings(knownSessions: [trustSession]), [])
+    }
+
     func testUnmutingARemovedSessionReplacesThePreferences() async {
         let commands = FakeCommands()
         commands.preferences.mutedSessions = ["ses_gone"]

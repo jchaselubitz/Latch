@@ -64,9 +64,9 @@ public struct AttentionPayload: Decodable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        // Incident alerts add `i`, `c` and `x` and still say version 1 so the
-        // phones shipped before them open them too; version 2 is accepted
-        // for when the Mac moves the version byte.
+        // The Mac seals every payload as version 2 (incident alerts add `i`,
+        // `c` and `x`); version 1 is still accepted for alerts sealed by an
+        // older Mac. Anything newer is refused.
         guard Self.supportedVersions.contains(try container.decode(Int.self, forKey: .version)) else {
             throw AttentionPayloadError.unsupportedVersion
         }
