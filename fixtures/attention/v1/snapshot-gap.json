@@ -1,0 +1,55 @@
+{
+  "schema": "latch.attention.snapshot/1",
+  "protocolVersion": 1,
+  "gap": true,
+  "gapReason": "cursor_expired",
+  "snapshot": {
+    "schema": "latch.attention.list/1",
+    "protocolVersion": 1,
+    "incidents": [
+      {
+        "incidentId": "inc_3b1f0c9d5e7a42b8a1c4d6e8f0a2b4c6",
+        "sessionRef": "ses_19c2a4f1b80a1f30",
+        "category": "needs_input",
+        "kind": "workspace_trust",
+        "urgency": "action_required",
+        "humanAction": true,
+        "status": "open",
+        "observation": "live",
+        "revision": 1,
+        "openedAt": "2026-12-14T12:00:02Z",
+        "updatedAt": "2026-12-14T12:00:02Z",
+        "sources": [
+          "screen"
+        ],
+        "summaryCode": "waiting_for_directory_trust",
+        "suggestedAction": "open_terminal",
+        "acknowledgements": [],
+        "muted": false,
+        "coverage": "full"
+      }
+    ],
+    "asOf": "5f1c9a0b7d3e4c21:41",
+    "coverage": [
+      {
+        "sessionRef": "ses_19c2a4f1b80a1f30",
+        "coverage": "full"
+      },
+      {
+        "sessionRef": "ses_19c2a5d0c11a2041",
+        "coverage": "limited",
+        "reason": "screen_only"
+      },
+      {
+        "sessionRef": "ses_19c2a60000b32152",
+        "coverage": "unavailable",
+        "reason": "capacity"
+      }
+    ],
+    "capacity": {
+      "watched": 2,
+      "limit": 64,
+      "dropped": 1
+    }
+  }
+}

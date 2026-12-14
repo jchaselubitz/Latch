@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latch.cooperativ.dev/schemas/attention/v1/attention-list.schema.json",
+  "title": "AttentionList",
+  "description": "Incidents as of one journal position, with what is and is not being watched.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "protocolVersion",
+    "incidents",
+    "asOf",
+    "coverage",
+    "capacity"
+  ],
+  "properties": {
+    "schema": {
+      "const": "latch.attention.list/1"
+    },
+    "protocolVersion": {
+      "const": 1
+    },
+    "incidents": {
+      "type": "array",
+      "items": {
+        "$ref": "attention-incident.schema.json"
+      }
+    },
+    "asOf": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionCursor"
+    },
+    "coverage": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AttentionSessionCoverage"
+      }
+    },
+    "capacity": {
+      "$ref": "#/$defs/AttentionCapacity"
+    }
+  },
+  "$defs": {
+    "AttentionCoverageReason": {
+      "type": "string",
+      "enum": [
+        "capacity",
+        "no_owner",
+        "observation_lost",
+        "unsupported_agent",
+        "unsupported_version",
+        "unsupported_language",
+        "screen_only"
+      ]
+    },
+    "AttentionSessionCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sessionRef",
+        "coverage"
+      ],
+      "properties": {
+        "sessionRef": {
+          "$ref": "attention-incident.schema.json#/$defs/AttentionSessionRef"
+        },
+        "coverage": {
+          "$ref": "attention-incident.schema.json#/$defs/AttentionCoverage"
+        },
+        "reason": {
+          "$ref": "#/$defs/AttentionCoverageReason"
+        }
+      }
+    },
+    "AttentionCapacity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "watched",
+        "limit",
+        "dropped"
+      ],
+      "properties": {
+        "watched": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dropped": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions left unwatched because the limit was hit."
+        }
+      }
+    }
+  }
+}

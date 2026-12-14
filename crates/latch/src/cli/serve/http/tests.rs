@@ -181,6 +181,7 @@ fn current_capabilities_advertise_supported_session_agents() {
         attachment_max_bytes: None,
         session_provenance: None,
         conversation_state_only_snapshot: None,
+        attention: None,
         session_instructions: None,
         overlord: None,
     })
@@ -198,6 +199,7 @@ fn current_capabilities_advertise_supported_session_agents() {
         attachment_max_bytes: None,
         session_provenance: None,
         conversation_state_only_snapshot: None,
+        attention: None,
         session_instructions: None,
         overlord: None,
     })
@@ -229,6 +231,7 @@ fn instruction_and_overlord_features_are_absent_unless_served() {
         attachment_max_bytes: None,
         session_provenance: None,
         conversation_state_only_snapshot: None,
+        attention: None,
         session_instructions: None,
         overlord: None,
     })
@@ -242,6 +245,7 @@ fn instruction_and_overlord_features_are_absent_unless_served() {
         attachment_max_bytes: None,
         session_provenance: None,
         conversation_state_only_snapshot: None,
+        attention: None,
         session_instructions: Some(SessionInstructionsSupport {
             agents: vec![SessionAgent::Claude],
             max_bytes: 8192,
@@ -1077,6 +1081,7 @@ fn current_capabilities_advertise_attachments_with_their_limit() {
         attachment_max_bytes: Some(ATTACHMENT_MAX_BYTES),
         session_provenance: None,
         conversation_state_only_snapshot: None,
+        attention: None,
         session_instructions: None,
         overlord: None,
     })

@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latch.cooperativ.dev/schemas/attention/v1/attention-preferences.schema.json",
+  "title": "AttentionPreferences",
+  "description": "The owner's choices. Muting stops notifications; it never resolves or hides an incident.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "protocolVersion",
+    "mutedCategories",
+    "mutedSessions",
+    "stall",
+    "explicitWatches"
+  ],
+  "properties": {
+    "schema": {
+      "const": "latch.attention.preferences/1"
+    },
+    "protocolVersion": {
+      "const": 1
+    },
+    "mutedCategories": {
+      "type": "array",
+      "items": {
+        "$ref": "attention-incident.schema.json#/$defs/AttentionCategory"
+      },
+      "uniqueItems": true
+    },
+    "mutedSessions": {
+      "type": "array",
+      "items": {
+        "$ref": "attention-incident.schema.json#/$defs/AttentionSessionRef"
+      },
+      "uniqueItems": true,
+      "maxItems": 256
+    },
+    "stall": {
+      "$ref": "#/$defs/AttentionStallPreference"
+    },
+    "explicitWatches": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AttentionExplicitWatch"
+      },
+      "maxItems": 64
+    }
+  },
+  "$defs": {
+    "AttentionStallPreference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "afterSeconds"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Off by default."
+        },
+        "afterSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "description": "Default 900."
+        }
+      }
+    },
+    "AttentionWatchAgent": {
+      "type": "string",
+      "enum": [
+        "claude",
+        "codex"
+      ]
+    },
+    "AttentionExplicitWatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sessionRef",
+        "agent"
+      ],
+      "properties": {
+        "sessionRef": {
+          "$ref": "attention-incident.schema.json#/$defs/AttentionSessionRef"
+        },
+        "agent": {
+          "$ref": "#/$defs/AttentionWatchAgent"
+        }
+      }
+    }
+  }
+}

@@ -80,6 +80,51 @@ shared host the `/tmp` findings rank higher.
 - **Frames are capped at 16 MiB** before allocation, and JSON that fails to
   parse ends only that connection.
 
+### 2026-12-14: `Stat.foreground` (session watchdog, coo:1513 W4)
+
+`Stat` gained an optional `foreground` object so `latch` can tell an agent
+started inside a Latch shell from the shell itself, and a job that returned
+to the prompt from a session that ended. It is additive: `PROTOCOL_VERSION`
+stays 1, there is no new request, and no signal, input or resize path was
+touched.
+
+| Field | Source | Meaning |
+|---|---|---|
+| `foreground.pgid` | `tcgetpgrp` on the PTY master (`pty::foreground_group`) | The terminal's foreground process group. |
+| `foreground.is_leader` | `pgid == child_pid` | The launched program holds the foreground, not a job it started. The child calls `setsid`, so its pid is its group id, and a session leader cannot change group. |
+
+Review against the checklist (each "checked, unchanged" unless stated):
+
+- **Filesystem, peer identity, launcher:** nothing touched.
+- **Process and pid:** the query runs under the session lock after checking
+  `exit`, the same rule as `kill(-pid)`, so it never runs against a master
+  whose child was reaped. `tcgetpgrp` does not block. The daemon only reads
+  a number; it never signals, names or inspects the group. A pgid of 0
+  (macOS reports 0 when no group holds the terminal; Linux once the session
+  leader is gone) or an error leaves the field out.
+- **Bounds:** no new queue, buffer or client-sized allocation; the field is
+  two integers computed per `stat` and stored nowhere.
+- **Child-controlled data:** the child chooses which of its own groups is in
+  the foreground (`tcsetpgrp` only accepts groups in the terminal's session).
+  The value is a number, never a path, command or argument. Readers treat it
+  as a hint: `latch` names the group leader only after checking that the pid
+  still leads that group inside this session (pid reuse), and pairs it with
+  screen evidence before calling a session an agent session.
+- **Panics and errors:** no `unwrap`; a failed query costs the field, never
+  the `stat` call.
+- **Protocol:** `#[serde(default)]` and `skip_serializing_if = "Option::is_none"`:
+  absent on the wire when unknown, and a reader built before the field
+  ignores it (`protocol::tests::an_older_client_parses_a_stat_reply_that_carries_foreground`).
+- **Privacy:** no process name, argv, environment or path enters the kernel.
+  Naming the executable happens in `latch` (`session::foreground`), from
+  `proc_pidpath` on macOS or `/proc/<pid>/exe` on Linux, and yields only a
+  known agent kind or unknown.
+
+Findings: none. Tests: `stat_reports_the_session_leader_in_the_foreground`,
+`stat_follows_a_foreground_job_and_the_return_to_the_shell`,
+`foreground_is_absent_once_the_session_has_exited`,
+`foreground_needs_no_viewer_and_attaches_nothing` (`tests/session.rs`).
+
 ## 3. Known limitations (deferred, not fixed here)
 
 - **Input can wedge on a child that stops reading.** `write_input` holds the
@@ -127,6 +172,10 @@ needs a reason written next to it.
 8. The daemon never exits without `shutdown`'s cleanup except through the
    signal handler, which performs the same cleanup.
 9. The program runs in its requested cwd or not at all.
+10. `Stat.foreground` is read-only and computed on demand: queried under the
+    session lock only while `exit` is unset, absent on failure, and carries
+    numbers only. The kernel never names, inspects or signals the foreground
+    group.
 
 ## 5. Running the suite
 

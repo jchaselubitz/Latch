@@ -1153,6 +1153,7 @@ fn stat(shared: &Shared) -> Result<Stat> {
         .surface
         .as_ref()
         .map_or(0, |surface| surface.queue.len());
+    let foreground = foreground(shared, &session);
     Ok(Stat {
         id: shared.config.id.clone(),
         protocol: PROTOCOL_VERSION,
@@ -1183,6 +1184,26 @@ fn stat(shared: &Shared) -> Result<Stat> {
         control_failures: shared.control_failures.load(Ordering::Relaxed),
         parser_resets: shared.parser_resets.load(Ordering::Relaxed),
         subscriber_evictions: shared.events.evictions.load(Ordering::Relaxed),
+        foreground,
+    })
+}
+
+/// The terminal's foreground group, while the child runs.
+///
+/// Asked under the session lock so `exit` cannot be recorded (and the master
+/// cannot lose its slave to a reaped child) between the check and the ioctl.
+/// `tcgetpgrp` never blocks. Any failure, or a value that is not a real group
+/// id, leaves the field out: the stat call itself never fails for it.
+fn foreground(shared: &Shared, session: &Session) -> Option<protocol::Foreground> {
+    if session.exit.is_some() {
+        return None;
+    }
+    let pgid = pty::foreground_group(shared.master_fd).ok()?;
+    Some(protocol::Foreground {
+        pgid,
+        // `setsid` in the child makes its pid its group id, and a session
+        // leader cannot move to another group, so the pid is the group.
+        is_leader: pgid == shared.child_pid,
     })
 }
 

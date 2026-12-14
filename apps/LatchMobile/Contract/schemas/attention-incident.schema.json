@@ -1,0 +1,342 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latch.cooperativ.dev/schemas/attention/v1/attention-incident.schema.json",
+  "title": "AttentionIncident",
+  "description": "One blocker on one session, with one identity for its whole life. Metadata and codes only: no screen text, paths, commands, URLs or transcript content.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "incidentId",
+    "sessionRef",
+    "category",
+    "kind",
+    "urgency",
+    "humanAction",
+    "status",
+    "observation",
+    "revision",
+    "openedAt",
+    "updatedAt",
+    "sources",
+    "summaryCode",
+    "suggestedAction",
+    "acknowledgements",
+    "muted",
+    "coverage"
+  ],
+  "properties": {
+    "incidentId": {
+      "$ref": "#/$defs/AttentionIncidentId"
+    },
+    "sessionRef": {
+      "$ref": "#/$defs/AttentionSessionRef"
+    },
+    "category": {
+      "$ref": "#/$defs/AttentionCategory"
+    },
+    "kind": {
+      "$ref": "#/$defs/AttentionKind"
+    },
+    "urgency": {
+      "$ref": "#/$defs/AttentionUrgency"
+    },
+    "humanAction": {
+      "type": "boolean"
+    },
+    "status": {
+      "$ref": "#/$defs/AttentionStatus"
+    },
+    "observation": {
+      "$ref": "#/$defs/AttentionObservation"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Increases by one on every change to this incident."
+    },
+    "openedAt": {
+      "$ref": "#/$defs/AttentionTimestamp"
+    },
+    "updatedAt": {
+      "$ref": "#/$defs/AttentionTimestamp"
+    },
+    "resolvedAt": {
+      "$ref": "#/$defs/AttentionTimestamp"
+    },
+    "resolution": {
+      "$ref": "#/$defs/AttentionResolution"
+    },
+    "retryAt": {
+      "$ref": "#/$defs/AttentionTimestamp"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AttentionSource"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "summaryCode": {
+      "$ref": "#/$defs/AttentionSummaryCode"
+    },
+    "suggestedAction": {
+      "$ref": "#/$defs/AttentionSuggestedAction"
+    },
+    "acknowledgements": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AttentionAcknowledgement"
+      },
+      "maxItems": 16
+    },
+    "muted": {
+      "type": "boolean",
+      "description": "Derived from preferences. A muted incident stays open and visible."
+    },
+    "coverage": {
+      "$ref": "#/$defs/AttentionCoverage"
+    },
+    "synthetic": {
+      "type": "boolean",
+      "description": "True only for a test incident that no session produced. Absent means real."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "resolved"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "resolvedAt",
+          "resolution"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "resolvedAt"
+              ]
+            },
+            {
+              "required": [
+                "resolution"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "AttentionIncidentId": {
+      "type": "string",
+      "pattern": "^inc_[A-Za-z0-9_]{1,80}$"
+    },
+    "AttentionSessionRef": {
+      "type": "string",
+      "pattern": "^ses_[A-Za-z0-9]{1,64}$",
+      "description": "Scoped Latch session id. Never a name or a directory."
+    },
+    "AttentionActorRef": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "Opaque device, destination or local-user reference. Never a display name."
+    },
+    "AttentionTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "description": "RFC 3339 UTC."
+    },
+    "AttentionCursor": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}:[0-9]{1,20}$",
+      "description": "Opaque '<storeEpoch>:<seq>' position in the attention journal. Clients return it unchanged."
+    },
+    "AttentionCategory": {
+      "type": "string",
+      "enum": [
+        "needs_input",
+        "sign_in_required",
+        "connection_problem",
+        "rate_limited",
+        "agent_stopped",
+        "possibly_stalled"
+      ]
+    },
+    "AttentionKind": {
+      "type": "string",
+      "enum": [
+        "workspace_trust",
+        "permission",
+        "choice",
+        "confirmation",
+        "question",
+        "plan_approval",
+        "elicitation",
+        "sign_in",
+        "retrying",
+        "retries_exhausted",
+        "rate_limit",
+        "crashed",
+        "exited_error",
+        "returned_to_shell",
+        "no_progress"
+      ]
+    },
+    "AttentionUrgency": {
+      "type": "string",
+      "enum": [
+        "action_required",
+        "waiting",
+        "advisory"
+      ]
+    },
+    "AttentionStatus": {
+      "type": "string",
+      "enum": [
+        "open",
+        "resolved"
+      ]
+    },
+    "AttentionObservation": {
+      "type": "string",
+      "enum": [
+        "live",
+        "unknown"
+      ],
+      "description": "'unknown' freezes the incident: it is neither confirmed nor resolved."
+    },
+    "AttentionResolution": {
+      "type": "string",
+      "enum": [
+        "answered",
+        "resumed",
+        "superseded",
+        "session_exited",
+        "expired"
+      ]
+    },
+    "AttentionSource": {
+      "type": "string",
+      "enum": [
+        "structured",
+        "screen",
+        "lifecycle"
+      ]
+    },
+    "AttentionSummaryCode": {
+      "type": "string",
+      "enum": [
+        "waiting_for_directory_trust",
+        "waiting_for_permission",
+        "waiting_for_choice",
+        "waiting_for_confirmation",
+        "waiting_for_answer",
+        "waiting_for_plan_approval",
+        "waiting_for_information",
+        "sign_in_required",
+        "connection_retrying",
+        "connection_retries_exhausted",
+        "rate_limit_waiting",
+        "rate_limit_action_required",
+        "agent_exited_unexpectedly",
+        "agent_returned_to_shell",
+        "possibly_stalled"
+      ],
+      "description": "Code a client turns into its own fixed sentence. No captured text is ever carried."
+    },
+    "AttentionSuggestedAction": {
+      "type": "string",
+      "enum": [
+        "open_terminal",
+        "open_conversation",
+        "wait",
+        "sign_in"
+      ]
+    },
+    "AttentionActorKind": {
+      "type": "string",
+      "enum": [
+        "person",
+        "agent"
+      ]
+    },
+    "AttentionNoteCode": {
+      "type": "string",
+      "enum": [
+        "investigating",
+        "will_handle",
+        "waiting_on_someone",
+        "deferred"
+      ]
+    },
+    "AttentionCoverage": {
+      "type": "string",
+      "enum": [
+        "full",
+        "limited",
+        "unavailable"
+      ]
+    },
+    "AttentionAcknowledgement": {
+      "type": "object",
+      "description": "Who is looking. An acknowledgement never changes status and never approves anything.",
+      "additionalProperties": false,
+      "required": [
+        "actorKind",
+        "actorRef",
+        "at"
+      ],
+      "properties": {
+        "actorKind": {
+          "$ref": "#/$defs/AttentionActorKind"
+        },
+        "actorRef": {
+          "$ref": "#/$defs/AttentionActorRef"
+        },
+        "at": {
+          "$ref": "#/$defs/AttentionTimestamp"
+        },
+        "note": {
+          "$ref": "#/$defs/AttentionNoteCode"
+        }
+      }
+    },
+    "AttentionSessionSummary": {
+      "type": "object",
+      "description": "The open incident shown on a remote-access session list row.",
+      "additionalProperties": false,
+      "required": [
+        "incidentId",
+        "category",
+        "summaryCode",
+        "since"
+      ],
+      "properties": {
+        "incidentId": {
+          "$ref": "#/$defs/AttentionIncidentId"
+        },
+        "category": {
+          "$ref": "#/$defs/AttentionCategory"
+        },
+        "summaryCode": {
+          "$ref": "#/$defs/AttentionSummaryCode"
+        },
+        "since": {
+          "$ref": "#/$defs/AttentionTimestamp"
+        }
+      }
+    }
+  }
+}

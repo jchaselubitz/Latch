@@ -1,5 +1,5 @@
 // Generated from schemas/remote-access/v2/*.schema.json; do not edit by hand.
-// Canonical schema set SHA-256: 5d62f01d5ba76b5c4ec1a3659465000f09692f0938423b24be1d3ef03c26eff9
+// Canonical schema set SHA-256: a81ec9dca8d4bd4d8b575c3d08d099972c3ec109bbcfd13ec9435e0f89d80a38
 
 
 export type TerminalCloseReason =
@@ -75,6 +75,8 @@ export type GatewayFeatures = {
   /** True when the conversation upgrade accepts `initialSnapshot=state_only`.
    * Absent on an older gateway, which sends the full initial snapshot. */
   conversationStateOnlySnapshot?: boolean;
+  /** Attention contract major version served. Absent means unavailable. */
+  attention?: number;
 };
 /** Git routes (all at the control grant), served when the matching
  * `endpoints.git*` key is true. Paths are display text; `pathKey` is the

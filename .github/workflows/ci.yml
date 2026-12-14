@@ -20,6 +20,10 @@ jobs:
         run: ./scripts/check-remote-link-contract.sh
       - name: Generated v2 contracts
         run: python3 scripts/generate-remote-access-types.py --check
+      # The schema examples themselves are validated by the Rust test
+      # crates/latch/tests/attention_contract.rs.
+      - name: Generated attention contracts
+        run: python3 scripts/generate-attention-types.py --check
       # The mobile app generates its Swift types from the same schemas and
       # vendors the copies it was generated from. This fails while the app
       # still speaks an older contract than the one in this commit, which is

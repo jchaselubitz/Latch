@@ -42,10 +42,32 @@ NAMES = (
     "git-push.schema.json",
     "git-commit-message.schema.json",
 )
+# The attention set is read by type, not spelled out by hand: see
+# attention_types below and scripts/generate-attention-types.py, which emits
+# the Rust and TypeScript forms from the same documents.
+ATTENTION_NAMES = (
+    "attention-incident.schema.json",
+    "attention-event.schema.json",
+    "attention-list.schema.json",
+    "attention-history.schema.json",
+    "attention-snapshot.schema.json",
+    "attention-destination.schema.json",
+    "attention-preferences.schema.json",
+)
+ATTENTION_OPEN_ENUMS = {
+    "AttentionCategory", "AttentionKind", "AttentionSummaryCode", "AttentionSuggestedAction",
+}
 SOURCES = {
-    f"schemas/remote-access/v2/{name}":
-        f"https://latch.cooperativ.dev/schemas/remote-access/v2/{name}"
-    for name in NAMES
+    **{
+        f"schemas/remote-access/v2/{name}":
+            f"https://latch.cooperativ.dev/schemas/remote-access/v2/{name}"
+        for name in NAMES
+    },
+    **{
+        f"schemas/attention/v1/{name}":
+            f"https://latch.cooperativ.dev/schemas/attention/v1/{name}"
+        for name in ATTENTION_NAMES
+    },
 }
 
 
@@ -1815,6 +1837,9 @@ public struct GatewayFeatures: Codable, Equatable, Sendable {
     /// which means unknown rather than unavailable.
     public var overlord: OverlordReadiness?
     public var gitCommitMessage: GitDraftReadiness?
+    /// Attention contract major version the Mac serves. `nil` means it does
+    /// not serve attention incidents.
+    public var attention: Int?
 
     public init(
         exclusiveTerminal: Bool = false,
@@ -1823,7 +1848,8 @@ public struct GatewayFeatures: Codable, Equatable, Sendable {
         sessionProvenance: Bool? = nil,
         sessionInstructions: SessionInstructionsSupport? = nil,
         overlord: OverlordReadiness? = nil,
-        gitCommitMessage: GitDraftReadiness? = nil
+        gitCommitMessage: GitDraftReadiness? = nil,
+        attention: Int? = nil
     ) {
         self.exclusiveTerminal = exclusiveTerminal
         self.sessionAgents = sessionAgents
@@ -1832,10 +1858,11 @@ public struct GatewayFeatures: Codable, Equatable, Sendable {
         self.sessionInstructions = sessionInstructions
         self.overlord = overlord
         self.gitCommitMessage = gitCommitMessage
+        self.attention = attention
     }
 
     private enum CodingKeys: String, CodingKey {
-        case exclusiveTerminal, sessionAgents, attachmentMaxBytes, sessionProvenance, sessionInstructions, overlord, gitCommitMessage
+        case exclusiveTerminal, sessionAgents, attachmentMaxBytes, sessionProvenance, sessionInstructions, overlord, gitCommitMessage, attention
     }
 
     public init(from decoder: Decoder) throws {
@@ -1848,6 +1875,7 @@ public struct GatewayFeatures: Codable, Equatable, Sendable {
         sessionInstructions = try? container.decodeIfPresent(SessionInstructionsSupport.self, forKey: .sessionInstructions)
         overlord = try? container.decodeIfPresent(OverlordReadiness.self, forKey: .overlord)
         gitCommitMessage = try? container.decodeIfPresent(GitDraftReadiness.self, forKey: .gitCommitMessage)
+        attention = try? container.decodeIfPresent(Int.self, forKey: .attention)
     }
 }
 
@@ -2487,6 +2515,91 @@ def draft_types(root) -> str:
     return out
 
 
+def attention_types(root) -> str:
+    documents = {name: load(root, f"schemas/attention/v1/{name}") for name in ATTENTION_NAMES}
+    named: dict[str, dict] = {}
+    for document in documents.values():
+        found = dict(document.get("$defs", {}))
+        if "oneOf" in document or document.get("type") == "object":
+            found[document["title"]] = document
+        for type_name, node in found.items():
+            if type_name in named:
+                raise ContractError(f"{type_name} is defined twice")
+            named[type_name] = node
+
+    def referenced(node: dict) -> str | None:
+        if "allOf" in node and "$ref" in node["allOf"][0]:
+            node = node["allOf"][0]
+        if "$ref" not in node:
+            return None
+        document, _, pointer = node["$ref"].partition("#")
+        return pointer.removeprefix("/$defs/") if pointer else documents[document]["title"]
+
+    def kind(node: dict) -> str:
+        name = referenced(node)
+        if name:
+            return name
+        if node.get("type") == "array":
+            return "[" + kind(node["items"]) + "]"
+        if "const" in node:
+            return {bool: "Bool", int: "Int", str: "String"}[type(node["const"])]
+        return {"string": "String", "integer": "Int", "boolean": "Bool"}[node["type"]]
+
+    def case_name(value: str) -> str:
+        parts = value.split("_")
+        return parts[0] + "".join(part.title() for part in parts[1:])
+
+    out = "\n// Attention contract, major version 1.\n"
+    out += "public enum LatchAttentionContract {\n    public static let schemaVersion = 1\n}\n\n"
+    for name, node in named.items():
+        if "enum" in node:
+            out += f"public enum {name}: String, Codable, Sendable, Hashable {{\n"
+            out += "".join(f'    case {case_name(v)} = "{v}"\n' for v in node["enum"])
+            if name in ATTENTION_OPEN_ENUMS:
+                out += "    /// A value this build does not know. Show it generically.\n"
+                out += "    case unknown\n\n"
+                out += "    public init(from decoder: Decoder) throws {\n"
+                out += "        self = try decodeWireEnum(decoder, fallback: .unknown)\n    }\n"
+            out += "}\n\n"
+        elif "oneOf" in node:
+            gap, page = "AttentionGapSnapshot", "AttentionEventsPage"
+            if {referenced(b) for b in node["oneOf"]} != {gap, page}:
+                raise ContractError(f"unsupported union {name}")
+            out += f"public enum {name}: Codable, Equatable, Sendable {{\n"
+            out += f"    case events({page})\n    case gap({gap})\n\n"
+            out += "    private enum CodingKeys: String, CodingKey { case gap }\n\n"
+            out += "    public init(from decoder: Decoder) throws {\n"
+            out += "        let container = try decoder.container(keyedBy: CodingKeys.self)\n"
+            out += "        if try container.decode(Bool.self, forKey: .gap) {\n"
+            out += f"            self = .gap(try {gap}(from: decoder))\n"
+            out += "        } else {\n"
+            out += f"            self = .events(try {page}(from: decoder))\n"
+            out += "        }\n    }\n\n"
+            out += "    public func encode(to encoder: Encoder) throws {\n"
+            out += "        switch self {\n"
+            out += "        case .events(let value): try value.encode(to: encoder)\n"
+            out += "        case .gap(let value): try value.encode(to: encoder)\n"
+            out += "        }\n    }\n}\n\n"
+        elif node.get("type") == "object":
+            required = set(node["required"])
+            fields = [
+                (key, kind(value) + ("" if key in required else "?"))
+                for key, value in node["properties"].items()
+            ]
+            out += f"public struct {name}: Codable, Equatable, Sendable {{\n"
+            out += "".join(f"    public var {key}: {swift}\n" for key, swift in fields)
+            out += "\n    public init(\n        "
+            out += ",\n        ".join(
+                f"{key}: {swift}" + (" = nil" if swift.endswith("?") else "") for key, swift in fields
+            )
+            out += "\n    ) {\n"
+            out += "".join(f"        self.{key} = {key}\n" for key, _ in fields)
+            out += "    }\n}\n\n"
+        else:
+            out += f"public typealias {name} = {kind(node)}\n\n"
+    return out
+
+
 def outputs(root: Path) -> dict[Path, str]:
     files: dict[Path, str] = {}
     entries = []
@@ -2497,7 +2610,7 @@ def outputs(root: Path) -> dict[Path, str]:
         files[VENDORED / Path(relative).name] = text
         schema_texts.append(text)
         entries.append({"source": relative, "sha256": digest(text)})
-    source = swift_source(digest("".join(schema_texts))) + draft_types(root)
+    source = swift_source(digest("".join(schema_texts))) + draft_types(root) + attention_types(root)
     files[SWIFT] = source
     files[MANIFEST] = json.dumps({
         "protocolVersion": 2,

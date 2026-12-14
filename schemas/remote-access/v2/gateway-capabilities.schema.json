@@ -317,6 +317,11 @@
         "gitCommitMessage": {
           "$ref": "git-commit-message.schema.json#/$defs/GitDraftReadiness"
         },
+        "attention": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Attention contract major version this gateway serves (1). Present only when it serves attention incidents; absence means unavailable."
+        },
         "conversationStateOnlySnapshot": {
           "type": "boolean",
           "description": "True when WS /v2/sessions/{id}/conversation accepts initialSnapshot=state_only on the upgrade URL. An opted-in connection whose first server frame is a snapshot receives the authoritative generation, revision, operationEpoch and state with no transcript items, marked itemsOmitted: true. Absence means unavailable: an older gateway ignores the parameter and sends the full initial snapshot."

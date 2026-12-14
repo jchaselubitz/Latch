@@ -132,6 +132,11 @@ Do not add a stored status field or process id. The authenticated daemon stat
 reply is authoritative. A child process id may be queried for an immediate
 signal operation but is never persisted.
 
+The attention incident log is the one durable record derived from observing
+sessions. It is history, never an authority for session state, and it is the
+only surface with an event cursor. Its bounds and the reasons are in
+[`DECISION_ATTENTION_INBOX.md`](DECISION_ATTENTION_INBOX.md).
+
 ## Launch secrets never reach disk
 
 `latch create` accepts launch material over stdin. The engine transfers it to

@@ -1,0 +1,38 @@
+{
+  "schema": "latch.attention.snapshot/1",
+  "protocolVersion": 1,
+  "gap": false,
+  "events": [
+    {
+      "schema": "latch.attention.event/1",
+      "eventId": "evt_42_5f1c9a0b7d3e4c21",
+      "type": "updated",
+      "incidentId": "inc_3b1f0c9d5e7a42b8a1c4d6e8f0a2b4c6",
+      "sessionRef": "ses_19c2a4f1b80a1f30",
+      "revision": 2,
+      "occurredAt": "2026-12-14T12:00:09Z",
+      "emittedAt": "2026-12-14T12:00:09Z",
+      "category": "needs_input",
+      "urgency": "action_required",
+      "humanAction": true,
+      "summary": "waiting_for_directory_trust",
+      "cursor": "5f1c9a0b7d3e4c21:42"
+    },
+    {
+      "schema": "latch.attention.event/1",
+      "eventId": "evt_43_5f1c9a0b7d3e4c21",
+      "type": "acknowledged",
+      "incidentId": "inc_3b1f0c9d5e7a42b8a1c4d6e8f0a2b4c6",
+      "sessionRef": "ses_19c2a4f1b80a1f30",
+      "revision": 3,
+      "occurredAt": "2026-12-14T12:01:30Z",
+      "emittedAt": "2026-12-14T12:01:30Z",
+      "category": "needs_input",
+      "urgency": "action_required",
+      "humanAction": true,
+      "summary": "waiting_for_directory_trust",
+      "cursor": "5f1c9a0b7d3e4c21:43"
+    }
+  ],
+  "cursor": "5f1c9a0b7d3e4c21:43"
+}

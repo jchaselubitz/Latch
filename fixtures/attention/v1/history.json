@@ -1,0 +1,40 @@
+{
+  "schema": "latch.attention.history/1",
+  "protocolVersion": 1,
+  "incidents": [
+    {
+      "incidentId": "inc_9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a",
+      "sessionRef": "ses_19c2a5d0c11a2041",
+      "category": "rate_limited",
+      "kind": "rate_limit",
+      "urgency": "waiting",
+      "humanAction": false,
+      "status": "resolved",
+      "observation": "live",
+      "revision": 3,
+      "openedAt": "2026-12-14T09:00:00Z",
+      "updatedAt": "2026-12-14T09:21:04Z",
+      "resolvedAt": "2026-12-14T09:21:04Z",
+      "resolution": "resumed",
+      "retryAt": "2026-12-14T09:20:00Z",
+      "sources": [
+        "structured",
+        "screen"
+      ],
+      "summaryCode": "rate_limit_waiting",
+      "suggestedAction": "wait",
+      "acknowledgements": [
+        {
+          "actorKind": "agent",
+          "actorRef": "dst_dot01",
+          "at": "2026-12-14T09:02:00Z",
+          "note": "investigating"
+        }
+      ],
+      "muted": false,
+      "coverage": "full"
+    }
+  ],
+  "asOf": "5f1c9a0b7d3e4c21:44",
+  "nextPage": "p2"
+}

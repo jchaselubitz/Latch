@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latch.cooperativ.dev/schemas/attention/v1/attention-event.schema.json",
+  "title": "AttentionEvent",
+  "description": "One lifecycle change of one incident. eventId is the idempotency key.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "eventId",
+    "type",
+    "incidentId",
+    "sessionRef",
+    "revision",
+    "occurredAt",
+    "emittedAt",
+    "category",
+    "urgency",
+    "humanAction",
+    "summary",
+    "cursor"
+  ],
+  "properties": {
+    "schema": {
+      "const": "latch.attention.event/1"
+    },
+    "eventId": {
+      "type": "string",
+      "pattern": "^evt_[A-Za-z0-9_-]{1,96}$"
+    },
+    "type": {
+      "$ref": "#/$defs/AttentionEventType"
+    },
+    "incidentId": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionIncidentId"
+    },
+    "sessionRef": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionSessionRef"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurredAt": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionTimestamp"
+    },
+    "emittedAt": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionTimestamp"
+    },
+    "category": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionCategory"
+    },
+    "urgency": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionUrgency"
+    },
+    "humanAction": {
+      "type": "boolean"
+    },
+    "summary": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionSummaryCode"
+    },
+    "cursor": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionCursor"
+    },
+    "synthetic": {
+      "type": "boolean"
+    }
+  },
+  "$defs": {
+    "AttentionEventType": {
+      "type": "string",
+      "enum": [
+        "opened",
+        "updated",
+        "acknowledged",
+        "resolved"
+      ]
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latch.cooperativ.dev/schemas/attention/v1/attention-snapshot.schema.json",
+  "title": "AttentionEventsResponse",
+  "description": "Answer to 'events after this cursor': the events, or a snapshot when the cursor can no longer be served.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/AttentionEventsPage"
+    },
+    {
+      "$ref": "#/$defs/AttentionGapSnapshot"
+    }
+  ],
+  "$defs": {
+    "AttentionGapReason": {
+      "type": "string",
+      "enum": [
+        "cursor_expired",
+        "epoch_changed"
+      ]
+    },
+    "AttentionEventsPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "protocolVersion",
+        "gap",
+        "events",
+        "cursor"
+      ],
+      "properties": {
+        "schema": {
+          "const": "latch.attention.snapshot/1"
+        },
+        "protocolVersion": {
+          "const": 1
+        },
+        "gap": {
+          "const": false
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "attention-event.schema.json"
+          },
+          "maxItems": 500
+        },
+        "cursor": {
+          "$ref": "attention-incident.schema.json#/$defs/AttentionCursor",
+          "description": "Resume after this position."
+        }
+      }
+    },
+    "AttentionGapSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "protocolVersion",
+        "gap",
+        "gapReason",
+        "snapshot"
+      ],
+      "properties": {
+        "schema": {
+          "const": "latch.attention.snapshot/1"
+        },
+        "protocolVersion": {
+          "const": 1
+        },
+        "gap": {
+          "const": true
+        },
+        "gapReason": {
+          "$ref": "#/$defs/AttentionGapReason"
+        },
+        "snapshot": {
+          "$ref": "attention-list.schema.json",
+          "description": "Every open incident. Replace local state with it, then resume after snapshot.asOf."
+        }
+      }
+    }
+  }
+}

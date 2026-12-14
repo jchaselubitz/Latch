@@ -1,0 +1,6 @@
+{
+  "schema": "latch.attention.snapshot/1",
+  "protocolVersion": 1,
+  "gap": true,
+  "gapReason": "epoch_changed"
+}

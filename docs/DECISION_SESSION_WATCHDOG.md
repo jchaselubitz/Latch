@@ -1,0 +1,90 @@
+# Decision: a passive watchdog finds blockers the agent cannot report
+
+**Status:** decided, not implemented.
+**Date:** 2026-12-14
+**Mission:** coo:1513.yz0n
+**Scope:** session observation for attention incidents. Storage and contracts
+are in [`DECISION_ATTENTION_INBOX.md`](DECISION_ATTENTION_INBOX.md). The owner
+made every decision recorded here on 2026-12-14.
+
+## Policy
+
+An agent can be blocked before it can say so: a directory-trust prompt appears
+before any hook, transcript or event exists. Latch reads the session instead.
+
+**Observation is passive.** The watcher uses latchd `Stat`, `Snapshot` and
+`Subscribe`. It never sends `Attach`, `Resize`, `Write`, `Key`, `Paste`,
+`Submit` or `Signal`, so it takes no surface, changes no size and answers
+nothing. Screen text is held only for one rule evaluation and is never logged or
+stored. A request that times out means "unknown", never "resolved".
+
+**Screen rules are structural.** A rule matches the shape of a live prompt: a
+selection pointer on an option row, numbered sibling options, a confirm footer,
+and the dialog being the last content on the primary screen. Text alone never
+matches, which is what rejects history, quoted examples, source code and stale
+errors. A candidate counts only after two identical reads at least 500 ms apart.
+Rules are deterministic, per agent, and involve no model call. Structured
+requests from the Conversation Hub take precedence where they exist.
+
+## Who keeps the watcher running (D1, accepted)
+
+The watcher lives in the process that holds the gateway lock. When no process
+holds it, `latch create` starts a **headless owner** that serves attention and
+the Hub only, opens no remote link, and exits after the last session ends.
+
+Reason: sessions that Overlord launches through `latch create` with no viewer
+otherwise have no owner unless Desktop runs with Remote Access on.
+
+## latchd foreground field (D2, accepted)
+
+The latchd `Stat` reply gains a read-only, optional field describing the PTY's
+foreground process group, so an agent started inside a Latch shell can be
+recognised. It is the only kernel change this mission makes for detection, and
+it goes through the latchd security review. A session counts as an agent only
+when the foreground executable is a known agent **and** the screen matches that
+agent. Shell output alone never establishes it.
+
+## Push without Desktop (D5, revised)
+
+D5 was first accepted as out of scope, then reversed the same day. A Rust push
+forwarder that the headless owner runs when Desktop is not forwarding **is in
+scope** (objective coo:1513.69rs), because sessions launched by Overlord with
+Desktop closed would otherwise never reach the phone. Exactly one forwarder runs
+at a time. How it obtains the host credential is decided in that objective, not
+here.
+
+The rest of Linux host parity (pairing, enrollment, relay supervision) stays
+with [`PLAN_LINUX_REMOTE_HOST.md`](PLAN_LINUX_REMOTE_HOST.md).
+
+## Timing thresholds (D9, accepted)
+
+| Condition | Default |
+| --- | --- |
+| Connection problem becomes alertable | 60 s unresolved (at once if retries are exhausted) |
+| Rate limit becomes alertable | a wait longer than 5 minutes (or manual action needed) |
+| Possibly stalled advisory | off; 15 minutes when the owner turns it on |
+
+Tune them after running in shadow mode, where incidents are recorded and nothing
+is notified.
+
+## Language (D10, accepted)
+
+Screen rules are **English only** at launch. The coverage document must publish
+that limit, with the supported agent versions and prompts, and a session outside
+it reports `limited` coverage rather than looking watched.
+
+## Assistants
+
+- **D6, accepted:** Dot is reached through OpenAI Secure MCP Tunnel, not a
+  Latch-operated relay.
+- **D7, accepted:** there is no Muse product path.
+- **D8, confirmed:** Dot is OpenAI dots, Muse is Meta's Muse agent and Grok Bot
+  is xAI's Grok Bot. The owner has Dot and Muse accounts only. **Dot is the only
+  assistant supported** in this mission. Muse and Grok Bot are not supported for
+  now, and no destination kind names Grok Bot.
+
+## Out of scope
+
+Automatic approvals, retries, restarts, credential handling and terminals Latch
+does not own. The watchdog cannot promise to find an invisible hang or to
+deliver while the host sleeps.

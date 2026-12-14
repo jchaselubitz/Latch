@@ -1,0 +1,35 @@
+{
+  "destinationId": "dst_dot01",
+  "kind": "mcp_events",
+  "filters": {
+    "allSessions": false,
+    "sessions": [
+      "ses_19c2a4f1b80a1f30"
+    ],
+    "categories": [
+      "needs_input",
+      "sign_in_required"
+    ],
+    "urgencies": [
+      "action_required"
+    ],
+    "eventTypes": [
+      "opened",
+      "resolved"
+    ]
+  },
+  "grants": {
+    "observeIncidents": true,
+    "inspectTerminal": false,
+    "manageIncidents": true,
+    "controlSession": true
+  },
+  "state": "active",
+  "lastDelivery": {
+    "eventId": "evt_41_5f1c9a0b7d3e4c21",
+    "at": "2026-12-14T12:00:03Z",
+    "outcome": "accepted",
+    "stage": "transport_accepted"
+  },
+  "failureCount": 0
+}

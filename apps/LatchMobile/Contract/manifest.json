@@ -3,12 +3,12 @@
   "generator": "Tools/generate-contract.py",
   "generated": {
     "path": "Sources/LatchMobileKit/Generated/LatchContract.swift",
-    "sha256": "9a1185c718b304eedfeaebb436c8e910bc4c7a172a8e87e9439a316694c697db"
+    "sha256": "cbb03934bef4693ceb74479800db2efb0157718330e8ada70fd07e07c7828584"
   },
   "schemas": [
     {
       "source": "schemas/remote-access/v2/session-list.schema.json",
-      "sha256": "fc693431f67b1112243f52ef2b0155fd0ced11c9c66d07702c9808b79eab2f12"
+      "sha256": "2dee70480018bd0e979a8c40e420c09261e89cda2cfebce6d161b110046205e0"
     },
     {
       "source": "schemas/remote-access/v2/create-session-request.schema.json",
@@ -40,7 +40,7 @@
     },
     {
       "source": "schemas/remote-access/v2/gateway-capabilities.schema.json",
-      "sha256": "4589451c26252c5bf17553d5db280aabf6f4034b1a27cc4cf464289e625eb43b"
+      "sha256": "38f80785291e7555a9659781a2375bed937c4a5b4abb41d46ceaa8c737b84de7"
     },
     {
       "source": "schemas/remote-access/v2/directory-page.schema.json",
@@ -109,6 +109,34 @@
     {
       "source": "schemas/remote-access/v2/git-commit-message.schema.json",
       "sha256": "0f04bd9062b08770ab2688436bf589e803def890ff9b5b2350fddfcc1f5e097d"
+    },
+    {
+      "source": "schemas/attention/v1/attention-incident.schema.json",
+      "sha256": "77c224163d399488113ad5cfaa78403bd9b8b9ff949be2b98696570f662ddc10"
+    },
+    {
+      "source": "schemas/attention/v1/attention-event.schema.json",
+      "sha256": "3b7832c09c04b74728b2267c89a318d256c95b0563ea857c2b0593acfbb26605"
+    },
+    {
+      "source": "schemas/attention/v1/attention-list.schema.json",
+      "sha256": "b2eba4d2350309ce01473b26fb4a423241ffd2e96a65084497f2ca7df4a4e6c6"
+    },
+    {
+      "source": "schemas/attention/v1/attention-history.schema.json",
+      "sha256": "d044c1ea36f70f7b1afcd8aaafc300bda0f40240d013b9b7f5178eb8c4ff8105"
+    },
+    {
+      "source": "schemas/attention/v1/attention-snapshot.schema.json",
+      "sha256": "04b32dc1bba13cd3155b1ff48e3bd10ef8bba96a6d50731b85b2ec01992d37e2"
+    },
+    {
+      "source": "schemas/attention/v1/attention-destination.schema.json",
+      "sha256": "9d89165bba9c6779cbe1a572157c7620232956883bc929ea500aa335f97c00a9"
+    },
+    {
+      "source": "schemas/attention/v1/attention-preferences.schema.json",
+      "sha256": "e5202de7b9777f501f3a2896b091ca64fc1525c308b6d9475dc99bea90ab5bbb"
     }
   ]
 }

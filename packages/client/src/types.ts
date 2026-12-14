@@ -1,6 +1,7 @@
 import type {
   GatewayEndpoints, GatewayFeatures, SharedDirectoryPage, SharedFilePreview, SharedRoots, TerminalCloseReason
 } from './generated.ts';
+import type { AttentionSessionSummary } from './generated-attention.ts';
 import { TERMINAL_CLOSE_CODES } from './generated.ts';
 
 export type {
@@ -41,6 +42,8 @@ export type SessionSummary = {
   last_activity_at?: string;
   idle_ms?: number;
   source?: { kind: string; externalRunId?: string | null } | null;
+  /** The most urgent open attention incident. Absent when there is none. */
+  attention?: AttentionSessionSummary;
 };
 
 export type ListReport = { sessions: SessionSummary[] };

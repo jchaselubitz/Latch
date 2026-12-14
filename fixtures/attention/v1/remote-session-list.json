@@ -1,0 +1,18 @@
+{
+  "sessions": [
+    {
+      "id": "ses_19c2a4f1b80a1f30",
+      "name": "example",
+      "state": "running",
+      "cwd": "/srv/example",
+      "command_label": "claude",
+      "created_at": "2026-12-14T11:59:58Z",
+      "attention": {
+        "incidentId": "inc_3b1f0c9d5e7a42b8a1c4d6e8f0a2b4c6",
+        "category": "needs_input",
+        "summaryCode": "waiting_for_directory_trust",
+        "since": "2026-12-14T12:00:02Z"
+      }
+    }
+  ]
+}

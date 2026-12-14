@@ -380,6 +380,8 @@ async fn gateway_capabilities(State(state): State<AppState>) -> Response {
             attachment_max_bytes: Some(ATTACHMENT_MAX_BYTES),
             session_provenance: Some(true),
             conversation_state_only_snapshot: Some(true),
+            // Not served yet: the contract exists ahead of the routes.
+            attention: None,
             session_instructions: Some(SessionInstructionsSupport {
                 agents: create::INSTRUCTION_AGENTS
                     .iter()
