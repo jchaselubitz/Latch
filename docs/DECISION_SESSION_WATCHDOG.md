@@ -105,6 +105,17 @@ it reports `limited` coverage rather than looking watched.
   assistant supported** in this mission. Muse and Grok Bot are not supported for
   now, and no destination kind names Grok Bot.
 
+## Screen rule scope (owner decisions, 2026-12-14)
+
+- **Alternate screen.** A Claude Code dialog on the alternate screen counts as a
+  live prompt. The recorded Claude Code 2.1.221 runs its whole interface there,
+  so a primary-screen-only rule would miss its permission, choice and usage-limit
+  dialogs. Only the workspace-trust rules (both agents) and the Codex sign-in
+  rule require the primary screen. A rule still needs structural evidence, and
+  the runtime trusts it only when the foreground process is the agent.
+- **Expired login.** A Claude turn that ended with "Login expired · Please run
+  /login" is a sign-in blocker.
+
 ## Out of scope
 
 Automatic approvals, retries, restarts, credential handling and terminals Latch
