@@ -31,6 +31,10 @@ base64 = "0.22"
 axum.workspace = true
 clap.workspace = true
 httparse = "1"
+# HMAC-SHA256 for Standard Webhooks signatures. Both crates are already in
+# the build through hpke (hkdf); sha2 0.11 is the digest hmac 0.13 takes.
+hmac = "0.13"
+sha2_hmac = { package = "sha2", version = "0.11" }
 latchd = { path = "../latchd" }
 libc.workspace = true
 serde.workspace = true

@@ -105,8 +105,11 @@ latch attention prefs get
 latch attention prefs set [--mute-category C] [--unmute-category C] [--stall on|off] [--stall-after SECONDS] [--file PATH|-]
 latch attention watch-session SESSION --agent claude|codex   # or --off
 latch attention clear (--history | --all) [--yes]
-latch attention destinations list | show ID | pause ID | resume ID | revoke ID
+latch attention destinations list | show ID | test ID | pause ID | resume ID | revoke ID
 latch attention destinations add --kind mcp [--observe] [--manage] (--all-sessions | --session SESSION...)
+latch attention destinations add --kind webhook --url URL [--allow-local-testing] --observe (--all-sessions | --session SESSION...) [--category C]... [--urgency U]... [--event-type T]...
+latch attention destinations add --kind local_stream --observe (--all-sessions | --session SESSION...) [--category C]... [--urgency U]... [--event-type T]...
+latch attention watch --destination ID [--timeout SECONDS]   # read a local stream
 latch mcp --destination ID                # MCP server on stdio for an assistant
 ```
 
@@ -114,10 +117,31 @@ latch mcp --destination ID                # MCP server on stdio for an assistant
 prints its bearer token once. `latch mcp` and the loopback MCP endpoint
 (`attention.mcp_http_port`) are described in
 [Attention for assistants](INTEGRATIONS.md#attention-for-assistants-mcp).
+`destinations add --kind webhook` and `--kind local_stream` create
+subscriptions: the gateway owner sends a webhook each journal event its filters
+select, signed (Standard Webhooks), with retries, coalescing, a rate of 60 a
+minute and a `failing` state after 20 failed attempts or 24 hours; a local
+stream is read with `watch --destination`. Without `--category`, `--urgency`
+or `--event-type`, a subscription takes every category, `action_required` and
+`advisory`, and every event type. The URL must be HTTPS to a public address;
+`--allow-local-testing` allows plain HTTP and loopback or private addresses for
+testing. The webhook's signing secret is printed once. `test` sends a synthetic
+event (`synthetic: true`) and exits 1 if the receiver did not accept it. `show`
+prints the filters, the endpoint (without query), the last delivery with its
+error class, failed attempts and the next retry; never the secret or a
+response body. Webhooks are sent only while `attention.watchdog` is `on`. The
+request shape, what a receiver must check and every delivery rule are in
+[Attention subscriptions](INTEGRATIONS.md#attention-subscriptions-webhooks-and-local-streams).
+
 Under `--json`, `add` prints `latch.attention.destination-created/1`
-(`destination`, `token`), `list` prints `latch.attention.destinations/1` and
-`show`, `pause`, `resume` and `revoke` print `latch.attention.destination/1`;
-each `destination` is valid against `attention-destination.schema.json`.
+(`destination`, and `token` for an MCP client, or `secret` and `endpoint` for a
+webhook), `list` prints `latch.attention.destinations/1`, `show`, `pause`,
+`resume` and `revoke` print `latch.attention.destination/1` (`show` adds
+`endpoint`, `localTesting` and `nextAttemptAt` for a webhook), and `test`
+prints `latch.attention.destination-test/1` (`destinationId`, the synthetic
+`event`, `outcome` `accepted` or `queued`, `stage`, `httpStatus`); a failed test
+prints the error document with code `delivery_failed`. Each `destination` is
+valid against `attention-destination.schema.json`.
 
 `list` prints one row per incident (reason, how long it has waited, what to\ndo), then warnings for missing coverage, full capacity or a missing owner:
 

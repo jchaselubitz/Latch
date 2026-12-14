@@ -132,6 +132,13 @@ pub enum Action {
         /// Stop after this many seconds.
         timeout: Option<Duration>,
     },
+    /// `watch --destination <id>`: read a `local_stream` destination.
+    Stream {
+        /// Destination id.
+        id: String,
+        /// Stop after this many seconds.
+        timeout: Option<Duration>,
+    },
     /// `mute <session>` and `unmute <session>`.
     Mute {
         /// Session id or name.
@@ -355,6 +362,7 @@ pub fn run(
             )
         }
         Action::Watch { after, timeout } => watch(home, json, after, timeout, out),
+        Action::Stream { id, timeout } => stream(home, json, &id, timeout, out),
         Action::Mute { session, muted } => {
             let session = session_ref(home, &session)?;
             let link = Link::open(home)?;
@@ -626,6 +634,117 @@ fn watch(
             std::thread::sleep(WATCH_NO_OWNER_PAUSE);
         }
         link = Link::open(home)?;
+    }
+}
+
+/// Reads a `local_stream` destination: the events `watch` prints, cut to
+/// the destination's filters, resumed from the cursor the destination last
+/// acknowledged. Each page is acknowledged once it has been printed, so a
+/// reader that stops and starts again repeats at most the page it was
+/// printing (readers deduplicate by `eventId`).
+fn stream(
+    home: &LatchHome,
+    json: bool,
+    id: &str,
+    timeout: Option<Duration>,
+    out: &mut dyn Write,
+) -> Result<(), Failure> {
+    let started = Instant::now();
+    let mut link = Link::open(home)?;
+    let mut ack: Option<String> = None;
+    loop {
+        let remaining = timeout.map(|limit| limit.saturating_sub(started.elapsed()));
+        if remaining == Some(Duration::ZERO) {
+            if let Some(cursor) = ack.take() {
+                // Store what was printed before leaving.
+                let _: Result<destinations::StreamPage, _> = link.call(&Request::StreamRead {
+                    id: id.to_owned(),
+                    ack: Some(cursor),
+                    limit: Some(1),
+                    wait_ms: 0,
+                });
+            }
+            return Ok(());
+        }
+        let wait = if link.has_owner() {
+            WATCH_POLL.min(remaining.unwrap_or(WATCH_POLL))
+        } else {
+            Duration::ZERO
+        };
+        let page: Result<destinations::StreamPage, Failure> = link.call(&Request::StreamRead {
+            id: id.to_owned(),
+            ack: ack.take(),
+            limit: Some(WATCH_BATCH),
+            wait_ms: wait.as_millis() as u64,
+        });
+        let page = match page {
+            Ok(page) => page,
+            Err(failure) if failure.code == "owner_unavailable" => {
+                drop(link);
+                link = Link::open(home)?;
+                continue;
+            }
+            Err(failure) => return Err(failure),
+        };
+        if let Some(test) = &page.test {
+            let printed = if json {
+                emit(out, test)
+            } else {
+                say(out, &format!("test: {}", render::event(test)))
+            };
+            if broken_pipe(printed) {
+                return Ok(());
+            }
+        }
+        let full = match page.response {
+            AttentionEventsResponse::EventsPage(events) => {
+                for event in &events.events {
+                    if broken_pipe(if json {
+                        emit(out, event)
+                    } else {
+                        say(out, &render::event(event))
+                    }) {
+                        return Ok(());
+                    }
+                }
+                ack = Some(events.cursor);
+                events.events.len() == WATCH_BATCH
+            }
+            AttentionEventsResponse::GapSnapshot(gap) => {
+                let printed = if json {
+                    emit(out, &gap)
+                } else {
+                    say(
+                        out,
+                        &format!("gap: {} open incident(s) now", gap.snapshot.incidents.len()),
+                    )
+                    .and_then(|()| print_incidents(home, out, &gap.snapshot.incidents))
+                };
+                if broken_pipe(printed) {
+                    return Ok(());
+                }
+                ack = Some(gap.snapshot.as_of.clone());
+                true
+            }
+        };
+        if full {
+            continue;
+        }
+        let had_owner = link.has_owner();
+        if !had_owner {
+            // Never pause holding the gateway lock.
+            if let Some(cursor) = ack.take() {
+                let _: destinations::StreamPage = link.call(&Request::StreamRead {
+                    id: id.to_owned(),
+                    ack: Some(cursor),
+                    limit: Some(1),
+                    wait_ms: 0,
+                })?;
+            }
+            drop(link);
+            std::thread::sleep(WATCH_NO_OWNER_PAUSE);
+            link = Link::open(home)?;
+        }
     }
 }
 

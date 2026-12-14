@@ -355,6 +355,8 @@ pub struct OwnerWatchdog {
     ipc: Option<crate::cli::attention::ipc::Listener>,
     /// The loopback MCP endpoint, when `attention.mcp_http_port` is set.
     mcp: Option<crate::cli::attention::mcp::http::Listener>,
+    /// Subscriptions: delivery of the journal to webhook destinations.
+    delivery: Option<crate::attention::delivery::Running>,
     attention: Option<crate::attention::Running>,
     runtime: Option<Runtime>,
 }
@@ -377,8 +379,14 @@ impl OwnerWatchdog {
     /// not start.
     pub fn service(&self) -> Option<crate::cli::attention::service::Service> {
         let runtime = self.runtime.as_ref().map(Runtime::handle);
-        self.attention()
-            .map(|attention| crate::cli::attention::service::Service::new(attention, runtime))
+        let delivery = self.delivery.as_ref().map(|running| running.handle());
+        self.attention().map(|attention| {
+            let service = crate::cli::attention::service::Service::new(attention, runtime);
+            match delivery {
+                Some(delivery) => service.with_delivery(delivery),
+                None => service,
+            }
+        })
     }
 
     /// Stops the engine, then the runtime.
@@ -389,6 +397,7 @@ impl OwnerWatchdog {
     fn shutdown(&mut self) {
         self.mcp = None;
         self.ipc = None;
+        self.delivery = None;
         if let Some(attention) = self.attention.take() {
             attention.stop();
         }
@@ -452,9 +461,13 @@ pub(crate) fn start_in_owner(
             None
         }
     };
+    let delivery = attention
+        .as_ref()
+        .map(|running| crate::attention::delivery::start(running.attention()));
     let mut watchdog = OwnerWatchdog {
         ipc: None,
         mcp: None,
+        delivery,
         attention,
         runtime: Some(runtime),
     };

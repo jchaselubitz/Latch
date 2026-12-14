@@ -579,8 +579,123 @@ answer a prompt in the terminal.
 `isError: true` (`invalid_arguments`, `not_found`, `already_resolved`,
 `invalid_cursor`). Messages are limited to 64 KiB; batches are refused.
 
-Event subscriptions (MCP Events) and webhooks are not part of this server yet;
-an MCP destination's `eventTypes` filter is empty, so nothing is pushed to it.
+Event subscriptions (MCP Events) are not part of this server yet; an MCP
+destination's `eventTypes` filter is empty, and the delivery engine below never
+sends to `mcp_events` destinations.
+
+### Attention subscriptions (webhooks and local streams)
+
+A subscription sends the attention journal's events to a destination as they
+happen, without anyone polling: a **webhook** (signed HTTPS POSTs) or a
+**local stream** (read by a local process). Nothing is shared by default: a
+subscription exists only once created, receives events only with `--observe`,
+and only for the sessions, categories, urgencies and event types it names.
+
+```bash
+latch attention destinations add --kind webhook --url https://hooks.example.com/latch \
+  --observe --all-sessions [--category C]... [--urgency U]... [--event-type T]...
+latch attention destinations add --kind local_stream --observe --session SESSION
+latch attention destinations test ID      # a synthetic event, marked "synthetic": true
+latch attention destinations show ID      # last delivery, failed attempts, last error class
+latch attention watch --destination ID --json   # read a local stream
+```
+
+Without `--category`, `--urgency` or `--event-type` a subscription takes every
+category, the urgencies `action_required` and `advisory` (`waiting` is status
+only), and every event type. Delivery runs in the gateway owner (`latch serve`
+or the background owner) and only while `attention.watchdog` is `on`: in
+`shadow` mode nothing is notified, so webhooks wait.
+
+**What is sent.** One request per event; the body is exactly one
+`attention-event` document (`latch.attention.event/1`): ids, timestamps,
+category, urgency, `humanAction`, a summary *code* and the journal cursor. No
+screen text, directory, command, session name or transcript ever leaves the
+host. When the destination's cursor can no longer be served (after `latch
+attention clear --all`, or when the journal's 5,000-event cap removed events it
+had not been sent) the body is instead a gap snapshot (`latch.attention.snapshot/1`,
+`gap: true`) of the open incidents its filters select: replace what you hold
+with it.
+
+**Request shape.**
+
+```http
+POST /latch HTTP/1.1
+content-type: application/json
+user-agent: latch-attention/1
+webhook-id: evt_41_5f1c9a0b7d3e4c21
+webhook-timestamp: 1797264003
+webhook-signature: v1,<base64 of the HMAC-SHA256>
+
+{"schema":"latch.attention.event/1","eventId":"evt_41_5f1c9a0b7d3e4c21","type":"opened",...}
+```
+
+This is [Standard Webhooks](https://www.standardwebhooks.com). `webhook-id` is
+the event id (for a snapshot, `evt_gap_<epoch>_<seq>`); `webhook-timestamp` is
+the Unix time of this attempt in seconds. The signature is `v1,` followed by
+the base64 of HMAC-SHA256 over `{webhook-id}.{webhook-timestamp}.{body}`, keyed
+with the base64-decoded part of the secret after `whsec_`. Each retry is signed
+again with a new timestamp and the same id. The secret is printed once by
+`destinations add`; Latch keeps it in `~/.latch/attention/delivery/<id>.webhook.json`
+(directory `0700`, file `0600`), never in the destination record, never in a
+log, and deletes it on revoke.
+
+**What a receiver must do.**
+
+1. Reject a `webhook-timestamp` more than 5 minutes from your clock.
+2. Recompute the signature over the raw body and compare it in constant time
+   with each space-separated `v1,` value of `webhook-signature`; reject on
+   mismatch.
+3. Drop a `webhook-id` you have already processed (keep ids for at least the
+   5-minute window plus your longest outage): delivery is at least once, and a
+   request whose answer was lost is sent again with the same id.
+4. Apply an event only if its `revision` is higher than the one you hold for
+   its `incidentId`; revisions can skip (updates are coalesced) but never go
+   back. A `resolved` ends the incident.
+5. Answer `2xx` quickly. Anything else, a timeout (10 s) or a redirect is a
+   failure; Latch never reads a response body and never follows a redirect.
+
+**Delivery rules.**
+
+- One task and one outbox cursor per destination; at most 16 destinations. A
+  slow or failing destination delays neither another nor detection.
+- At most 60 events a minute per destination. Consecutive `updated` events of
+  one incident still waiting to be sent collapse to the latest.
+- Before every send and every retry the incident's current state is read
+  again. A pending `opened`, `updated` or `acknowledged` of an incident that
+  has since resolved is replaced by its one `resolved` event, or, if the
+  destination was never told about the incident, nothing about it is sent.
+- On failure: retry after 1 s, 5 s, 30 s, 2 min, then every 10 min. After 20
+  failed attempts in a row or 24 hours the destination is marked `failing`
+  (shown by `list` and `show`); it keeps being retried every 10 minutes and
+  becomes `active` again at the first success. `resume` retries at once.
+- `pause` stops delivery at once (an in-flight request is abandoned); events
+  that age out of the journal meanwhile are replaced by a snapshot on resume.
+  `revoke` deletes the secret and the outbox, cancels retries and is final.
+- `test` sends one synthetic event (`synthetic: true`, a made-up incident id)
+  now, in any watchdog mode, outside the outbox and the retry schedule, and prints whether the
+  receiver accepted it. Latch can only ever confirm `transport_accepted`:
+  whether an assistant took the event into context, started a turn or told a
+  person is beyond what it can see.
+
+**Target rules.** The URL must be `https`, without a user name or password.
+Every address the host resolves to must be public: loopback, private (RFC 1918,
+unique local, carrier-grade NAT) and anything link-local, cloud-metadata
+(`169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`), unspecified,
+multicast, documentation or reserved is refused, including IPv4-mapped and
+NAT64 forms; one bad address in an answer refuses the whole answer. The
+connection is pinned to the addresses that were checked, so a DNS answer that
+changes afterwards cannot redirect it, and it bypasses any HTTP proxy. For
+local testing only, `--allow-local-testing` allows loopback and private
+addresses and plain `http` towards them; link-local and metadata addresses stay
+refused, and plain `http` is never allowed towards a public address.
+
+**Local streams.** `latch attention watch --destination ID --json` prints the
+same NDJSON `latch attention watch --json` prints, cut to the destination's
+filters, starting from the cursor the destination last acknowledged: the
+reader acknowledges each page after printing it, so a reader that stops and
+starts again resumes where it left off (at least once: deduplicate by
+`eventId`). A gap prints the filtered snapshot record. A paused or revoked
+stream is refused at once (`destination_paused`, `destination_revoked`).
 
 ## Overlord-specific notes
 
