@@ -39,14 +39,27 @@ final class NotificationService: UNNotificationServiceExtension {
               let payload = try? AttentionPayload.open(sealedHex: fields.sealed, eventID: fields.eventID, privateKey: key),
               let mutable = content.mutableCopy() as? UNMutableNotificationContent
         else { return nil }
+        var userInfo = mutable.userInfo
+        // The blob has served its purpose; what the app needs is the session.
+        userInfo.removeValue(forKey: "latch")
+        if payload.isExpired(now: UInt64(Date().timeIntervalSince1970)) {
+            // Stale: whatever it was about has likely been answered. An
+            // extension cannot withhold an alert, so it says nothing about
+            // the session, makes no sound and opens nothing in particular.
+            mutable.body = AttentionNotification.expiredBody
+            mutable.sound = nil
+            mutable.interruptionLevel = .passive
+            mutable.userInfo = userInfo
+            return mutable
+        }
         let notification = AttentionNotification(payload)
         mutable.title = notification.title
         mutable.body = notification.body
         mutable.threadIdentifier = notification.threadIdentifier
-        var userInfo = mutable.userInfo
-        // The blob has served its purpose; what the app needs is the session.
-        userInfo.removeValue(forKey: "latch")
         userInfo[AttentionNotification.sessionIDKey] = notification.sessionID
+        if let incidentID = notification.incidentID {
+            userInfo[AttentionNotification.incidentIDKey] = incidentID
+        }
         mutable.userInfo = userInfo
         return mutable
     }

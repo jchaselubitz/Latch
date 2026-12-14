@@ -49,7 +49,7 @@ returned once and only their digests are stored.
 | `POST /private/v1/relay/redemptions` | relay | Redeem once and begin the room lease. |
 | `POST /v1/relay-leases/:id/renew` | device | Issue a signed lease-extension claim. |
 | `PUT/DELETE /v1/push-registrations` | controller | Register or remove the phone's opaque APNs token. |
-| `POST /v1/attention` | host | Ask for one attention alert to a paired phone, deduplicated by opaque event id, optionally carrying an opaque `sealed` blob forwarded (never stored) for the phone's notification extension. |
+| `POST /v1/attention` | host | Ask for one attention alert to a paired phone, deduplicated by opaque event id, optionally carrying an opaque `sealed` blob forwarded (never stored) for the phone's notification extension, and an opaque `incidentId` (`inc_…`) used only as the APNs collapse id (never stored or logged). No migration. |
 
 Enrollment also uses an independent 256-bit QR-only secret. That secret is
 mixed into the Noise prologue by the endpoints and is never sent here.

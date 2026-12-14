@@ -59,6 +59,12 @@ const EVENT_ID = /^[0-9a-f]{32}$/;
  * inside Apple's 4 KiB limit.
  */
 const SEALED_PAYLOAD = /^(?:[0-9a-f]{2}){48,1024}$/;
+/**
+ * An attention incident id: an opaque digest the Mac derives, used only as
+ * the APNs collapse id (at most 64 bytes) so a later alert for the same
+ * incident replaces the earlier banner. Never stored.
+ */
+const INCIDENT_ID = /^inc_[A-Za-z0-9_]{1,60}$/;
 
 function unixSeconds(now: () => number): number {
   return Math.floor(now() / 1000);
@@ -699,18 +705,23 @@ export function createRouter(dependencies: ApiDependencies): Router {
    * the phone and an opaque event id, and may carry an opaque `sealed` blob
    * the Mac encrypted to the phone; nothing about the session, the prompt,
    * or the approval travels here in a form this service can read. The blob
-   * is forwarded to APNs and never stored. Delivery is best effort and never
-   * required for the phone's own foreground refresh.
+   * is forwarded to APNs and never stored. A host may also name the opaque
+   * incident id the alert is about; it becomes the APNs collapse id and is
+   * neither stored nor logged. Delivery is best effort and never required
+   * for the phone's own foreground refresh.
    */
   router.post('/v1/attention', async (context) => {
     const host = await requireDevice(context);
-    const input = body(context, ['clientDeviceId', 'eventId', 'sealed']);
+    const input = body(context, ['clientDeviceId', 'eventId', 'sealed', 'incidentId']);
     if (host.role !== 'host') throw forbidden('only a host device may request attention');
     const clientDeviceId = validate.opaqueId(input, 'clientDeviceId');
     const eventId = validate.requiredString(input, 'eventId', EVENT_ID);
     const sealed = input.sealed === undefined
       ? undefined
       : validate.requiredString(input, 'sealed', SEALED_PAYLOAD);
+    const incidentId = input.incidentId === undefined
+      ? undefined
+      : validate.requiredString(input, 'incidentId', INCIDENT_ID);
     const client = await store.getDevice(clientDeviceId);
     const pairing = client ? await store.getPairing(host.id, client.id) : null;
     if (!client || client.accountId !== host.accountId || client.revokedAt !== null || !pairing) {
@@ -733,7 +744,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
     }
     const outcome = await dependencies.apns.send({
       token: registration.pushToken,
-      collapseId: eventId,
+      ...(incidentId ? { collapseId: incidentId, eventId } : { collapseId: eventId }),
       expiresAt: unixSeconds(now) + ATTENTION_TTL_SECONDS,
       ...(sealed ? { sealed } : {}),
     });

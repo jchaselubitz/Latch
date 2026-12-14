@@ -196,11 +196,22 @@ struct RemoteAttentionEvent: Codable, Equatable, Identifiable, Sendable {
     /// hex. Forwarded untouched; neither Desktop nor the control plane can
     /// read it. Absent when the phone registered no key.
     var sealed: String? = nil
+    /// Opaque incident id of an incident alert, which the control plane uses
+    /// as the APNs collapse id. Absent on transition alerts.
+    var incidentID: String? = nil
+    /// Unix seconds after which an incident alert is stale and is not sent.
+    var expiresAt: UInt64? = nil
 
     enum CodingKeys: String, CodingKey {
-        case kind, createdAt, sealed
+        case kind, createdAt, sealed, expiresAt
         case eventID = "eventId"
         case deviceID = "deviceId"
+        case incidentID = "incidentId"
+    }
+
+    /// Whether the entry is past its expiry at `now` (Unix seconds).
+    func isExpired(now: UInt64) -> Bool {
+        expiresAt.map { now >= $0 } ?? false
     }
 }
 

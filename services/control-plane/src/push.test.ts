@@ -160,6 +160,82 @@ describe('attention delivery', () => {
     assert.equal(apns.deliveries.length, 1);
   });
 
+  it('collapses on the incident id, keeps the blob bound to the event id, and stores or logs neither', async () => {
+    const apns = new FakeApns();
+    const harness = await startHarness({}, { apns });
+    after(() => harness.close());
+    const { host, client } = await enrollPair(harness, 'observe');
+    await harness.request('PUT', '/v1/push-registrations', { token: client.token, body: { pushToken: TOKEN } });
+    const incidentId = 'inc_' + '0a'.repeat(16);
+    const sealed = 'c3'.repeat(120);
+
+    const sent = await harness.request('POST', '/v1/attention', {
+      token: host.token, body: { clientDeviceId: client.deviceId, eventId: EVENT, sealed, incidentId },
+    });
+    assert.equal(sent.status, 202);
+    assert.deepEqual(sent.body, { eventId: EVENT, delivered: true });
+    const delivery = apns.deliveries[0]!;
+    assert.equal(delivery.collapseId, incidentId);
+    assert.equal(delivery.eventId, EVENT);
+    assert.deepEqual(Object.keys(delivery).sort(), ['collapseId', 'eventId', 'expiresAt', 'sealed', 'token']);
+    // The alert text stays generic; the extension opens the blob with the
+    // event id it was sealed for, not the collapse id.
+    assert.deepEqual(attentionPayload(delivery), {
+      aps: {
+        alert: { title: 'Latch', body: 'Your Mac needs your attention.' },
+        sound: 'default',
+        'thread-id': 'latch-attention',
+        'mutable-content': 1,
+        category: 'LATCH_ATTENTION',
+      },
+      latch: { e: EVENT, c: sealed },
+    });
+
+    // A second alert for the same incident is a new event that collapses
+    // onto the first banner; deduplication stays per event id.
+    const second = await harness.request('POST', '/v1/attention', {
+      token: host.token, body: { clientDeviceId: client.deviceId, eventId: 'b'.repeat(32), incidentId },
+    });
+    assert.equal(second.body.delivered, true);
+    assert.equal(apns.deliveries[1]!.collapseId, incidentId);
+    const repeat = await harness.request('POST', '/v1/attention', {
+      token: host.token, body: { clientDeviceId: client.deviceId, eventId: EVENT, incidentId },
+    });
+    assert.deepEqual(repeat.body, { eventId: EVENT, delivered: false, reason: 'duplicate' });
+
+    // Without an incident id the delivery is exactly what it was before.
+    await harness.request('POST', '/v1/attention', {
+      token: host.token, body: { clientDeviceId: client.deviceId, eventId: 'd'.repeat(32) },
+    });
+    assert.deepEqual(Object.keys(apns.deliveries[2]!).sort(), ['collapseId', 'expiresAt', 'token']);
+    assert.equal(apns.deliveries[2]!.collapseId, 'd'.repeat(32));
+
+    for (const bad of ['needs_input', 'inc_', 'inc_' + 'a'.repeat(61), 'inc_a-b', 'inc_a b', 42]) {
+      const refused = await harness.request('POST', '/v1/attention', {
+        token: host.token, body: { clientDeviceId: client.deviceId, eventId: 'e'.repeat(32), incidentId: bad },
+      });
+      assert.equal(refused.status, 400, `incidentId ${String(bad).slice(0, 12)} must be refused`);
+      assert.equal(refused.body.field, 'incidentId');
+    }
+    // A category or session name in clear text has no field to travel in.
+    for (const field of ['category', 'sessionName', 'kind']) {
+      const smuggled = await harness.request('POST', '/v1/attention', {
+        token: host.token, body: { clientDeviceId: client.deviceId, eventId: 'f'.repeat(32), [field]: 'needs_input' },
+      });
+      assert.equal(smuggled.status, 400);
+      assert.equal(smuggled.body.field, field);
+    }
+    assert.equal(apns.deliveries.length, 3);
+
+    const dump = JSON.stringify(harness.store.snapshot());
+    assert.equal(dump.includes(incidentId), false, 'the incident id is never stored');
+    assert.equal(dump.includes(sealed), false);
+    const logs = JSON.stringify(harness.logs);
+    for (const forbidden of [incidentId, sealed, EVENT, 'needs_input']) {
+      assert.equal(logs.includes(forbidden), false, `${forbidden.slice(0, 12)} logged`);
+    }
+  });
+
   it('refuses unpaired, foreign, or controller callers and is unregistered without a token', async () => {
     const apns = new FakeApns();
     const harness = await startHarness({}, { apns });
