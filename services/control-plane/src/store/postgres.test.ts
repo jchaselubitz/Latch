@@ -261,4 +261,40 @@ describe('postgres store', { skip: connectionString ? false : 'TEST_DATABASE_URL
     ]);
     assert.equal(redeemed.filter(Boolean).length, 1);
   });
+
+  it('keeps one forwarding credential per host, bound to its key generation, gone on rotate and revoke', async () => {
+    const account = await store.createAccount({
+      id: 'acct_' + 'd'.repeat(32), label: 'Forwarder', tokenDigest: 'forwarder-account-digest',
+    });
+    const host = await store.createDevice({
+      id: 'dev_' + 'd'.repeat(32), accountId: account.id, name: 'Mac', platform: 'macos',
+      role: 'host', publicKey: 'fa'.repeat(32), tokenDigest: 'forwarder-host-digest',
+    });
+    const first = { id: 'afc_' + '1'.repeat(32), hostDeviceId: host.id, tokenDigest: 'afc-digest-1', keyGeneration: 1, createdAt: new Date().toISOString() };
+    const second = { ...first, id: 'afc_' + '2'.repeat(32), tokenDigest: 'afc-digest-2' };
+    await store.replaceAttentionCredential(first);
+    assert.equal((await store.hostByAttentionCredential(first.id, 'afc-digest-1'))?.id, host.id);
+    assert.equal(await store.hostByAttentionCredential(first.id, 'wrong-digest'), null);
+    await store.replaceAttentionCredential(second);
+    assert.equal(await store.hostByAttentionCredential(first.id, 'afc-digest-1'), null, 'replaced');
+    assert.equal((await store.hostByAttentionCredential(second.id, 'afc-digest-2'))?.id, host.id);
+    const rows = await store.pool.query('SELECT * FROM attention_forwarding_credentials WHERE host_device_id = $1', [host.id]);
+    assert.equal(rows.rows.length, 1);
+
+    await store.rotateDeviceKey(host.id, 'fb'.repeat(32));
+    assert.equal(await store.hostByAttentionCredential(second.id, 'afc-digest-2'), null, 'rotation deletes it');
+    // A row minted under the old generation never resolves.
+    await store.replaceAttentionCredential(second);
+    assert.equal(await store.hostByAttentionCredential(second.id, 'afc-digest-2'), null, 'stale generation');
+    await store.replaceAttentionCredential({ ...second, keyGeneration: 2 });
+    assert.equal((await store.hostByAttentionCredential(second.id, 'afc-digest-2'))?.id, host.id);
+
+    assert.equal(await store.deleteAttentionCredential(host.id), true);
+    assert.equal(await store.deleteAttentionCredential(host.id), false);
+    await store.replaceAttentionCredential({ ...second, keyGeneration: 2 });
+    await store.revokeDevice(host.id, new Date().toISOString());
+    assert.equal(await store.hostByAttentionCredential(second.id, 'afc-digest-2'), null);
+    const remaining = await store.pool.query('SELECT 1 FROM attention_forwarding_credentials WHERE host_device_id = $1', [host.id]);
+    assert.equal(remaining.rows.length, 0, 'revoke deletes it');
+  });
 });

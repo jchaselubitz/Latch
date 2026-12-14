@@ -12,7 +12,13 @@ const ID_BYTES = 16;
 const SECRET_BYTES = 32;
 
 /** Domain separation keeps a digest from being replayed across credential kinds. */
-export type CredentialKind = 'account' | 'device' | 'owner-invitation' | 'enrollment';
+export type CredentialKind =
+  | 'account'
+  | 'device'
+  | 'owner-invitation'
+  | 'enrollment'
+  /** The alert-only credential a host mints for its headless forwarder. */
+  | 'attention-forwarder';
 
 export interface IssuedCredential {
   /** Returned to the caller exactly once. */

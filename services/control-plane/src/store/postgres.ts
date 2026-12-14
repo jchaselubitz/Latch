@@ -11,6 +11,7 @@ import pg from 'pg';
 import type {
   Account,
   AccessEvent,
+  AttentionCredential,
   Device,
   DeviceRole,
   Pairing,
@@ -316,12 +317,23 @@ export class PostgresStore implements Store {
   }
 
   async rotateDeviceKey(deviceId: string, publicKey: string): Promise<Device | null> {
-    const rows = await this.#query(
-      `UPDATE devices SET public_key = $2, key_generation = key_generation + 1
-       WHERE id = $1 AND revoked_at IS NULL RETURNING *`,
-      [deviceId, publicKey],
-    );
-    return rows[0] ? toDevice(rows[0]) : null;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const rotated = await client.query(
+        `UPDATE devices SET public_key = $2, key_generation = key_generation + 1
+         WHERE id = $1 AND revoked_at IS NULL RETURNING *`,
+        [deviceId, publicKey],
+      );
+      await client.query('DELETE FROM attention_forwarding_credentials WHERE host_device_id = $1', [deviceId]);
+      await client.query('COMMIT');
+      return rotated.rows[0] ? toDevice(rotated.rows[0] as Row) : null;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async revokeDevice(deviceId: string, revokedAt: string): Promise<Device | null> {
@@ -359,6 +371,7 @@ export class PostgresStore implements Store {
         [deviceId, revokedAt],
       );
       await client.query('DELETE FROM push_registrations WHERE device_id = $1', [deviceId]);
+      await client.query('DELETE FROM attention_forwarding_credentials WHERE host_device_id = $1', [deviceId]);
       await client.query('COMMIT');
       return toDevice(revoked.rows[0] as Row);
     } catch (error) {
@@ -664,6 +677,46 @@ export class PostgresStore implements Store {
       `INSERT INTO attention_events (host_device_id, client_device_id, event_id, created_at)
        VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING 1`,
       [hostDeviceId, clientDeviceId, eventId, createdAt],
+    );
+    return rows.length > 0;
+  }
+
+  async replaceAttentionCredential(credential: AttentionCredential): Promise<void> {
+    await this.#query(
+      `INSERT INTO attention_forwarding_credentials
+         (host_device_id, credential_id, token_digest, key_generation, created_at)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (host_device_id) DO UPDATE SET
+         credential_id = EXCLUDED.credential_id,
+         token_digest = EXCLUDED.token_digest,
+         key_generation = EXCLUDED.key_generation,
+         created_at = EXCLUDED.created_at`,
+      [credential.hostDeviceId, credential.id, credential.tokenDigest, credential.keyGeneration, credential.createdAt],
+    );
+  }
+
+  async hostByAttentionCredential(credentialId: string, tokenDigest: string): Promise<Device | null> {
+    const rows = await this.#query(
+      `SELECT d.*, c.token_digest AS credential_digest
+       FROM attention_forwarding_credentials c
+       JOIN devices d ON d.id = c.host_device_id
+       WHERE c.credential_id = $1
+         AND d.revoked_at IS NULL
+         AND d.role = 'host'
+         AND d.key_generation = c.key_generation`,
+      [credentialId],
+    );
+    const row = rows[0];
+    if (!row || !digestsMatch(text(row.credential_digest), tokenDigest)) {
+      return null;
+    }
+    return toDevice(row);
+  }
+
+  async deleteAttentionCredential(hostDeviceId: string): Promise<boolean> {
+    const rows = await this.#query(
+      'DELETE FROM attention_forwarding_credentials WHERE host_device_id = $1 RETURNING 1',
+      [hostDeviceId],
     );
     return rows.length > 0;
   }

@@ -38,7 +38,7 @@ the platform stops routing new admissions to a replica that is shutting down.
 | `RELAY_SERVICE_TOKEN` | the relay's credential for ticket redemption | shared with the relay |
 | `RELAY_INVALIDATION_SECRET` | the outbox worker's credential for `POST /private/v1/invalidate` on the relay | shared with the relay |
 | `TRUST_PROXY` | use the edge's `X-Forwarded-For` for per-IP admission budgets | `true` on Railway |
-| `REMOTE_ADMISSION_RATE_*`, `RATE_LIMIT_PER_MINUTE`, `MAX_DEVICES_PER_ACCOUNT`, `ATTENTION_RATE_PER_HOST` | bounds | defaults documented in `.env.example` |
+| `REMOTE_ADMISSION_RATE_*`, `RATE_LIMIT_PER_MINUTE`, `MAX_DEVICES_PER_ACCOUNT`, `ATTENTION_RATE_PER_HOST` | bounds | defaults documented in `.env.example`. `RATE_LIMIT_PER_MINUTE` and `ATTENTION_RATE_PER_HOST` are per host and shared by the host device token and its forwarding credential |
 | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY_PEM`, `APNS_TOPIC`, `APNS_ENVIRONMENT` | attention notifications | optional; `sandbox` for the development-signed phone build |
 
 Retired variables that must not exist after cutover: `CLOUDFLARE_TURN_API_TOKEN`,
@@ -71,7 +71,7 @@ Run these from a Mac shell; none needs a device key.
 CP=https://latch-production-7e52.up.railway.app
 RELAY=https://latch-relay-production.up.railway.app
 
-# Control plane is up, on the expected commit, with migrations 0005-0007 applied.
+# Control plane is up, on the expected commit, with migrations 0005-0008 applied.
 curl -fsS $CP/health/ready | python3 -m json.tool
 
 # Relay is live and accepting.
@@ -176,6 +176,14 @@ Revocation is Mac-owned; the directory mirrors it and the relay is told.
   relay log shows the room closed, and a phone admission for that pairing is
   refused with 403 at the relay (redemption denied).
 
+- **The headless forwarding credential only:** Desktop revokes it with
+  `DELETE /v1/attention-credentials/current` (host device token) and deletes
+  `~/.latch/remote-access/attention-forwarder.credential` when Remote Access
+  is turned off or the enrollment is forgotten. Revoking or re-keying the
+  host revokes it too. The headless owner's next send gets 401 and it stops
+  sending until the file is replaced; `latch attention list` (mode `on`)
+  says so. Phone alerts continue whenever Desktop itself forwards.
+
 Revocations are never undone by rollback (section 7).
 
 ## 5. Runbook: key and secret rotation
@@ -209,6 +217,14 @@ the relay accepts them.
 `APNS_KEY_ID` and `APNS_PRIVATE_KEY_PEM`, redeploy, then revoke the old key
 in the portal. Device tokens are unaffected.
 
+**Headless forwarding credential** (`afc_…`, alert-only): Desktop rotates it
+by calling `POST /v1/attention-credentials` again with its host device token
+and atomically replacing `~/.latch/remote-access/attention-forwarder.credential`;
+the previous credential stops working at the control plane on that call. A
+host key rotation deletes it, so Desktop mints a fresh one right after
+rotating the Mac key. Nothing on the server needs changing; it is not a
+deployment variable.
+
 **Endpoint identities:** a phone key is rotated without re-pairing by
 `latch remote-access rotate-device-key <deviceId> --public-key <hex>` after
 the phone generated a new key and presented it over the authenticated link;
@@ -231,6 +247,8 @@ key is suspected compromised.
 | App sleeping got re-enabled or replicas scaled up | Settings drift | Set back to one replica, sleeping off; room affinity requires a single relay replica |
 | Suspected key compromise (service) | Leaked variable | Rotate per section 5; invalidate all rooms with the relay switch; audit access events |
 | Suspected endpoint compromise | Lost phone or Mac | Revoke per section 4; re-pair explicitly |
+| Alerts stop while Desktop is closed, but arrive while it runs | The headless owner has no usable forwarding credential: file missing (not enrolled), wrong owner or mode (not `0600` in a `0700` directory), or revoked (401) | `latch attention list` names the reason in mode `on`. Open Desktop with Remote Access on: it mints and writes a fresh credential. A 401 means it was revoked or the host was re-keyed or revoked; the headless owner does not retry until the file changes |
+| Suspected leak of the forwarding credential file | A copy of `attention-forwarder.credential` left the Mac | It can only ask for content-free pushes to phones already paired with that host, within `ATTENTION_RATE_PER_HOST`; it cannot admit relays, change pairings or read anything. Desktop revokes it (`DELETE /v1/attention-credentials/current`) or rotates it (mint again); audit `attention_credential.*` and `attention.notify` events |
 | Attention notifications stop | APNs key revoked, token invalidated, or environment mismatch | Control-plane log `apns` errors; Apple's `BadDeviceToken` removes the token and the phone re-registers on next foreground; `APNS_ENVIRONMENT` must match the build's signing |
 
 Alerts to keep on: Railway deployment failure and crash notifications for

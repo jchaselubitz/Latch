@@ -10,6 +10,7 @@
 import type {
   Account,
   AccessEvent,
+  AttentionCredential,
   Device,
   DeviceRole,
   Pairing,
@@ -107,8 +108,12 @@ export interface Store {
   /** Resolves a device bearer credential; revoked devices must not resolve. */
   deviceByTokenDigest(deviceId: string, tokenDigest: string): Promise<Device | null>;
   touchDevice(deviceId: string, seenAt: string): Promise<void>;
+  /** Rotates the key; also deletes the device's forwarding credential, if any. */
   rotateDeviceKey(deviceId: string, publicKey: string): Promise<Device | null>;
-  /** Revokes a device and invalidates every Remote Link derived from it. */
+  /**
+   * Revokes a device and invalidates every Remote Link derived from it, and
+   * deletes its forwarding credential, if any.
+   */
   revokeDevice(deviceId: string, revokedAt: string): Promise<Device | null>;
 
   upsertPairing(
@@ -153,6 +158,20 @@ export interface Store {
     eventId: string,
     createdAt: string,
   ): Promise<boolean>;
+
+  /**
+   * Stores the host's alert-only forwarding credential, replacing any
+   * previous one (so minting again is rotation). Only the digest is passed.
+   */
+  replaceAttentionCredential(credential: AttentionCredential): Promise<void>;
+  /**
+   * Resolves a forwarding credential to its host. Returns null unless the
+   * digest matches, the host is not revoked, and the host key generation is
+   * still the one the credential was minted under.
+   */
+  hostByAttentionCredential(credentialId: string, tokenDigest: string): Promise<Device | null>;
+  /** Deletes the host's forwarding credential. Returns whether one existed. */
+  deleteAttentionCredential(hostDeviceId: string): Promise<boolean>;
 
   recordAccessEvent(event: AccessEvent): Promise<void>;
   listAccessEvents(accountId: string, limit: number): Promise<AccessEvent[]>;
