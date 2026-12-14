@@ -510,8 +510,17 @@ pub fn run_headless(home: LatchHome) -> anyhow::Result<()> {
         );
         let attention =
             crate::cli::serve::attention::AttentionWatcher::new(home.clone(), hub.clone());
-        tokio::spawn(attention.run());
         let watchdog = start_in_owner(&home, &hub)?;
+        // W8b: in mode `on` incidents drive phone alerts here as they do in
+        // `latch serve` (with the startup rescan), before the legacy
+        // producer starts.
+        if let Some(service) = watchdog.as_ref().and_then(OwnerWatchdog::service) {
+            attention.drive_incidents(&service);
+        }
+        tokio::spawn(attention.run());
+        // W8b: forward the spool while Latch Desktop does not. The lease
+        // keeps this forwarder standing by whenever Desktop forwards.
+        let forwarder = crate::cli::serve::attention::forward::spawn_headless(&home);
         let handle = watchdog.as_ref().map(OwnerWatchdog::handle);
         let (grace, empty_after) = idle_timings();
         let started = Instant::now();
@@ -541,6 +550,9 @@ pub fn run_headless(home: LatchHome) -> anyhow::Result<()> {
             std::io::stderr(),
             "latch watchdog: headless owner {pid} exiting ({reason})"
         );
+        if let Some(forwarder) = forwarder {
+            let _ = forwarder.send(true);
+        }
         if let Some(watchdog) = watchdog {
             let _ = tokio::task::spawn_blocking(move || watchdog.stop()).await;
         }

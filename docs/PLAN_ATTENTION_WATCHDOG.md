@@ -234,7 +234,7 @@ Objective labels W1–W14 and W8b are the follow-up objectives on this mission, 
 | D9 | Stall default (15 min, opt-in) and the 60 s / 5 min thresholds | **Accepted:** keep spec defaults; tune after shadow mode. |
 | D10 | UI languages beyond English for screen rules | **Accepted:** English only at launch; publish the limit. |
 
-Still open: how the headless forwarder obtains the host credential on macOS (W8b writes the decision record and asks the owner).
+Still open: how the headless forwarder obtains the host credential on macOS. W8b wrote the decision record with a recommendation (`docs/DECISION_HEADLESS_ATTENTION_FORWARDER.md`, option B: a narrow forwarding credential Desktop provisions) and built everything else; the macOS backend waits on the owner's answer.
 
 ## 16. Objectives and related work
 

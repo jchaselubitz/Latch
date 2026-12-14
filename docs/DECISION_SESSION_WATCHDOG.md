@@ -102,7 +102,9 @@ forwarder that the headless owner runs when Desktop is not forwarding **is in
 scope** (objective coo:1513.69rs), because sessions launched by Overlord with
 Desktop closed would otherwise never reach the phone. Exactly one forwarder runs
 at a time. How it obtains the host credential is decided in that objective, not
-here.
+here: see [`DECISION_HEADLESS_ATTENTION_FORWARDER.md`](DECISION_HEADLESS_ATTENTION_FORWARDER.md)
+(lease, crate and not-enrolled behaviour implemented; macOS credential access
+awaiting the owner).
 
 The rest of Linux host parity (pairing, enrollment, relay supervision) stays
 with [`PLAN_LINUX_REMOTE_HOST.md`](PLAN_LINUX_REMOTE_HOST.md).

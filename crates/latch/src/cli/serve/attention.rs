@@ -40,6 +40,16 @@
 //! [`pending_events`], which every forwarder pass reads, rechecks expiry,
 //! the device's grant and the incident's current state, and removes what
 //! no longer holds.
+//!
+//! ## Who forwards (W8b)
+//!
+//! Desktop's `AttentionForwarder` forwards while Desktop runs. When it does
+//! not, the headless watchdog owner runs [`forward`], a Rust forwarder with
+//! the same semantics. A lease ([`forward::lease`]) keeps exactly one of them
+//! forwarding at a time. Because an engine alert is a broadcast, an alert
+//! lost between the engine's commit and the spool write is never offered
+//! again; [`AttentionWatcher::run_incidents`] therefore rescans open
+//! alertable incidents when it starts ([`AttentionWatcher::rescan_incidents`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -64,6 +74,7 @@ use crate::conversation::{
 };
 use crate::session::paths::{LatchHome, DIR_MODE, FILE_MODE};
 
+pub mod forward;
 pub mod seal;
 
 /// Sessions one device may keep the gateway observing on its behalf.
@@ -151,6 +162,12 @@ struct Persisted {
     /// Event ids already spooled, oldest first.
     #[serde(default)]
     delivered: VecDeque<String>,
+    /// Digests of (device, incident) pairs an incident alert was spooled
+    /// for, oldest first. Independent of the revision, so the startup
+    /// rescan, which only knows an incident's current revision, never
+    /// spools a second alert for an incident already alerted.
+    #[serde(default)]
+    alerted: VecDeque<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -556,6 +573,16 @@ impl AttentionWatcher {
         use tokio::sync::broadcast::error::RecvError;
         let mut alerts = service.attention().subscribe_alerts();
         let mut events = service.attention().subscribe_events();
+        // Subscribed first, so an alert committed from here on is received;
+        // the rescan covers what was committed before and never spooled.
+        {
+            let watcher = self.clone();
+            let service = service.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                watcher.rescan_incidents(&service, crate::util::unix_secs())
+            })
+            .await;
+        }
         loop {
             tokio::select! {
                 alert = alerts.recv() => match alert {
@@ -604,6 +631,30 @@ impl AttentionWatcher {
         self.spool_incident(&incident, alert.revision, now)
     }
 
+    /// Startup rescan: spools an alert for every open incident that is
+    /// deliverable now, changed within [`INCIDENT_ALERT_TTL`], and was never
+    /// spooled for a device. It recovers an alert lost between the engine's
+    /// commit and the spool write (a crash or a stop in that window), and it
+    /// never duplicates one already spooled: the (device, incident) record
+    /// and the event ids are checked first. Returns the entries written.
+    pub fn rescan_incidents(&self, service: &Service, now: u64) -> Vec<AttentionEvent> {
+        if service.mode() != WatchdogMode::On {
+            return Vec::new();
+        }
+        let open = service
+            .list(&crate::attention::ListFilter::default())
+            .incidents;
+        let mut spooled = Vec::new();
+        for incident in open {
+            let recent = crate::attention::clock::parse_rfc3339(&incident.updated_at)
+                .is_some_and(|ms| now.saturating_sub(ms / 1000) < INCIDENT_ALERT_TTL.as_secs());
+            if recent {
+                spooled.extend(self.spool_incident(&incident, incident.revision, now));
+            }
+        }
+        spooled
+    }
+
     fn spool_incident(
         &self,
         incident: &AttentionIncident,
@@ -635,7 +686,15 @@ impl AttentionWatcher {
         let mut spooled = Vec::new();
         for device in &devices {
             let event_id = incident_event_id(device, &incident.incident_id, revision);
-            if state.persisted.delivered.iter().any(|id| *id == event_id) {
+            let key = incident_device_key(device, &incident.incident_id);
+            if state.persisted.alerted.contains(&key)
+                || spooled_before(
+                    &state.persisted.delivered,
+                    device,
+                    &incident.incident_id,
+                    revision,
+                )
+            {
                 continue;
             }
             let sealed = remote_access::notification_key(&self.home, device).and_then(|key| {
@@ -669,6 +728,10 @@ impl AttentionWatcher {
                 state.persisted.delivered.push_back(event_id);
                 while state.persisted.delivered.len() > MAX_DEDUPE_RECORDS {
                     state.persisted.delivered.pop_front();
+                }
+                state.persisted.alerted.push_back(key);
+                while state.persisted.alerted.len() > MAX_DEDUPE_RECORDS {
+                    state.persisted.alerted.pop_front();
                 }
                 spooled.push(event);
             }
@@ -711,6 +774,39 @@ fn incident_event_id(device: &str, incident: &str, revision: u64) -> String {
     digest.update(revision.to_be_bytes());
     let value = digest.finalize();
     crate::hex::encode(&value[..16])
+}
+
+/// Digest naming one device's alert for one incident, whatever the revision.
+fn incident_device_key(device: &str, incident: &str) -> String {
+    let mut digest = sha2::Sha256::new();
+    digest.update(b"latch-attention-incident-device/v1\0");
+    digest.update(device.as_bytes());
+    digest.update([0]);
+    digest.update(incident.as_bytes());
+    let value = digest.finalize();
+    crate::hex::encode(&value[..16])
+}
+
+/// Revisions searched for an entry spooled before the (device, incident)
+/// record existed. An incident is alerted once, early in its life, so its
+/// alerting revision is small.
+const LEGACY_REVISION_SCAN: u64 = 64;
+
+/// Whether an alert for this device and incident was spooled at `revision`
+/// or, by a producer that predates the (device, incident) record, at any
+/// earlier revision.
+fn spooled_before(
+    delivered: &VecDeque<String>,
+    device: &str,
+    incident: &str,
+    revision: u64,
+) -> bool {
+    let exact = incident_event_id(device, incident, revision);
+    if delivered.contains(&exact) {
+        return true;
+    }
+    (1..=revision.min(LEGACY_REVISION_SCAN))
+        .any(|earlier| delivered.contains(&incident_event_id(device, incident, earlier)))
 }
 
 /// Removes every undelivered spool entry for `incident`. Returns how many.
@@ -880,7 +976,7 @@ fn spool_entries(home: &LatchHome) -> Vec<(PathBuf, AttentionEvent)> {
 }
 
 /// Whether an entry is past its own expiry or the spool's.
-fn expired(event: &AttentionEvent, now: u64) -> bool {
+pub(crate) fn expired(event: &AttentionEvent, now: u64) -> bool {
     now.saturating_sub(event.created_at) > SPOOL_TTL.as_secs()
         || event.expires_at.is_some_and(|at| now >= at)
 }

@@ -132,6 +132,16 @@ plane, which cannot read the blob and pushes it with a fixed generic sentence
 for the phone's notification extension to open. No prompt or output is ever
 included, and nothing about the session leaves the Mac readable.
 
+When Desktop is not running, the headless watchdog owner (`latch
+__watchdog-owner`) runs a Rust forwarder with the same semantics (W8b). A
+lease keeps exactly one forwarder active: Desktop's poll
+(`latch remote-access attention-events --json`) claims it, so Desktop always
+wins and the headless forwarder stands by; when Desktop quits, or stops
+polling for two minutes, the headless forwarder takes over. On macOS the
+headless forwarder sends nothing until the owner decides how it may obtain a
+control-plane credential; `latch attention list` says so. See
+[`DECISION_HEADLESS_ATTENTION_FORWARDER.md`](DECISION_HEADLESS_ATTENTION_FORWARDER.md).
+
 TLS or peer-pin failures are terminal for that attempt. Transient WSS, lease,
 helper, or shared-gateway failures trigger bounded supervision backoff.
 Application input is never automatically replayed merely because a carrier
