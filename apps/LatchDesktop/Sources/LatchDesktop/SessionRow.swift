@@ -3,6 +3,7 @@ import AppKit
 
 struct SessionRow: View {
     let session: SessionSummary
+    var incident: AttentionIncident?
 
     var body: some View {
         HStack(spacing: 11) {
@@ -21,6 +22,9 @@ struct SessionRow: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                if let incident {
+                    AttentionStatusLine(incident: incident)
+                }
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 3) {
@@ -42,7 +46,13 @@ struct SessionRow: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(session.name), \(session.agent.title), \(session.state.label)")
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var accessibilityText: String {
+        let base = "\(session.name), \(session.agent.title), \(session.state.label)"
+        guard let incident else { return base }
+        return "\(base), \(AttentionText.statusLine(incident, now: Date()))"
     }
 
     /// The directory already has its own chip, so an untitled session shows

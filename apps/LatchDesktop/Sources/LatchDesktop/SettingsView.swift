@@ -6,9 +6,11 @@ struct SettingsView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var updates: UpdateController
     @ObservedObject var remoteAccess: RemoteAccessController
+    let attention: AttentionStore
 
     private enum Tab: String, Hashable {
         case terminal
+        case attention
         case remoteAccess
         case cli
         case repositories
@@ -22,6 +24,9 @@ struct SettingsView: View {
             terminalTab
                 .tabItem { Label("Terminal", systemImage: "terminal") }
                 .tag(Tab.terminal)
+            AttentionSettingsView(store: store, attention: attention)
+                .tabItem { Label("Attention", systemImage: "bell") }
+                .tag(Tab.attention)
             RemoteAccessSettingsView(controller: remoteAccess)
                 .tabItem { Label("Remote Access", systemImage: "iphone.and.arrow.forward") }
                 .tag(Tab.remoteAccess)

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UserNotifications
 
 @main
 struct LatchDesktopApp: App {
@@ -18,9 +19,15 @@ struct LatchDesktopApp: App {
                 store: runtime.store,
                 updates: runtime.updates,
                 remoteAccess: runtime.remoteAccess,
+                attention: runtime.attention,
                 openSettings: openSettingsWindow
             )
                 .frame(minWidth: 900, minHeight: 500)
+                // A `latch://` link goes to the window already open.
+                .handlesExternalEvents(preferring: ["sessions"], allowing: ["*"])
+                .onOpenURL { url in
+                    if let target = AttentionTarget(url: url) { AttentionRouter.shared.route(target) }
+                }
                 .onAppear {
                     // Keep the SwiftUI scene action available after its last
                     // window closes so a Dock click can reopen the main screen.
@@ -29,9 +36,17 @@ struct LatchDesktopApp: App {
                 .task {
                     let store = runtime.store
                     let remoteAccess = runtime.remoteAccess
+                    let attention = runtime.attention
                     store.attachChrome(chrome)
                     store.addCompanionRefresh { await remoteAccess.refresh() }
+                    store.addCompanionRefresh { await attention.refresh() }
                     store.start()
+                    attention.startWatching()
+                    // Links and notification clicks queued during launch run now.
+                    AttentionRouter.shared.handler = { target in
+                        showSessionsWindow()
+                        Task { await store.navigate(to: target, attention: attention) }
+                    }
                     runtime.updates.startAutomaticChecks()
                     // Remote access never turns itself on: this only resumes
                     // supervision when the user already left it enabled.
@@ -40,6 +55,8 @@ struct LatchDesktopApp: App {
                 }
         }
         .defaultSize(width: 1120, height: 700)
+        // With no window open, a `latch://sessions/…` link opens this one.
+        .handlesExternalEvents(matching: ["sessions"])
         .commands {
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…", action: openSettingsWindow)
@@ -83,7 +100,8 @@ struct LatchDesktopApp: App {
             MenuBarSessionsView(
                 store: runtime.store,
                 updates: runtime.updates,
-                remoteAccess: runtime.remoteAccess
+                remoteAccess: runtime.remoteAccess,
+                attention: runtime.attention
             ) {
                 openSessionsWindow()
             } openSettings: {
@@ -110,13 +128,26 @@ struct LatchDesktopApp: App {
             SettingsView(
                 store: runtime.store,
                 updates: runtime.updates,
-                remoteAccess: runtime.remoteAccess
+                remoteAccess: runtime.remoteAccess,
+                attention: runtime.attention
             )
         }
+        .handlesExternalEvents(matching: [])
     }
 
     private func openSessionsWindow() {
         openWindow(id: "sessions")
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Brings the sessions window forward without opening a second one.
+    private func showSessionsWindow() {
+        let existing = NSApp.windows.first {
+            $0.identifier?.rawValue.hasPrefix("sessions") == true && ($0.isVisible || $0.isMiniaturized)
+        }
+        guard let existing else { return openSessionsWindow() }
+        existing.deminiaturize(nil)
+        existing.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -140,8 +171,32 @@ struct LatchDesktopApp: App {
     }()
 }
 
-private final class LatchDesktopAppDelegate: NSObject, NSApplicationDelegate {
+private final class LatchDesktopAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var openMainWindow: (() -> Void)?
+
+    // Set before launch finishes, or a click that started the app is lost.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if SystemAttentionNotificationCenter.isAvailable {
+            UNUserNotificationCenter.current().delegate = self
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let target = AttentionTarget(userInfo: response.notification.request.content.userInfo)
+        else { return }
+        await MainActor.run { AttentionRouter.shared.route(target) }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !flag else { return true }

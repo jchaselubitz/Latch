@@ -7,16 +7,20 @@ struct MenuBarSessionsView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var updates: UpdateController
     @ObservedObject var remoteAccess: RemoteAccessController
+    @ObservedObject var attention: AttentionStore
     let openMainWindow: () -> Void
     let openSettings: () -> Void
     let checkForUpdates: () -> Void
 
     @State private var hoveredID: String?
 
+    /// Sessions that need someone come first, so none is hidden past the cap.
     private var listedSessions: [SessionSummary] {
-        let live = store.sessions.filter(\.state.isLive)
-        let stopped = store.sessions.filter { !$0.state.isLive }
-        return Array((live + stopped).prefix(12))
+        let waiting = store.sessions.filter { attention.primaryIncident(for: $0.id) != nil }
+        let rest = store.sessions.filter { attention.primaryIncident(for: $0.id) == nil }
+        let live = rest.filter(\.state.isLive)
+        let stopped = rest.filter { !$0.state.isLive }
+        return Array((waiting + live + stopped).prefix(12))
     }
 
     private var hiddenCount: Int { store.sessions.count - listedSessions.count }
@@ -24,6 +28,21 @@ struct MenuBarSessionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
+
+            if attention.actionableCount > 0 {
+                menuRow {
+                    store.showsAttentionInbox = true
+                    dismissThen(openMainWindow)
+                } label: {
+                    Label(
+                        attention.actionableCount == 1
+                            ? "1 alert needs you"
+                            : "\(attention.actionableCount) alerts need you",
+                        systemImage: "bell.badge"
+                    )
+                    .foregroundStyle(.orange)
+                }
+            }
 
             if store.sessions.isEmpty {
                 Text("No sessions")
@@ -140,6 +159,7 @@ struct MenuBarSessionsView: View {
         let canOpen = canResume || (!store.isSavedOnly(session.id) && store.canOpen(session.state))
         let openHelp = canOpen ? "Open in \(store.preferredTerminal.rawValue)" : session.displaySubtitle
         let hovered = hoveredID == session.id
+        let incident = attention.primaryIncident(for: session.id)
         return HStack(spacing: 9) {
             Button {
                 dismissThen {
@@ -155,10 +175,15 @@ struct MenuBarSessionsView: View {
                 HStack(spacing: 9) {
                     AgentLogo(agent: session.agent, size: 16)
                         .opacity(session.state.isLive ? 1 : 0.6)
-                    Text(session.name)
-                        .fontWeight(.medium)
-                        .foregroundStyle(session.state.isLive ? Color.primary : Color.secondary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(session.name)
+                            .fontWeight(.medium)
+                            .foregroundStyle(session.state.isLive ? Color.primary : Color.secondary)
+                            .lineLimit(1)
+                        if let incident {
+                            AttentionStatusLine(incident: incident)
+                        }
+                    }
                     Spacer(minLength: 6)
                     if hovered && canOpen {
                         Image(systemName: "arrow.up.forward.app")
@@ -194,7 +219,7 @@ struct MenuBarSessionsView: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 30)
+        .frame(height: incident == nil ? 30 : 44)
         .background(
             hovered ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
