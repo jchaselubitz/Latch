@@ -11,7 +11,9 @@
 //! (one incident, a clear's counts, an error) are in [`crate::cli::json`].
 
 mod client;
+pub mod destinations;
 pub mod ipc;
+pub mod mcp;
 mod render;
 pub mod service;
 #[cfg(test)]
@@ -155,6 +157,8 @@ pub enum Action {
         /// Skip the confirmation.
         yes: bool,
     },
+    /// `destinations ...`.
+    Destinations(destinations::DestinationsAction),
 }
 
 /// The person at the terminal, for confirmations.
@@ -251,6 +255,7 @@ pub fn run(
 ) -> Result<(), Failure> {
     match action {
         Action::Clear { scope, yes } => clear(home, json, scope, yes, out, console),
+        Action::Destinations(action) => destinations::run(home, json, action, out),
         Action::List {
             status,
             categories,
@@ -336,6 +341,7 @@ pub fn run(
                 id,
                 note,
                 actor_ref: None,
+                actor_kind: None,
             })?;
             if json {
                 return emit(out, &incident_report(incident));

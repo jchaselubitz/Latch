@@ -332,6 +332,18 @@ enum Command {
         #[command(subcommand)]
         command: AttentionCommand,
     },
+    /// Serve the attention inbox to an MCP client (an assistant) on standard
+    /// input and output.
+    ///
+    /// The client acts as one destination, created first with `latch
+    /// attention destinations add --kind mcp`; its grants decide which tools
+    /// it may call and its session filter what they return. Results hold
+    /// incident metadata only. See docs/INTEGRATIONS.md.
+    Mcp {
+        /// Destination id (`dst_...`) this client acts as.
+        #[arg(long, value_name = "ID")]
+        destination: String,
+    },
     /// Configure Mac-held commit-message provider (Gemini or OpenRouter), key and model.
     CommitMessage {
         #[command(subcommand)]
@@ -481,6 +493,56 @@ enum AttentionCommand {
         /// Do not ask for confirmation.
         #[arg(long)]
         yes: bool,
+    },
+    /// Manage destinations: who else may read attention. Each MCP client is
+    /// one, created explicitly, with no grants unless given.
+    Destinations {
+        #[command(subcommand)]
+        command: AttentionDestinationsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AttentionDestinationsCommand {
+    /// List destinations with their grants, state and session filter.
+    List,
+    /// Show one destination.
+    Show {
+        /// Destination id.
+        id: String,
+    },
+    /// Create a destination. Prints its bearer token once.
+    Add {
+        /// Destination kind. This build creates `mcp` (an MCP client).
+        #[arg(long, value_parser = ["mcp"])]
+        kind: String,
+        /// Grant observeIncidents: read incidents, history and sessions.
+        #[arg(long)]
+        observe: bool,
+        /// Grant manageIncidents: acknowledge incidents.
+        #[arg(long)]
+        manage: bool,
+        /// Every session, present and future.
+        #[arg(long, conflicts_with = "sessions")]
+        all_sessions: bool,
+        /// Only this session (id or name); repeat for several.
+        #[arg(long = "session")]
+        sessions: Vec<String>,
+    },
+    /// Stop serving a destination until resumed; its requests get an error.
+    Pause {
+        /// Destination id.
+        id: String,
+    },
+    /// Serve a paused destination again.
+    Resume {
+        /// Destination id.
+        id: String,
+    },
+    /// Revoke a destination for good: its token stops working at once.
+    Revoke {
+        /// Destination id.
+        id: String,
     },
 }
 
@@ -695,6 +757,8 @@ fn owner_check_for(command: &Option<Command>) -> OwnerCheck {
         ) => OwnerCheck::Never,
         // `attention` runs its own check after it has let go of the lock.
         Some(Command::Attention { .. }) => OwnerCheck::Never,
+        // An MCP server answers a client; it starts no owner.
+        Some(Command::Mcp { .. }) => OwnerCheck::Never,
         Some(Command::Resume { .. } | Command::Config { .. }) => OwnerCheck::After,
         Some(_) => OwnerCheck::Before,
     }
@@ -1178,6 +1242,38 @@ fn run_command(command: Option<Command>) -> Result<()> {
                     agent,
                     off: _,
                 } => attention_cli::Action::WatchSession { session, agent },
+                AttentionCommand::Destinations { command } => {
+                    use latch::attention::contract::AttentionDestinationState as State;
+                    use latch::cli::attention::destinations::DestinationsAction as Do;
+                    attention_cli::Action::Destinations(match command {
+                        AttentionDestinationsCommand::List => Do::List,
+                        AttentionDestinationsCommand::Show { id } => Do::Show { id },
+                        AttentionDestinationsCommand::Add {
+                            kind: _,
+                            observe,
+                            manage,
+                            all_sessions,
+                            sessions,
+                        } => Do::AddMcp {
+                            observe,
+                            manage,
+                            all_sessions,
+                            sessions,
+                        },
+                        AttentionDestinationsCommand::Pause { id } => Do::SetState {
+                            id,
+                            state: State::Paused,
+                        },
+                        AttentionDestinationsCommand::Resume { id } => Do::SetState {
+                            id,
+                            state: State::Active,
+                        },
+                        AttentionDestinationsCommand::Revoke { id } => Do::SetState {
+                            id,
+                            state: State::Revoked,
+                        },
+                    })
+                }
                 AttentionCommand::Clear { history, all, yes } => attention_cli::Action::Clear {
                     scope: match (history, all) {
                         (true, _) => Some(latch::cli::json::AttentionClearScope::History),
@@ -1191,6 +1287,14 @@ fn run_command(command: Option<Command>) -> Result<()> {
             // After the command has let go of the gateway lock it may have
             // taken, so the owner it starts can take the lock itself.
             latch::watchdog::owner::ensure_owner_for_command(&home);
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Some(Command::Mcp { destination }) => {
+            let home = LatchHome::from_env()?;
+            let code = attention_cli::mcp::stdio::main(home, &destination);
             if code != 0 {
                 std::process::exit(code);
             }

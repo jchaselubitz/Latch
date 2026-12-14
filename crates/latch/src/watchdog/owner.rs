@@ -353,6 +353,8 @@ pub(crate) fn acquire_hub(
 pub struct OwnerWatchdog {
     /// Answers `latch attention` commands on the owner's local socket.
     ipc: Option<crate::cli::attention::ipc::Listener>,
+    /// The loopback MCP endpoint, when `attention.mcp_http_port` is set.
+    mcp: Option<crate::cli::attention::mcp::http::Listener>,
     attention: Option<crate::attention::Running>,
     runtime: Option<Runtime>,
 }
@@ -385,6 +387,7 @@ impl OwnerWatchdog {
     }
 
     fn shutdown(&mut self) {
+        self.mcp = None;
         self.ipc = None;
         if let Some(attention) = self.attention.take() {
             attention.stop();
@@ -451,16 +454,26 @@ pub(crate) fn start_in_owner(
     };
     let mut watchdog = OwnerWatchdog {
         ipc: None,
+        mcp: None,
         attention,
         runtime: Some(runtime),
     };
     if let Some(service) = watchdog.service() {
-        match crate::cli::attention::ipc::serve(home, service) {
+        match crate::cli::attention::ipc::serve(home, service.clone()) {
             Ok(listener) => watchdog.ipc = Some(listener),
             Err(error) => {
                 let _ = writeln!(
                     std::io::stderr(),
                     "latch attention: local socket not started: {error}"
+                );
+            }
+        }
+        match crate::cli::attention::mcp::http::start_configured(home, service) {
+            Ok(listener) => watchdog.mcp = listener,
+            Err(error) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "latch attention: MCP endpoint not started: {error}"
                 );
             }
         }
