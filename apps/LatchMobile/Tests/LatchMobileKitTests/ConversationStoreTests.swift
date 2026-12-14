@@ -389,7 +389,10 @@ final class ConversationStoreTests: XCTestCase {
             kind: .message(role: "user", text: "continue", status: .observed)
         )
         store.receive(.message(.itemsUpserted(generation: "g", revision: 2, items: [observed])))
-        try await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<200 {
+            if store.items.map(\.id) == ["source-user-1"] { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
         XCTAssertTrue(store.operations.isEmpty)
         XCTAssertEqual(store.items.map(\.id), ["source-user-1"])

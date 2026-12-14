@@ -1367,10 +1367,20 @@ async fn surviving_git_excludes_another_gateway_and_keeps_original_receipt_pendi
         panic!("expected a settled second write")
     };
     assert_eq!(code(&second), "refresh_required");
-    let first = receipt(&home, Some("phone-a"), &id(1), None)
-        .await
-        .unwrap()
-        .unwrap();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let first = receipt(&home, Some("phone-a"), &id(1), None)
+                .await
+                .unwrap()
+                .unwrap();
+            if first.state != GitReceiptState::Pending {
+                break first;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the original receipt should settle after the surviving Git process exits");
     assert_eq!(first.state, GitReceiptState::Completed, "{first:?}");
     assert_eq!(
         git(&fixture.root, &["log", "-1", "--format=%s"]).trim(),
