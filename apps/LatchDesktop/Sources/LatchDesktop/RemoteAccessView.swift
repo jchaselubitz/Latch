@@ -29,6 +29,9 @@ struct RemoteAccessSettingsView: View {
                     }
                 }
 
+                Text(controller.headlessAlerts.line)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 if let deviceID = controller.status.deviceID {
                     LabeledContent("This Mac") {
                         Text(deviceID)
