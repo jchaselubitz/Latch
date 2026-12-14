@@ -18,6 +18,9 @@
 //!
 //! Exactly one forwarder runs at a time ([`lease`]). The forwarder never
 //! prompts, never writes a credential, and logs ids and status codes only.
+//! The headless owner sends with the alert-only forwarding credential
+//! ([`credential::ForwardingCredentialFile`]); a 401 means it was revoked,
+//! and the forwarder sends nothing more until the credential changes.
 //!
 //! It is built for reuse: the Linux host service planned in
 //! `docs/PLAN_LINUX_REMOTE_HOST.md` (`latch-remote` `host/attention.rs`) can
@@ -70,13 +73,13 @@ pub enum ForwarderState {
     Standby,
     /// Remote Access is off: nothing to forward to.
     RemoteAccessOff,
-    /// This host has no control-plane enrollment the forwarder can use.
+    /// This host has no control-plane enrollment the forwarder can use: no
+    /// forwarding credential file.
     NotEnrolled,
-    /// No credential backend is available on this platform yet.
-    CredentialUnavailable,
     /// The stored credential is unreadable or not owner-only.
     CredentialInvalid,
-    /// The control plane refused the credential (401); retried with backoff.
+    /// The control plane refused the credential (401): it was revoked. Not
+    /// used again until the credential changes.
     CredentialRejected,
     /// The control plane was unreachable or failed; retried with backoff.
     BackingOff,
@@ -97,13 +100,12 @@ impl ForwarderState {
             Self::NotEnrolled => {
                 "this host has no control-plane enrollment the headless owner can use"
             }
-            Self::CredentialUnavailable => {
-                "the headless owner cannot use this computer's control-plane credential yet; open Latch Desktop to forward alerts"
-            }
             Self::CredentialInvalid => {
                 "the stored control-plane credential is unreadable or not owner-only"
             }
-            Self::CredentialRejected => "the control plane refused this host's credential",
+            Self::CredentialRejected => {
+                "the control plane refused the headless owner's forwarding credential (revoked); nothing is sent until Latch Desktop replaces it"
+            }
             Self::BackingOff => "the control plane is unreachable; retrying",
         }
     }
@@ -286,6 +288,9 @@ pub struct Forwarder {
     backoff: Backoff,
     log: Log,
     reported: Option<(ForwarderState, u64)>,
+    /// The credential the control plane last refused (401), in memory only.
+    /// While the source still yields it, nothing is sent.
+    rejected: Option<ForwardingCredential>,
 }
 
 impl Forwarder {
@@ -307,6 +312,7 @@ impl Forwarder {
             backoff: Backoff::default(),
             log: stderr_log(),
             reported: None,
+            rejected: None,
         })
     }
 
@@ -369,12 +375,21 @@ impl Forwarder {
             Err(problem) => {
                 report.state = Some(match problem {
                     CredentialProblem::NotEnrolled => ForwarderState::NotEnrolled,
-                    CredentialProblem::Unavailable => ForwarderState::CredentialUnavailable,
                     CredentialProblem::Malformed => ForwarderState::CredentialInvalid,
                 });
                 return report;
             }
         };
+        // A revoked credential is not retried: only a different one (the
+        // file was replaced) resumes sending.
+        if let Some(rejected) = &self.rejected {
+            if rejected.same_as(&credential) {
+                report.state = Some(ForwarderState::CredentialRejected);
+                return report;
+            }
+            self.rejected = None;
+            (self.log)("credential replaced; resuming");
+        }
         let _guard = match lease::acquire_headless(&self.home, self.pid, now) {
             Acquire::Granted(guard) => guard,
             Acquire::HeldBy(_) | Acquire::Busy => {
@@ -426,7 +441,10 @@ impl Forwarder {
                 Sent::Unauthorized => {
                     report.retained += 1;
                     failed = Some(ForwarderState::CredentialRejected);
-                    (self.log)("control plane refused the credential (401); backing off");
+                    self.rejected = Some(credential.clone());
+                    (self.log)(
+                        "control plane refused the credential (401); not sending until it is replaced",
+                    );
                 }
                 Sent::Transient(status) => {
                     report.retained += 1;
@@ -445,6 +463,12 @@ impl Forwarder {
             }
         }
         match failed {
+            // No backoff: the refused credential itself stops sending, and a
+            // replaced one is used on the very next pass.
+            Some(ForwarderState::CredentialRejected) => {
+                self.backoff.reset();
+                report.state = Some(ForwarderState::CredentialRejected);
+            }
             Some(state) => {
                 self.backoff.fail(now, state);
                 report.state = Some(state);
@@ -535,9 +559,8 @@ fn state_name(state: ForwarderState) -> &'static str {
         ForwarderState::Standby => "standing by (another forwarder holds the lease)",
         ForwarderState::RemoteAccessOff => "idle: Remote Access is off",
         ForwarderState::NotEnrolled => "idle: not enrolled",
-        ForwarderState::CredentialUnavailable => "idle: credential unavailable",
         ForwarderState::CredentialInvalid => "idle: credential invalid",
-        ForwarderState::CredentialRejected => "backing off: credential rejected",
+        ForwarderState::CredentialRejected => "stopped: credential rejected (revoked)",
         ForwarderState::BackingOff => "backing off",
     }
 }

@@ -19,6 +19,9 @@ final class SessionStore: ObservableObject {
     @Published var shouldPresentNewSession = false
     @Published var shouldPresentPrune = false
     @Published var shouldPresentCLISetup = false
+    /// The main column shows the cross-session inbox instead of the list.
+    @Published var showsAttentionInbox = false
+    @Published var attentionNotice: AttentionNotice?
     @Published private(set) var discoveredLatchExecutables: [String] = []
     @Published private(set) var isDiscoveringCLI = false
     @Published private(set) var cliCapabilities: CapabilitiesReport?
@@ -61,6 +64,9 @@ final class SessionStore: ObservableObject {
     /// banner that appears and clears itself five seconds later reads as a
     /// fault in Latch rather than the passing hiccup it is.
     private var consecutiveRefreshFailures = 0
+    /// Whether the last session list read succeeded, apart from the details
+    /// that follow it.
+    private var sessionListCurrent = false
     private static let refreshFailuresBeforeReporting = 2
     private static let activePollNanoseconds: UInt64 = 5_000_000_000
     private static let idlePollNanoseconds: UInt64 = 60_000_000_000
@@ -308,6 +314,7 @@ final class SessionStore: ObservableObject {
                 let nextChats = Dictionary(catalog.map { ($0.sessionId, $0) }, uniquingKeysWith: { first, _ in first })
                 if nextChats != savedChats { savedChats = nextChats }
                 applySessionList(report.sessions + catalog.filter { isSavedOnly($0.sessionId) }.map(\.session))
+                sessionListCurrent = true
                 consecutiveRefreshFailures = 0
                 clearError()
                 await loadDetails()
@@ -316,9 +323,18 @@ final class SessionStore: ObservableObject {
                 }
             } catch {
                 // Preserve the last good snapshot; only the diagnostic changes.
+                sessionListCurrent = false
                 reportRefreshFailure(error)
             }
         } while refreshRequested
+    }
+
+    /// Waits for a current session list, joining any refresh already running.
+    /// Returns whether the list read succeeded.
+    func refreshNow() async -> Bool {
+        while refreshInFlight { try? await Task.sleep(nanoseconds: 20_000_000) }
+        await refresh()
+        return sessionListCurrent
     }
 
     func loadDetails() async {

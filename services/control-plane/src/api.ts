@@ -65,6 +65,12 @@ const SEALED_PAYLOAD = /^(?:[0-9a-f]{2}){48,1024}$/;
  * incident replaces the earlier banner. Never stored.
  */
 const INCIDENT_ID = /^inc_[A-Za-z0-9_]{1,60}$/;
+/**
+ * Prefix of the alert-only forwarding credential's id. A token
+ * `afc_<32 hex>.<64 hex>` names it; it can never name a device or account,
+ * so every route that authenticates a device or an account answers 401 to it.
+ */
+const ATTENTION_CREDENTIAL_PREFIX = 'afc';
 
 function unixSeconds(now: () => number): number {
   return Math.floor(now() / 1000);
@@ -134,6 +140,31 @@ export function createRouter(dependencies: ApiDependencies): Router {
     }
     await store.touchDevice(device.id, new Date(now()).toISOString());
     return device;
+  }
+
+  /**
+   * Authenticates the caller of `POST /v1/attention`: the host device token,
+   * or the host's alert-only forwarding credential. No other route calls
+   * this, so the forwarding credential authorizes this one route only. Both
+   * spend the same per-device budget as the host's own requests.
+   */
+  async function requireAttentionSender(context: RequestContext): Promise<Device> {
+    const token = bearerToken(context.headers.authorization);
+    const subject = token ? subjectOf(token) : null;
+    if (!token || !subject || !validate.isOpaqueId(subject)) {
+      throw unauthorized();
+    }
+    if (!subject.startsWith(`${ATTENTION_CREDENTIAL_PREFIX}_`)) {
+      return requireDevice(context);
+    }
+    const host = await store.hostByAttentionCredential(subject, digestOf('attention-forwarder', token));
+    if (!host) {
+      throw unauthorized();
+    }
+    if (!limiter.allow(host.id)) {
+      throw new HttpError(429, 'rate_limited', 'too many requests for this device');
+    }
+    return host;
   }
 
   /** Resolves the pairing between two devices regardless of which side asks. */
@@ -701,6 +732,52 @@ export function createRouter(dependencies: ApiDependencies): Router {
   });
 
   /**
+   * A host mints (or, when one exists, replaces: rotation) the alert-only
+   * forwarding credential for its headless attention forwarder. Only the
+   * host device token may call this. The token is returned exactly once;
+   * only its digest is stored, bound to the host's current key generation.
+   * The previous credential, if any, stops working at once.
+   */
+  router.post('/v1/attention-credentials', async (context) => {
+    const host = await requireDevice(context);
+    body(context, []);
+    if (host.role !== 'host') {
+      await audit(host.accountId, host.id, 'attention_credential.mint', 'denied');
+      throw forbidden('only a host device may mint a forwarding credential');
+    }
+    const id = newId(ATTENTION_CREDENTIAL_PREFIX);
+    const credential = issueCredential('attention-forwarder', id);
+    const createdAt = new Date(now()).toISOString();
+    await store.replaceAttentionCredential({
+      id, hostDeviceId: host.id, tokenDigest: credential.digest, keyGeneration: host.keyGeneration, createdAt,
+    });
+    await audit(host.accountId, host.id, 'attention_credential.mint', 'allowed');
+    return {
+      status: 201,
+      body: {
+        version: 1,
+        credentialId: id,
+        hostDeviceId: host.id,
+        scope: 'attention',
+        createdAt,
+        // Returned exactly once; only its digest is stored.
+        token: credential.token,
+      },
+    };
+  });
+
+  /** The host revokes its forwarding credential. Idempotent. */
+  router.delete('/v1/attention-credentials/current', async (context) => {
+    const host = await requireDevice(context);
+    if (host.role !== 'host') {
+      throw forbidden('only a host device has a forwarding credential');
+    }
+    const removed = await store.deleteAttentionCredential(host.id);
+    await audit(host.accountId, host.id, 'attention_credential.revoke', 'allowed');
+    return { status: 200, body: { revoked: removed } };
+  });
+
+  /**
    * A host asks for one attention alert to a paired phone. The body names
    * the phone and an opaque event id, and may carry an opaque `sealed` blob
    * the Mac encrypted to the phone; nothing about the session, the prompt,
@@ -708,10 +785,13 @@ export function createRouter(dependencies: ApiDependencies): Router {
    * is forwarded to APNs and never stored. A host may also name the opaque
    * incident id the alert is about; it becomes the APNs collapse id and is
    * neither stored nor logged. Delivery is best effort and never required
-   * for the phone's own foreground refresh.
+   * for the phone's own foreground refresh. The caller authenticates with
+   * the host device token or the host's forwarding credential; both are
+   * held to the same per-device and per-host budgets.
    */
   router.post('/v1/attention', async (context) => {
-    const host = await requireDevice(context);
+    // The host device token, or the host's alert-only forwarding credential.
+    const host = await requireAttentionSender(context);
     const input = body(context, ['clientDeviceId', 'eventId', 'sealed', 'incidentId']);
     if (host.role !== 'host') throw forbidden('only a host device may request attention');
     const clientDeviceId = validate.opaqueId(input, 'clientDeviceId');

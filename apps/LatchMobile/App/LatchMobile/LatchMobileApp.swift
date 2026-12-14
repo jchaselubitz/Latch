@@ -18,7 +18,8 @@ struct LatchMobileApp: App {
         return AppModel(
             linkConnector: NativeRemoteLinkConnector(pathReporter: pathReporter),
             pathReporter: pathReporter,
-            notificationKeys: .keychain(accessGroup: accessGroup)
+            notificationKeys: .keychain(accessGroup: accessGroup),
+            deliveredAlerts: NotificationCenterAlerts()
         )
     }()
     @State private var pairing = PairingModel(
@@ -90,11 +91,11 @@ struct LatchMobileApp: App {
 final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     @MainActor var pairing: PairingModel?
     /// Set once the scene's model exists. A tap that launched the app can
-    /// arrive first; it waits in `pendingSessionID` until then.
+    /// arrive first; it waits in `pendingTap` until then.
     @MainActor var model: AppModel? {
         didSet { openPendingSession() }
     }
-    @MainActor private var pendingSessionID: String?
+    @MainActor private var pendingTap: (sessionID: String, incidentID: String?)?
 
     func application(
         _ application: UIApplication,
@@ -142,8 +143,9 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         []
     }
 
-    /// A tapped alert opens the session it named, through the same request a
-    /// `latch://` link makes, so it lands under the same grant and screens.
+    /// A tapped alert opens the session it named, after reading the session
+    /// and its incident again. Nothing in the alert is acted on, and the
+    /// screen it lands on is under the same grant as a tap on the row.
     @MainActor
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -153,15 +155,32 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
               let sessionID = AttentionNotification.sessionID(in: response.notification.request.content.userInfo),
               SessionDeepLink.url(forSession: sessionID) != nil
         else { return }
-        pendingSessionID = sessionID
+        pendingTap = (sessionID, AttentionNotification.incidentID(in: response.notification.request.content.userInfo))
         openPendingSession()
     }
 
     @MainActor
     private func openPendingSession() {
-        guard let model, let sessionID = pendingSessionID else { return }
-        pendingSessionID = nil
-        Task { await model.requestSession(id: sessionID) }
+        guard let model, let tap = pendingTap else { return }
+        pendingTap = nil
+        Task { await model.openAttention(sessionID: tap.sessionID, incidentID: tap.incidentID) }
+    }
+}
+
+/// Notification Center for the kit, which decides which delivered incident
+/// alerts have resolved and should come down.
+struct NotificationCenterAlerts: DeliveredAlertCenter {
+    func deliveredAlerts() async -> [DeliveredAlert] {
+        await UNUserNotificationCenter.current().deliveredNotifications().map { notification in
+            DeliveredAlert(
+                identifier: notification.request.identifier,
+                incidentID: AttentionNotification.incidentID(in: notification.request.content.userInfo)
+            )
+        }
+    }
+
+    func removeDeliveredAlerts(identifiers: [String]) async {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 }
 
@@ -215,6 +234,9 @@ struct RootView: View {
                 model.beginTerminalIdleCountdown()
             case .active:
                 model.cancelTerminalIdleCountdown()
+                // What resolved while the app was away takes its alert down.
+                // After a real suspension the new link's discovery does this.
+                if !suspended { Task { await model.refreshAttention() } }
                 // Terminals are deliberately absent from what comes back.
                 // `resumeAfterSuspension` resumes conversations because that is
                 // free; reattaching is another steal, so it returns to

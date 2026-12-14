@@ -13,7 +13,8 @@ use axum::Router;
 use zeroize::Zeroizing;
 
 use super::credential::{
-    CredentialProblem, CredentialSource, ForwardingCredential, HostCredentialsFile,
+    CredentialProblem, CredentialSource, ForwardingCredential, ForwardingCredentialFile,
+    HostCredentialsFile, FORWARDING_CREDENTIAL_FILE,
 };
 use super::lease::{self, Holder};
 use super::*;
@@ -177,8 +178,13 @@ async fn make_rig() -> Rig {
 
 impl Rig {
     fn forwarder(&self) -> Forwarder {
+        self.forwarder_with(self.source.clone())
+    }
+
+    /// A forwarder that reads its credential from `source`.
+    fn forwarder_with(&self, source: Arc<dyn CredentialSource>) -> Forwarder {
         let logs = self.logs.clone();
-        Forwarder::new(self.home.clone(), self.source.clone())
+        Forwarder::new(self.home.clone(), source)
             .unwrap()
             .with_log(Arc::new(move |line| {
                 logs.lock().unwrap().push(line.to_owned())
@@ -406,7 +412,7 @@ async fn a_4xx_refusal_is_permanent_and_never_retried() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_credential_keeps_entries_and_backs_off() {
+async fn a_refused_credential_keeps_entries_and_is_not_used_again() {
     let mut rig = make_rig().await;
     rig.block(NOW);
     rig.plane.answer(&[401]);
@@ -418,6 +424,12 @@ async fn a_refused_credential_keeps_entries_and_backs_off() {
         delivery_problem(&rig.home, NOW + 1),
         Some(ForwarderState::CredentialRejected.reason())
     );
+    // Long past any backoff, the same credential is never sent again.
+    for offset in [2, 60, 600] {
+        let report = forwarder.pass(NOW + offset).await;
+        assert_eq!(report.state, Some(ForwarderState::CredentialRejected));
+    }
+    assert_eq!(rig.plane.requests().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -515,10 +527,10 @@ async fn not_enrolled_sends_nothing_and_says_so() {
         "an idle forwarder takes no lease"
     );
 
-    *rig.source.0.lock().unwrap() = Err(CredentialProblem::Unavailable);
+    *rig.source.0.lock().unwrap() = Err(CredentialProblem::Malformed);
     forwarder.pass(crate::util::unix_secs()).await;
     let warning = crate::cli::attention::render::push_warning(&rig.home).unwrap();
-    assert!(warning.contains("open Latch Desktop"), "{warning}");
+    assert!(warning.contains("not owner-only"), "{warning}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -899,12 +911,301 @@ fn the_linux_credential_file_must_be_owner_only() {
     assert_eq!(source.load().unwrap_err(), CredentialProblem::Malformed);
 }
 
-#[test]
-fn the_macos_backend_is_unavailable_until_the_owner_decides() {
+// ----- the alert-only forwarding credential file (option B) -------------------
+
+/// A forwarding credential as the control plane mints it.
+const FORWARDING: &str =
+    "afc_0123456789abcdef0123456789abcdef.00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+const REPLACED: &str =
+    "afc_fedcba9876543210fedcba9876543210.ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+/// Writes the credential file as Desktop does (`0600` in the `0700`
+/// directory) and returns its path.
+fn write_credential_file(home: &LatchHome, address: &str, token: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = home.remote_access_dir();
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.join(FORWARDING_CREDENTIAL_FILE);
+    let temporary = dir.join(".attention-forwarder.credential.tmp");
+    fs::write(
+        &temporary,
+        serde_json::json!({"version": 1, "address": address, "token": token}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&temporary, &path).unwrap();
+    path
+}
+
+/// The fake control plane's base URL, as the rig's credential source holds it.
+fn plane_address(rig: &Rig) -> String {
+    rig.source.0.lock().unwrap().clone().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_minted_credential_file_sends_exactly_one_alert_per_device_with_only_the_headless_owner()
+{
+    let mut rig = make_rig().await;
+    write_credential_file(&rig.home, &plane_address(&rig), FORWARDING);
+    let source = Arc::new(ForwardingCredentialFile::new(&rig.home));
+    assert_eq!(rig.block(NOW), 2);
+    assert!(lease::read(&rig.home).is_none(), "no Desktop lease");
+    let mut forwarder = rig.forwarder_with(source);
+    let report = forwarder.pass(NOW + 1).await;
+    assert_eq!(report.state, Some(ForwarderState::Forwarding));
+    assert_eq!(report.forwarded, 2);
+    let requests = rig.plane.requests();
+    assert_eq!(requests.len(), 2);
+    let clients: std::collections::HashSet<_> = requests
+        .iter()
+        .map(|request| request.body["clientDeviceId"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(clients.len(), 2, "one request per device");
+    for request in &requests {
+        assert_eq!(
+            request.authorization.as_deref(),
+            Some(format!("Bearer {FORWARDING}").as_str()),
+            "sent with the forwarding credential, never a host device token"
+        );
+    }
+    assert_eq!(lease::read(&rig.home).unwrap().holder, Holder::Headless);
+    // More passes send nothing more.
+    forwarder.pass(NOW + 2).await;
+    forwarder.pass(NOW + 3).await;
+    assert_eq!(rig.plane.requests().len(), 2);
+    assert_eq!(rig.spooled(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_credential_file_never_reaches_a_body_a_log_or_the_status_file() {
+    let mut rig = make_rig().await;
+    write_credential_file(&rig.home, &plane_address(&rig), FORWARDING);
+    let source = Arc::new(ForwardingCredentialFile::new(&rig.home));
+    rig.block(NOW);
+    let mut forwarder = rig.forwarder_with(source.clone());
+    forwarder.pass(NOW + 1).await;
+    rig.next_blocker("req_private", NOW + 2);
+    rig.plane.answer(&[401]);
+    forwarder.pass(NOW + 3).await;
+    let secret = FORWARDING.split_once('.').unwrap().1;
+    let id = FORWARDING.split_once('.').unwrap().0;
+    let requests = rig.plane.requests();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        let body = request.body.to_string();
+        assert!(!body.contains(secret) && !body.contains(id), "body: {body}");
+        // Only the Authorization header carries it.
+        let without_header = request
+            .raw
+            .replace(&format!("Bearer {FORWARDING}"), "Bearer <credential>");
+        assert!(
+            !without_header.contains(secret),
+            "request: {without_header}"
+        );
+    }
+    let logs = rig.logs.lock().unwrap().join("\n");
+    for forbidden in [secret, id, "afc_", "127.0.0.1", FORWARDING_CREDENTIAL_FILE] {
+        assert!(!logs.contains(forbidden), "log carries {forbidden}: {logs}");
+    }
+    let status = fs::read_to_string(status_path(&rig.home)).unwrap();
+    assert!(
+        !status.contains(secret) && !status.contains(id) && !status.contains("127.0.0.1"),
+        "{status}"
+    );
+    assert!(status.contains("credential_rejected"), "{status}");
+    let credential = source.load().unwrap();
+    assert!(!format!("{credential:?}").contains(secret));
+    assert!(!format!("{source:?}").contains(secret));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_credential_file_is_not_enrolled_and_sends_nothing() {
+    let mut rig = make_rig().await;
+    rig.block(NOW);
+    let source = Arc::new(ForwardingCredentialFile::new(&rig.home));
+    assert_eq!(source.load().unwrap_err(), CredentialProblem::NotEnrolled);
+    let mut forwarder = rig.forwarder_with(source);
+    let report = forwarder.pass(crate::util::unix_secs()).await;
+    assert_eq!(report.state, Some(ForwarderState::NotEnrolled));
+    assert!(rig.plane.requests().is_empty());
+    assert_eq!(rig.spooled(), 2);
+    let warning = crate::cli::attention::render::push_warning(&rig.home).unwrap();
+    assert!(
+        warning.contains("this host has no control-plane enrollment the headless owner can use"),
+        "{warning}"
+    );
+    assert!(lease::read(&rig.home).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_file_with_the_wrong_owner_or_mode_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = make_rig().await;
+    rig.block(NOW);
+    let path = write_credential_file(&rig.home, &plane_address(&rig), FORWARDING);
+    let dir = rig.home.remote_access_dir();
+    let source = ForwardingCredentialFile::new(&rig.home);
+    assert!(source.load().is_ok(), "the well-formed file is accepted");
+
+    // Owned by someone else: the expected owner is injected, so this holds
+    // whether or not the test runs as root.
+    // SAFETY: geteuid has no preconditions.
+    let other = unsafe { libc::geteuid() }.wrapping_add(4242);
+    let foreign = Arc::new(ForwardingCredentialFile::new(&rig.home).with_expected_owner(other));
+    assert_eq!(foreign.load().unwrap_err(), CredentialProblem::Malformed);
+    let mut forwarder = rig.forwarder_with(foreign);
     assert_eq!(
-        super::credential::MacOwnerDecisionPending
+        forwarder.pass(crate::util::unix_secs()).await.state,
+        Some(ForwarderState::CredentialInvalid)
+    );
+    let warning = crate::cli::attention::render::push_warning(&rig.home).unwrap();
+    assert!(warning.contains("not owner-only"), "{warning}");
+
+    // Group- or world-readable file, then directory.
+    for mode in [0o640, 0o604, 0o644, 0o660, 0o700, 0o400, 0o4600] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            source.load().unwrap_err(),
+            CredentialProblem::Malformed,
+            "file mode {mode:o}"
+        );
+    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    for mode in [0o750, 0o755, 0o705, 0o1700] {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            source.load().unwrap_err(),
+            CredentialProblem::Malformed,
+            "directory mode {mode:o}"
+        );
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(source.load().is_ok());
+
+    // A symlink to a private file elsewhere is refused.
+    let elsewhere = rig.directory.path().join("elsewhere.credential");
+    fs::rename(&path, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    assert_eq!(source.load().unwrap_err(), CredentialProblem::Malformed);
+    fs::remove_file(&path).unwrap();
+
+    // A host device token, a wrong version, junk and an insecure address.
+    for (version, address, token) in [
+        (1, "https://control.example", TOKEN),
+        (
+            1,
+            "https://control.example",
+            "dev_0123456789abcdef0123456789abcdef.00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        ),
+        (2, "https://control.example", FORWARDING),
+        (1, "http://control.example", FORWARDING),
+    ] {
+        write_credential_file(&rig.home, address, token);
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value["version"] = version.into();
+        fs::write(&path, value.to_string()).unwrap();
+        assert_eq!(
+            source.load().unwrap_err(),
+            CredentialProblem::Malformed,
+            "{version} {address}"
+        );
+    }
+    fs::write(&path, "not json").unwrap();
+    assert_eq!(source.load().unwrap_err(), CredentialProblem::Malformed);
+    assert!(rig.plane.requests().is_empty(), "nothing was ever sent");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_401_stops_sending_until_the_credential_file_changes() {
+    let mut rig = make_rig().await;
+    let address = plane_address(&rig);
+    write_credential_file(&rig.home, &address, FORWARDING);
+    let source = Arc::new(ForwardingCredentialFile::new(&rig.home));
+    rig.block(NOW);
+    rig.plane.answer(&[401]);
+    let mut forwarder = rig.forwarder_with(source);
+    let report = forwarder.pass(NOW + 1).await;
+    assert_eq!(report.state, Some(ForwarderState::CredentialRejected));
+    assert_eq!(rig.plane.requests().len(), 1, "the pass stops at the 401");
+    assert_eq!(rig.spooled(), 2, "nothing acknowledged");
+    assert!(crate::cli::attention::render::push_warning(&rig.home)
+        .unwrap()
+        .contains("refused the headless owner's forwarding credential"));
+    assert!(rig
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("401")));
+
+    // The same file: never retried, however long it waits.
+    for offset in [2, BACKOFF_MAX.as_secs(), 2 * BACKOFF_MAX.as_secs()] {
+        let report = forwarder.pass(NOW + 1 + offset).await;
+        assert_eq!(report.state, Some(ForwarderState::CredentialRejected));
+    }
+    // Rewritten with the same token (Desktop rewrote the file unchanged).
+    write_credential_file(&rig.home, &address, FORWARDING);
+    forwarder.pass(NOW + 5).await;
+    assert_eq!(rig.plane.requests().len(), 1, "no retry after a 401");
+
+    // Desktop mints a new one: the next pass sends with it.
+    write_credential_file(&rig.home, &address, REPLACED);
+    let report = forwarder.pass(NOW + 6).await;
+    assert_eq!(report.state, Some(ForwarderState::Forwarding));
+    assert_eq!(report.forwarded, 2);
+    let requests = rig.plane.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[2].authorization.as_deref(),
+        Some(format!("Bearer {REPLACED}").as_str())
+    );
+    // And a removed file is "not enrolled" again.
+    fs::remove_file(
+        rig.home
+            .remote_access_dir()
+            .join(FORWARDING_CREDENTIAL_FILE),
+    )
+    .unwrap();
+    assert_eq!(
+        forwarder.pass(NOW + 7).await.state,
+        Some(ForwarderState::NotEnrolled)
+    );
+}
+
+#[test]
+fn the_headless_owner_reads_only_the_forwarding_credential_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = LatchHome::new(directory.path());
+    // A Linux host credentials file with the full host token is present...
+    let dir = home.remote_access_dir();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join(super::credential::HOST_CREDENTIALS_FILE);
+        fs::write(
+            &path,
+            format!(r#"{{"address":"https://control.example","deviceToken":"{TOKEN}"}}"#),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    // ...but the platform source does not use it.
+    assert_eq!(
+        super::credential::platform_source(&home)
             .load()
             .unwrap_err(),
-        CredentialProblem::Unavailable
+        CredentialProblem::NotEnrolled
+    );
+    write_credential_file(&home, "https://control.example", FORWARDING);
+    assert_eq!(
+        super::credential::platform_source(&home)
+            .load()
+            .unwrap()
+            .token
+            .as_str(),
+        FORWARDING
     );
 }

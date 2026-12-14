@@ -46,6 +46,16 @@ There is no manual gateway address/token mode and no compatibility fallback to
 an older pairing or transport. If the saved record lacks current Remote Link
 grant metadata, the app fails closed and asks the owner to pair again.
 
+## Attention inbox
+
+On a Mac that records incidents (`features.attention`), the app lists what needs
+the person across sessions, shows the same line on session rows, and keeps both
+current with a long poll of `/v2/attention/events`. A tapped alert or an inbox
+row re-reads the session list and the incident before navigating, and never
+attaches a terminal by itself. Watch-only phones get no controls, Watch and
+reply adds Acknowledge, and control adds muting. Delivered alerts whose incident
+resolved are removed on the next recheck.
+
 ## Use the kit in another app
 
 The release archive is a Swift package with the Swift sources, generated UniFFI

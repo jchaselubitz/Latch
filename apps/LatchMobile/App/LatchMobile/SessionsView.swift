@@ -33,6 +33,7 @@ struct SessionsView: View {
     /// refreshes without it: the open screen keeps its session.
     @State private var pushedSessions: [String: SessionSummary] = [:]
     @State private var showingSettings = false
+    @State private var showingAttention = false
     /// The Repositories sheet, and the folder it chose, opened once the
     /// sheet has gone so the push is not made under a dismissing sheet.
     @State private var showingRepositories = false
@@ -56,7 +57,40 @@ struct SessionsView: View {
             rememberSelectedSession()
             openLinkedSession()
         }
-        .onChange(of: selectedSessionID) { _, _ in rememberSelectedSession() }
+        .onChange(of: selectedSessionID) { _, sessionID in
+            model.selectionChanged(to: sessionID)
+            rememberSelectedSession()
+        }
+        .overlay(alignment: .top) {
+            if let notice = model.attentionNotice, notice.isBrief {
+                AttentionNoticeBanner(notice: notice) { model.dismissAttentionNotice() }
+                    // Below the floating session chrome, not over its back
+                    // button.
+                    .padding(.top, 64)
+                    .transition(.opacity)
+                    .task(id: notice) {
+                        // Waiting lasts until the Mac answers.
+                        guard notice.kind != .waitingForMac else { return }
+                        try? await Task.sleep(for: .seconds(6))
+                        if !Task.isCancelled { model.dismissAttentionNotice() }
+                    }
+            }
+        }
+        .animation(reduceMotion ? nil : .default, value: model.attentionNotice)
+        .alert(
+            model.attentionNotice?.title ?? "",
+            isPresented: Binding(
+                get: { model.attentionNotice?.isBrief == false },
+                set: { if !$0 { model.dismissAttentionNotice() } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.attentionNotice?.message ?? "")
+        }
+        .sheet(isPresented: $showingAttention) {
+            AttentionInboxView()
+        }
         .alert(
             "Can't open that session",
             isPresented: Binding(
@@ -147,6 +181,7 @@ struct SessionsView: View {
             // not under a sheet or on top of another session.
             guard let sessionID = SessionDeepLink.sessionID(from: url) else { return }
             showingSettings = false
+            showingAttention = false
             showingRepositories = false
             creating = nil
             stopping = nil
@@ -194,7 +229,7 @@ struct SessionsView: View {
                     // A linked session can replace the open one in place. Its
                     // screen must start over, or it keeps the other session's
                     // conversation and composer under this one's title.
-                    destination(for: session, route: model.route(for: session))
+                    destination(for: session, route: model.screenRoute(for: session))
                         .id(session.id)
                 }
             }
@@ -225,7 +260,7 @@ struct SessionsView: View {
     private var detailColumn: some View {
         NavigationStack {
             if let session = selectedSession {
-                destination(for: session, route: model.route(for: session))
+                destination(for: session, route: model.screenRoute(for: session))
                     .navigationBarBackButtonHidden(true)
             } else if let repository = openRepository {
                 RepositoryView(folder: repository.folder)
@@ -372,6 +407,9 @@ struct SessionsView: View {
                 newSessionPill
             }
             Spacer(minLength: 12)
+            if model.advertisesAttention {
+                attentionButton
+            }
             if model.advertisesGit {
                 repositoriesButton
             }
@@ -479,6 +517,32 @@ struct SessionsView: View {
         .accessibilityIdentifier("sessions.repositories")
     }
 
+    /// The inbox, with how many incidents ask for something.
+    private var attentionButton: some View {
+        let count = model.attentionCount
+        return Button {
+            showingAttention = true
+        } label: {
+            FloatingControl(systemImage: "bell", size: 48)
+                .foregroundStyle(.primary)
+                .overlay(alignment: .topTrailing) {
+                    if count > 0 {
+                        Text("\(count)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.orange, in: Capsule())
+                            .accessibilityHidden(true)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Attention")
+        .accessibilityValue(count == 0 ? "Nothing needs you" : "\(count) open")
+        .accessibilityIdentifier("sessions.attention")
+    }
+
     private func showRepository(_ folder: String) {
         if browserLayout == .columns {
             selectedSessionID = nil
@@ -501,6 +565,9 @@ struct SessionsView: View {
         guard let session = model.takeRequestedSession() else { return }
         // A link or a tapped alert opens over the list, not under a sheet.
         showingSettings = false
+        showingAttention = false
+        showingRepositories = false
+        openRepository = nil
         creating = nil
         stopping = nil
         select(session)
@@ -625,13 +692,17 @@ struct SessionsView: View {
         let route = model.route(for: session)
         let isHighlighted = session.id == model.highlightedSessionID
         let isCurrent = browserLayout == .columns && session.id == selectedSessionID
-        let label = SessionRow(
-            session: session,
-            route: route,
-            isHighlighted: isHighlighted,
-            isStopping: model.stoppingSessionIDs.contains(session.id),
-            isCurrent: isCurrent
-        )
+        // Durations are read to the minute.
+        let label = TimelineView(.periodic(from: .now, by: 30)) { timeline in
+            SessionRow(
+                session: session,
+                route: route,
+                isHighlighted: isHighlighted,
+                isStopping: model.stoppingSessionIDs.contains(session.id),
+                isCurrent: isCurrent,
+                attentionLine: model.attentionLine(for: session, now: timeline.date)
+            )
+        }
         return Group {
             if let chat = model.savedChat(for: session) {
                 Button {
@@ -682,6 +753,9 @@ struct SessionsView: View {
                 Label(session.cwd, systemImage: "folder")
                 Label(session.commandLabel, systemImage: "chevron.left.forwardslash.chevron.right")
                 Label(session.connector.detailLabel, systemImage: "sparkles")
+            }
+            if model.canManageAttention, session.isRunning || model.isAttentionMuted(sessionID: session.id) {
+                AttentionMuteButton(sessionID: session.id)
             }
             stopButton(for: session)
         }

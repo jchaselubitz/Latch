@@ -129,6 +129,20 @@ export interface PushRegistration {
   readonly updatedAt: string;
 }
 
+/**
+ * The alert-only credential a host mints for its headless attention
+ * forwarder. At most one per host. Only the digest of the token is kept; it
+ * is bound to the host key generation it was minted under, so rotating the
+ * host key invalidates it, and revoking the host deletes it.
+ */
+export interface AttentionCredential {
+  readonly id: string;
+  readonly hostDeviceId: string;
+  readonly tokenDigest: string;
+  readonly keyGeneration: number;
+  readonly createdAt: string;
+}
+
 /** Coarse, content-free audit record. */
 export interface AccessEvent {
   readonly accountId: string | null;

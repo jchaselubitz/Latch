@@ -13,6 +13,7 @@
 		ABCDEF0123456789ABCD0111 /* ChatUnavailableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0110 /* ChatUnavailableView.swift */; };
 		ABCDEF0123456789ABCD0113 /* SessionUnavailableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0112 /* SessionUnavailableView.swift */; };
 		ABCDEF0123456789ABCD0115 /* SessionRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0114 /* SessionRow.swift */; };
+		ABCDEF0123456789ABCD0A11 /* AttentionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0A10 /* AttentionViews.swift */; };
 		ABCDEF0123456789ABCD0117 /* SessionListHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0116 /* SessionListHeader.swift */; };
 		ABCDEF0123456789ABCD0119 /* LinkStatusPill.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0118 /* LinkStatusPill.swift */; };
 		ABCDEF0123456789ABCD011B /* UnlinkedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD011A /* UnlinkedView.swift */; };
@@ -84,6 +85,7 @@
 		ABCDEF0123456789ABCD0110 /* ChatUnavailableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatUnavailableView.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0112 /* SessionUnavailableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionUnavailableView.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0114 /* SessionRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRow.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0A10 /* AttentionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttentionViews.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0116 /* SessionListHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionListHeader.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0118 /* LinkStatusPill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkStatusPill.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD011A /* UnlinkedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnlinkedView.swift; sourceTree = "<group>"; };
@@ -162,6 +164,7 @@
 				ABCDEF0123456789ABCD0110 /* ChatUnavailableView.swift */,
 				ABCDEF0123456789ABCD0112 /* SessionUnavailableView.swift */,
 				ABCDEF0123456789ABCD0114 /* SessionRow.swift */,
+				ABCDEF0123456789ABCD0A10 /* AttentionViews.swift */,
 				ABCDEF0123456789ABCD0116 /* SessionListHeader.swift */,
 				ABCDEF0123456789ABCD0118 /* LinkStatusPill.swift */,
 				ABCDEF0123456789ABCD011A /* UnlinkedView.swift */,
@@ -367,6 +370,7 @@
 				ABCDEF0123456789ABCD0111 /* ChatUnavailableView.swift in Sources */,
 				ABCDEF0123456789ABCD0113 /* SessionUnavailableView.swift in Sources */,
 				ABCDEF0123456789ABCD0115 /* SessionRow.swift in Sources */,
+				ABCDEF0123456789ABCD0A11 /* AttentionViews.swift in Sources */,
 				ABCDEF0123456789ABCD0117 /* SessionListHeader.swift in Sources */,
 				ABCDEF0123456789ABCD0119 /* LinkStatusPill.swift in Sources */,
 				ABCDEF0123456789ABCD011B /* UnlinkedView.swift in Sources */,

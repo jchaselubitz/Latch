@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-actor LatchClient {
+actor LatchClient: AttentionCommands {
     static let supportedProtocolVersion: UInt32 = 2
     /// The first CLI release with provider-aware commit-message settings.
     /// Every release from here on also launches declared agents.
@@ -256,6 +256,55 @@ actor LatchClient {
         try run(["remote-access", "attention-ack", eventID])
     }
 
+    // MARK: - Attention
+
+    func attentionMode() throws -> String? {
+        struct Report: Decodable { let value: String? }
+        let report: Report = try request(["config", "attention.watchdog", "--json"])
+        return report.value
+    }
+
+    func attentionList() throws -> AttentionList {
+        try attentionRequest(["list", "--json"])
+    }
+
+    func attentionIncident(_ id: String) throws -> AttentionIncident {
+        let report: AttentionIncidentReport = try attentionRequest(["show", id, "--json"])
+        return report.incident
+    }
+
+    func attentionPreferences() throws -> AttentionPreferences {
+        try attentionRequest(["prefs", "get", "--json"])
+    }
+
+    func muteAttention(session: String, muted: Bool) throws -> AttentionPreferences {
+        try attentionRequest([muted ? "mute" : "unmute", session, "--json"])
+    }
+
+    func setAttentionPreferences(_ change: AttentionPreferenceChange) throws -> AttentionPreferences {
+        var document: Data?
+        if case .replace(let preferences) = change { document = try encoder.encode(preferences) }
+        return try attentionRequest(["prefs", "set"] + change.arguments + ["--json"], stdin: document)
+    }
+
+    nonisolated func watchAttention(after cursor: String?) -> AsyncStream<String> {
+        AttentionWatchProcess.lines(executableURL: executableURL, after: cursor)
+    }
+
+    /// Under `--json` a failed attention command prints an error document with
+    /// a stable code on standard output.
+    private func attentionRequest<Response: Decodable>(
+        _ arguments: [String],
+        stdin: Data? = nil
+    ) throws -> Response {
+        try request(["attention"] + arguments, stdin: stdin, structuredFailure: { output in
+            guard let report = try? JSONDecoder().decode(AttentionErrorReport.self, from: output) else {
+                return nil
+            }
+            return AttentionCommandError(code: report.error.code, message: report.error.message)
+        })
+    }
+
     /// Runs a command whose success is the whole result. Output is discarded so
     /// a human-readable confirmation line never has to be parsed.
     private func run(
@@ -274,13 +323,15 @@ actor LatchClient {
     private func request<Response: Decodable>(
         _ arguments: [String],
         stdin: Data? = nil,
-        timeout: TimeInterval? = nil
+        timeout: TimeInterval? = nil,
+        structuredFailure: ((Data) -> Error?)? = nil
     ) throws -> Response {
         let output = try ProcessRunner.run(
             executableURL: executableURL,
             arguments: arguments,
             stdin: stdin,
-            timeout: timeout ?? self.timeout
+            timeout: timeout ?? self.timeout,
+            structuredFailure: structuredFailure
         )
         do {
             return try decoder.decode(Response.self, from: output)
@@ -302,7 +353,8 @@ private enum ProcessRunner {
         executableURL: URL,
         arguments: [String],
         stdin: Data?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        structuredFailure: ((Data) -> Error?)? = nil
     ) throws -> Data {
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
             throw LatchClientError.executableNotFound(executableURL.path)
@@ -356,6 +408,7 @@ private enum ProcessRunner {
         let output = stdout.finish()
         let diagnostic = stderr.finish()
         guard process.terminationStatus == 0 else {
+            if let failure = structuredFailure?(output) { throw failure }
             let bounded = diagnostic.suffix(8_192)
             throw LatchClientError.commandFailed(
                 status: process.terminationStatus,

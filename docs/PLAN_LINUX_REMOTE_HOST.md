@@ -56,7 +56,7 @@ under one Unix user.
 | `RemoteAccessSupervisor.swift`: `RemoteEnrollmentSupervisor` (`enrollment_pending` → decision; `enrollment_committed` → mirror, receipt equality check → `enrollment_mirrored`) | `host/enroll.rs` |
 | `RemoteAccessSupervisor.swift`: `RemoteGatewaySupervisor` (wait for `gateway_ready`), link `RemoteAccessSupervisor` (`status`, `lease_started` → renew → `lease_extension`; `admission_needed` → `admission`; `shutdown`) | `host/supervise.rs` |
 | `RemoteAccessController.swift`: assignment supervision, `reconcile`, `superviseLink`, `CrashLoopBackoff`, idle and 24 h poll cadence, retaining existing assignments to avoid wasting admissions | `host/service.rs` |
-| `AttentionForwarder.swift` (2 s poll, local→directory id map, ack on success/unknown/permanent refusal, retain on transient failure) | **Delivered by coo:1513.69rs (W8b):** the forwarder itself is `latch::cli::serve::attention::forward::Forwarder` in the `latch` crate, with the single-forwarder lease and a `CredentialSource` trait; `HostCredentialsFile` already reads this plan's `host-credentials.json` (D3). `host/attention.rs` only drives it in-process (see [DECISION_HEADLESS_ATTENTION_FORWARDER.md](DECISION_HEADLESS_ATTENTION_FORWARDER.md)) |
+| `AttentionForwarder.swift` (2 s poll, local→directory id map, ack on success/unknown/permanent refusal, retain on transient failure) | **Delivered by coo:1513.69rs (W8b):** the forwarder itself is `latch::cli::serve::attention::forward::Forwarder` in the `latch` crate, with the single-forwarder lease and a `CredentialSource` trait; `HostCredentialsFile` already reads this plan's `host-credentials.json` (D3). `host/attention.rs` only drives it in-process (see [DECISION_HEADLESS_ATTENTION_FORWARDER.md](DECISION_HEADLESS_ATTENTION_FORWARDER.md)). Since coo:1513.mbew (W8c) the headless watchdog owner (`latch __watchdog-owner`) no longer reads `host-credentials.json`: it reads only the alert-only forwarding credential `remote-access/attention-forwarder.credential`, which `setup` must mint and write (Phase 1) |
 | `RemoteAccessController.grant/revoke` | `host/admin.rs` |
 | Sleep/power policy | Not ported (not applicable to servers) |
 
@@ -96,6 +96,13 @@ shell.
    - Running it again is idempotent: when the key changed it rotates the key,
      and on a stale credential it clears the credentials and asks for a new
      invitation.
+   - It mints the alert-only forwarding credential
+     (`POST /v1/attention-credentials` with the host device token) and writes
+     `remote-access/attention-forwarder.credential` exactly as Desktop does
+     (contract: [DECISION_HEADLESS_ATTENTION_FORWARDER.md](DECISION_HEADLESS_ATTENTION_FORWARDER.md)
+     section 1a), so the headless owner forwards without the full host token.
+     It mints again after a key rotation and revokes and deletes the file on
+     uninstall or when the credentials are cleared.
 3. Add `latch remote-host status [--json]` to report configuration,
    enrollment, identity fingerprint, and service liveness, without secrets.
 4. **Tests:** a local mock HTTP server covering each endpoint and its error

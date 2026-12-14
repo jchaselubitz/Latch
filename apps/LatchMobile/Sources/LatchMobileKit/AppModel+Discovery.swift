@@ -86,14 +86,21 @@ extension AppModel {
             }
         case .macOffline:
             becomeInterrupted(.macOffline(linkState.cachedCapabilities))
+            if let pending = pendingAttentionOpen {
+                attentionNotice = AttentionNotice(kind: .waitingForMac, sessionID: pending.sessionID)
+            }
         case .suspended:
             becomeInterrupted(.interrupted(.suspended, linkState.cachedCapabilities))
         case .revoked(let reason):
             becomeInterrupted(.revoked(reason))
             detachAllTerminals()
+            clearAttention()
+            failPendingAttentionOpen(.accessRevoked)
         case .pairingRequired(let reason):
             becomeInterrupted(.pairingRequired(reason))
             detachAllTerminals()
+            clearAttention()
+            failPendingAttentionOpen(.accessRevoked)
         case .disabled:
             break
         }
@@ -108,6 +115,7 @@ extension AppModel {
             pathReporter.clear()
             conversationStores.values.forEach { $0.stop() }
             interruptTerminals()
+            suspendAttention()
         }
         linkState = state
     }
@@ -154,6 +162,8 @@ extension AppModel {
             resumeInterruptedTerminals()
             registerNotificationKey(using: gateway, capabilities: capabilities)
             await refreshSessions()
+            await resolvePendingAttentionOpen()
+            await attentionDidLink()
         } catch let error as LatchError {
             guard isCurrent() else { return }
             linkState = Self.linkFailure(error)
