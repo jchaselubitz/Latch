@@ -15,11 +15,11 @@ these labels:
 - **Physical phone:** a real iPhone with APNs.
 - **Untested:** not run, with the reason.
 
-**No Live Mac or Physical phone result exists yet.** The plan requires the
-owner's permission before any live agent run on this Mac. Physical-phone
-runs need the owner, a deployed control plane and a phone build. Live sends
-to an assistant need the owner's yes for each send. None of these was given
-during this session. Each scenario below lists its untested cases, and
+**Live Mac results are limited to one approved run** (see [Live Mac run,
+2026-12-14](#live-mac-run-2026-12-14)): the owner approved and watched it.
+No Physical phone result exists. Physical-phone runs need the owner, a
+deployed control plane and a phone build. Live sends to an assistant need
+the owner's yes for each send, and none was given. Each scenario below lists its untested cases, and
 [Owner runs still needed](#owner-runs-still-needed) gives the exact steps.
 
 ## Recommendation: narrow
@@ -66,6 +66,8 @@ pass.
 | D2 | `latch attention list --json` did not report that no watchdog owner was running, or that incidents had been refused at the 200-open limit. The human output did, so Desktop and Mobile inboxes could not warn about either. | Medium | **Fixed.** Optional `health` block (`ownerRunning`, `refusedOpen`, `openLimit`) on `latch.attention.list/1`, filled by the engine for the CLI, gateway and MCP. Desktop shows both warnings. Tests: `list_json_reports_a_missing_owner_and_incidents_refused_at_the_open_limit`, `testAMissingOwnerAndRefusedIncidentsAreWarned`, and the cross-surface test checks `health` on all three surfaces. Mobile decodes the field but does not show it yet. |
 | D3 | `watchdog_runtime::shell_output_alone_never_marks_a_session_as_an_agent` failed on every macOS run. It copies `/bin/cat` to a file named `claude`, and macOS kills a copied system binary at launch (SIGKILL, launch constraints). This is a test defect, not a product one: W5 ran only on Linux. | Low (test only) | **Fixed.** On macOS the copy gets an ad-hoc signature. Passes. |
 | D4 | No fixed version 2 vector proved that a payload sealed on the Mac opens on the phone with `v` 2. | Low | **Fixed.** `interop::INCIDENT_V2_WIRE` was sealed once by CryptoKit (`HPKE.Sender`). Rust opens it to the exact plaintext and checks that `v` 3 is refused. Swift `testOpensTheVersion2IncidentVectorAndRefusesVersion3` opens it and refuses `v` 3. |
+| D6 | Codex 0.177.3 shows a full-screen "Update available … 1. Update now 2. Skip 3. Skip until next version · enter continue · esc skip" prompt before the agent starts. It waits for input, and no rule covers it. In 5 live runs the session sat on it with no incident. | Medium: a session started from the phone or Desktop sits silently until someone attaches | **Open.** The screen was captured. It needs a rule (`codex.update_prompt`) or a launch flag that turns off the update check. |
+| D7 | Live trust prompts cannot be produced on the owner's Mac. `~/.claude.json` and `~/.codex/config.toml` both mark `/` (and `~/Development`) as trusted, so no folder ever shows a trust dialog. This is the established cause of W9's "no incident". D1 is therefore neither confirmed nor ruled out. | Info | **Open.** See owner run L1. |
 | D5 | The harness's fake `codex` delays its first paint by 3 s, because Latch first starts `codex app-server` with a 3 s deadline (`observer/codex.rs`) and the fake script ignores that. | None (harness only) | Recorded. Paint-to-incident is measured from the paint, so the number is unaffected. |
 
 Known failures that predate this work were checked and not fixed:
@@ -112,7 +114,7 @@ All on this Mac. Rust uses a debug build unless noted.
 | --- | --- |
 | Simulated | **Pass.** A scripted agent paints the captured Claude Code trust screen with no viewer attached. The headless owner opens one `needs_input`/`workspace_trust` incident, and "answering" (the script clears the screen) resolves it as `answered` on every surface (`attention_cross_surface`). `a_blocked_session_with_only_the_headless_owner_sends_exactly_one_sealed_push` sends exactly one sealed request to a fake control plane with Desktop closed. The phone extension opens v1 and v2 payloads and the fixed v2 vector (Mobile tests). Navigation and "Cleared" on a resolved tap pass in the Desktop and Mobile tests. |
 | Simulated measurement | `watchdog_latency.py`, 20 runs per agent, release build, fresh `/tmp` folder each run, no viewer. Claude screen (captured fixture): paint to incident p50 **0.55 s**, p95 **2.52 s**, max 2.57 s, 0 missed of 20. Codex screen (synthetic `wd-codex-trust`): p50 **2.39 s**, p95 **2.44 s**, max 2.44 s, 0 missed. The first run includes the headless owner's cold start. Claude's distribution is bimodal: 16 of 20 runs took about 0.55 s (two reads 500 ms apart after the paint) and 4 took about 2.5 s (confirmation waited for the 2 s candidate tick). Every Codex run took about 2.4 s; the harness's fake `codex` has no app-server (D5), so the 2 s tick may be what confirms it. Launch to incident for Codex (5.5 s) includes the 3 s app-server wait of D5 and is not a product number. In the cross-surface test, answering to resolution took 2.3 s. |
-| Live Mac | **Untested** (owner run L1). W9's real sessions produced no incident. Defect D1 is the leading suspect. Another possible cause is environment inherited from an agent session (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, `LATCH_SESSION_ID`); the latency tool removes these by running in a Desktop-like environment. |
+| Live Mac | **Not reachable on this Mac (D7).** 20 live Claude Code 2.1.346 runs in fresh `/tmp` folders all opened straight to the normal input screen, with no trust dialog, because `/` is trusted. That is also why W9 saw no incident. Correctly, no incident opened in any run (0 false alerts). 5 live Codex 0.177.3 runs stopped on the update prompt (D6), with no incident. The trust rule against the 2.1.346 dialog (D1) remains unverified. |
 | Physical phone | **Untested** (owner run P1): one alert with the app backgrounded and the phone locked, navigation, clearance after answering on the Mac. |
 
 ## Scenario 2: permission prompt via connector and screen
@@ -203,7 +205,7 @@ There is no measurable penalty. The single 198 ms echo with the watcher off is
 host noise from concurrent builds, not watcher activity. The measured
 sessions were named `claude`, so the watcher treated them as agents.
 
-**Live agents.** **Untested** (owner runs L1–L4). Version coverage to
+**Live agents.** Only the run below; the trust prompt itself is untested (owner runs L1–L4). Version coverage to
 record: Claude Code 2.1.346 and Codex CLI 0.177.3 (installed on this Mac).
 
 ## Scenario 8: one incident across inboxes, CLI, MCP and subscriptions
@@ -232,6 +234,21 @@ record: Claude Code 2.1.346 and Codex CLI 0.177.3 (installed on this Mac).
 | Unsupported | Muse (Meta): no product path (D7). Grok Bot (xAI): not supported; the owner has no account (D8). |
 | Stages | Latch can confirm only stage 1 (accepted by transport). Stages 2–4 (delivered into the assistant context, turn started, user notified) are observable only in the assistant's UI. |
 
+## Live Mac run, 2026-12-14
+
+The owner approved this run and watched it. Release build, `watchdog_latency.py --live`, a throwaway
+`LATCH_HOME`, shadow mode, a fresh `/tmp/untrusted-*` folder per run, no viewer and
+nothing typed. Each session was stopped after 15 s.
+
+| Agent | Runs | Screen reached | Incidents | Verdict |
+| --- | --- | --- | --- | --- |
+| Claude Code 2.1.346 | 20 | Normal input prompt (folder already trusted via `/`) | 0 | Correct: no false alert. Trust prompt not exercised. |
+| Codex CLI 0.177.3 | 5 | "Update available" prompt waiting for Enter/Esc | 0 | **Missed blocker (D6).** |
+
+Side effect: Claude Code recorded each of the 20 run folders in
+`~/.claude.json` `projects` (as untrusted). They are harmless and were left
+in place, because other Claude sessions write that file concurrently.
+
 ## Owner decisions still open (current default, and what the runs show)
 
 | Decision | Default | What this verification shows |
@@ -256,6 +273,10 @@ Each needs the owner. Commands assume a release build of this branch
   python3 docs/verification/tools/watchdog_latency.py --agent claude --live --runs 20 --capture /tmp/w14-capture
   python3 docs/verification/tools/watchdog_latency.py --agent codex --live --runs 20 --capture /tmp/w14-capture
   ```
+  First make the folders untrusted (D7): temporarily remove the `/` and
+  `~/Development` trust entries from `~/.claude.json` (`hasTrustDialogAccepted`)
+  and `~/.codex/config.toml` (`[projects."/"]`), and restore them afterwards.
+  For Codex, skip the update prompt first, or record it as D6.
   Pass: 0 missed and paint-to-incident p95 ≤ 5 s. If Claude misses, record
   the screen as a fixture (`scripts/capture-vt.py`, recording the version)
   and fix `claude.workspace_trust`.
@@ -290,7 +311,7 @@ Each needs the owner. Commands assume a release build of this branch
 
 ## Untested cases (consolidated)
 
-- Every live Claude Code and Codex prompt; live latency; live false and missed
+- Every live Claude Code and Codex trust or permission prompt (trust prompts are unreachable on the owner's Mac, D7); live latency; live false and missed
   alerts; live captures for the 8 synthetic-only rules and versioned
   re-captures of the Claude trust prompt and the Codex sign-in screen.
 - Connection retry, expired login and rate limit against real providers.
