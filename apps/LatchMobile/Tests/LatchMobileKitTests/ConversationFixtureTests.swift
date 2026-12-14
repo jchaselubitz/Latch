@@ -169,7 +169,10 @@ final class ConversationFixtureTests: XCTestCase {
                 )
             )
         )
-        try await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<200 {
+            if store.items.contains(where: { $0.id == observed.id }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertFalse(store.items.contains { $0.id == optimisticID })
         XCTAssertTrue(store.items.contains { $0.id == observed.id })
         XCTAssertTrue(store.operations.isEmpty)
