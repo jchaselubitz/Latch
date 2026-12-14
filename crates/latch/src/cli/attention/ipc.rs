@@ -168,6 +168,36 @@ pub enum Request {
         #[serde(default)]
         sessions: Vec<String>,
     },
+    /// Creates a `webhook` or `local_stream` destination.
+    AddDestination {
+        /// What to create.
+        new: super::destinations::NewDestination,
+    },
+    /// One destination with its safe host-private facts.
+    ShowDestination {
+        /// Destination id.
+        id: String,
+    },
+    /// Sends (or, for a local stream, queues) a synthetic event.
+    TestDestination {
+        /// Destination id.
+        id: String,
+    },
+    /// One read of a `local_stream` destination.
+    #[serde(rename_all = "camelCase")]
+    StreamRead {
+        /// Destination id.
+        id: String,
+        /// A cursor the reader has finished with.
+        #[serde(default)]
+        ack: Option<String>,
+        /// Most events.
+        #[serde(default)]
+        limit: Option<usize>,
+        /// Milliseconds to wait for news when there is none yet.
+        #[serde(default)]
+        wait_ms: u64,
+    },
     /// Pauses, resumes or revokes a destination.
     SetDestinationState {
         /// Destination id.
@@ -244,6 +274,27 @@ pub fn execute(service: &Service, request: &Request) -> Result<Value, ServiceErr
         } => json(service.add_mcp_destination(*observe, *manage, *all_sessions, sessions)?),
         Request::SetDestinationState { id, state } => {
             json(service.set_destination_state(id, *state)?)
+        }
+        Request::AddDestination { new } => json(service.add_destination(new)?),
+        Request::ShowDestination { id } => json(service.show_destination(id)?),
+        Request::StreamRead { id, ack, limit, .. } => {
+            json(service.stream_read(id, ack.as_deref(), *limit)?)
+        }
+        Request::TestDestination { id } => {
+            // Without an owner this runs on the caller's thread, which may
+            // be inside no runtime: send from a thread of its own.
+            let service = service.clone();
+            let id = id.clone();
+            let tested = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| ServiceError::Store(error.to_string()))?
+                    .block_on(service.test_destination(&id))
+            })
+            .join()
+            .unwrap_or_else(|_| Err(ServiceError::Store("test failed".to_owned())))?;
+            json(tested)
         }
     })
 }
@@ -333,6 +384,16 @@ async fn dispatch(service: &Service, request: Request) -> Response {
             .events(after.as_deref(), *limit, Duration::from_millis(*wait_ms))
             .await
             .map(json),
+        Request::StreamRead {
+            id,
+            ack,
+            limit,
+            wait_ms,
+        } => service
+            .stream(id, ack.as_deref(), *limit, Duration::from_millis(*wait_ms))
+            .await
+            .map(json),
+        Request::TestDestination { id } => service.test_destination(id).await.map(json),
         _ => {
             let service = service.clone();
             tokio::task::spawn_blocking(move || execute(&service, &request))

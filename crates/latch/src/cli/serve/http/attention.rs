@@ -44,7 +44,9 @@ fn service(state: &AppState) -> Result<Service, ApiError> {
 fn refusal(error: ServiceError) -> ApiError {
     let status = match &error {
         ServiceError::NotFound(_) | ServiceError::NoDestination(_) => StatusCode::NOT_FOUND,
-        ServiceError::Resolved(_) | ServiceError::DestinationRevoked(_) => StatusCode::CONFLICT,
+        ServiceError::Resolved(_)
+        | ServiceError::DestinationRevoked(_)
+        | ServiceError::DestinationPaused(_) => StatusCode::CONFLICT,
         ServiceError::Invalid(_) | ServiceError::InvalidCursor => StatusCode::BAD_REQUEST,
         ServiceError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };

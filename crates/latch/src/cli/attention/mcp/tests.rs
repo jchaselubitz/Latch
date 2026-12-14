@@ -33,7 +33,7 @@ impl Fixture {
             .service
             .add_mcp_destination(observe, manage, sessions.is_empty(), &sessions)
             .unwrap();
-        (created.destination.destination_id, created.token)
+        (created.destination.destination_id, created.token.unwrap())
     }
 
     fn incident_of(&self, session: &str) -> String {

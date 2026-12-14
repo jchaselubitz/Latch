@@ -56,6 +56,9 @@ pub enum ServiceError {
     /// The destination was revoked; a revoked destination never changes again.
     #[error("destination {0} is revoked")]
     DestinationRevoked(String),
+    /// The destination is paused; resume it first.
+    #[error("destination {0} is paused")]
+    DestinationPaused(String),
 }
 
 impl ServiceError {
@@ -69,6 +72,7 @@ impl ServiceError {
             Self::Store(_) => "store_error",
             Self::NoDestination(_) => "destination_not_found",
             Self::DestinationRevoked(_) => "destination_revoked",
+            Self::DestinationPaused(_) => "destination_paused",
         }
     }
 }
@@ -121,13 +125,30 @@ pub struct StatsReport {
 pub struct Service {
     attention: Attention,
     runtime: Option<RuntimeHandle>,
+    delivery: Option<crate::attention::delivery::Handle>,
 }
 
 impl Service {
     /// Wraps the engine handle. `runtime` is given by an owner that runs the
     /// watchdog, so a `watch` setting takes effect at once.
     pub fn new(attention: Attention, runtime: Option<RuntimeHandle>) -> Self {
-        Self { attention, runtime }
+        Self {
+            attention,
+            runtime,
+            delivery: None,
+        }
+    }
+
+    /// Attaches the owner's delivery engine, so a destination change (pause,
+    /// revoke, a new webhook) reaches its delivery task at once.
+    pub fn with_delivery(mut self, delivery: crate::attention::delivery::Handle) -> Self {
+        self.delivery = Some(delivery);
+        self
+    }
+
+    /// The delivery engine, when this service runs in an owner that has one.
+    pub fn delivery(&self) -> Option<&crate::attention::delivery::Handle> {
+        self.delivery.as_ref()
     }
 
     /// The engine handle.

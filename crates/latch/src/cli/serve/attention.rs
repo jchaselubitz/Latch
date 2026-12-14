@@ -698,8 +698,8 @@ impl AttentionWatcher {
                 continue;
             }
             let sealed = remote_access::notification_key(&self.home, device).and_then(|key| {
-                // `approval`, so a phone that only knows version 1 still
-                // opens it (see `seal`).
+                // `approval`; the payload version is `seal::PAYLOAD_VERSION`
+                // (see `seal`).
                 let payload = seal::Payload::new(
                     &session,
                     &label.name,
@@ -1840,7 +1840,7 @@ mod tests {
         /// What leaves the Mac for one incident alert, and everything this
         /// path wrote to disk, carries no session name, title, category in
         /// clear text, or terminal content. The sealed payload carries the
-        /// incident keys, and a phone that only knows version 1 opens it.
+        /// incident keys, sealed as payload version 2.
         #[test]
         fn payloads_and_files_hold_no_forbidden_fields() {
             let mut rig = rig(WatchdogMode::On);
@@ -1859,7 +1859,7 @@ mod tests {
                 .is_none());
 
             let payload = open_sealed(&rig, keyed);
-            assert_eq!(payload["v"], 1);
+            assert_eq!(payload["v"], 2);
             assert_eq!(payload["k"], "approval");
             assert_eq!(payload["s"], SESSION);
             assert_eq!(payload["n"], NAME);
