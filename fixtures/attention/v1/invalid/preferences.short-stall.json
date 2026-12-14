@@ -1,0 +1,20 @@
+{
+  "schema": "latch.attention.preferences/1",
+  "protocolVersion": 1,
+  "mutedCategories": [
+    "rate_limited"
+  ],
+  "mutedSessions": [
+    "ses_19c2a5d0c11a2041"
+  ],
+  "stall": {
+    "enabled": true,
+    "afterSeconds": 5
+  },
+  "explicitWatches": [
+    {
+      "sessionRef": "ses_19c2a5d0c11a2041",
+      "agent": "codex"
+    }
+  ]
+}

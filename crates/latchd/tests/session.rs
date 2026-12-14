@@ -704,3 +704,109 @@ fn kill_ends_the_daemon_and_removes_the_socket() {
     assert!(!daemon.socket.exists());
     assert!(client::stat(&daemon.socket).is_err());
 }
+
+/// Polls `Stat` until `accept` holds for its `foreground`, returning that stat.
+fn wait_foreground(
+    daemon: &Daemon,
+    what: &str,
+    accept: impl Fn(Option<latchd::protocol::Foreground>, i32) -> bool,
+) -> latchd::protocol::Stat {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let stat = client::stat(&daemon.socket).unwrap();
+        if accept(stat.foreground, stat.child_pid) {
+            return stat;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}; last foreground {:?}",
+            stat.foreground
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn stat_reports_the_session_leader_in_the_foreground() {
+    let daemon = Daemon::spawn("sleep 30");
+    let stat = client::stat(&daemon.socket).unwrap();
+    let foreground = stat
+        .foreground
+        .expect("a running session reports foreground");
+    assert_eq!(foreground.pgid, stat.child_pid);
+    assert!(foreground.is_leader);
+}
+
+#[test]
+fn stat_follows_a_foreground_job_and_the_return_to_the_shell() {
+    // An interactive shell runs each job in its own process group and hands
+    // it the terminal, which is how an agent started inside a Latch shell
+    // looks to the kernel.
+    let daemon = Daemon::spawn("PS1='$ ' exec /bin/sh -i");
+    daemon.wait_text("$");
+    let leader = wait_foreground(&daemon, "the shell", |foreground, child| {
+        foreground.is_some_and(|f| f.is_leader && f.pgid == child)
+    });
+
+    daemon
+        .client()
+        .call(&Request::Write {
+            bytes: b"sh -c 'sleep 30'\r".to_vec(),
+        })
+        .unwrap();
+    let job = wait_foreground(&daemon, "the job", |foreground, _| {
+        foreground.is_some_and(|f| !f.is_leader)
+    });
+    let job_group = job.foreground.unwrap().pgid;
+    assert_ne!(job_group, leader.child_pid);
+    assert!(job_group > 0);
+    // The reported group is the job's own: its leader is a live process whose
+    // group id is that group.
+    // SAFETY: getpgid only reads process state.
+    assert_eq!(unsafe { libc::getpgid(job_group) }, job_group);
+
+    // Ctrl-C reaches only the foreground job; the shell takes the terminal
+    // back once the job is gone.
+    daemon
+        .client()
+        .call(&Request::Write {
+            bytes: b"\x03".to_vec(),
+        })
+        .unwrap();
+    let back = wait_foreground(&daemon, "the shell again", |foreground, child| {
+        foreground.is_some_and(|f| f.is_leader && f.pgid == child)
+    });
+    assert_eq!(back.state, State::Running);
+}
+
+#[test]
+fn foreground_is_absent_once_the_session_has_exited() {
+    let daemon = Daemon::spawn("printf done; exit 3");
+    daemon.wait_state(State::Exited);
+    let stat = client::stat(&daemon.socket).unwrap();
+    assert_eq!(stat.foreground, None);
+    // Absent on the wire, not null: an older reader never sees the key.
+    let reply = client::call(&daemon.socket, &Request::Stat).unwrap();
+    let wire = serde_json::to_value(reply.stat.unwrap()).unwrap();
+    assert!(wire.get("foreground").is_none());
+}
+
+#[test]
+fn foreground_needs_no_viewer_and_attaches_nothing() {
+    let daemon = Daemon::spawn("sleep 30");
+    for _ in 0..5 {
+        let stat = client::stat(&daemon.socket).unwrap();
+        assert!(stat.foreground.is_some_and(|f| f.is_leader));
+        assert!(!stat.attached);
+        assert_eq!(stat.surface_attaches, 0);
+    }
+    // No event a surface or attach would raise reaches a subscriber either.
+    let mut events = daemon.client().subscribe().unwrap();
+    let _ = client::stat(&daemon.socket).unwrap();
+    while let Some(event) = events.recv_timeout(Duration::from_millis(300)).unwrap() {
+        assert!(
+            !matches!(event, Event::SurfaceAttached { .. }),
+            "stat raised {event:?}"
+        );
+    }
+}

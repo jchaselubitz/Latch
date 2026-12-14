@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latch.cooperativ.dev/schemas/attention/v1/attention-destination.schema.json",
+  "title": "AttentionDestination",
+  "description": "One subscriber of the attention journal. Endpoint addresses and secrets are host-private configuration and are never part of this record.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "destinationId",
+    "kind",
+    "filters",
+    "grants",
+    "state",
+    "failureCount"
+  ],
+  "properties": {
+    "destinationId": {
+      "type": "string",
+      "pattern": "^dst_[A-Za-z0-9_]{1,64}$"
+    },
+    "kind": {
+      "$ref": "#/$defs/AttentionDestinationKind"
+    },
+    "filters": {
+      "$ref": "#/$defs/AttentionDestinationFilters"
+    },
+    "grants": {
+      "$ref": "#/$defs/AttentionGrants"
+    },
+    "state": {
+      "$ref": "#/$defs/AttentionDestinationState"
+    },
+    "lastDelivery": {
+      "$ref": "#/$defs/AttentionLastDelivery"
+    },
+    "failureCount": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "$defs": {
+    "AttentionDestinationKind": {
+      "type": "string",
+      "enum": [
+        "local_stream",
+        "webhook",
+        "mcp_events",
+        "apns_device",
+        "desktop"
+      ]
+    },
+    "AttentionDestinationState": {
+      "type": "string",
+      "enum": [
+        "active",
+        "paused",
+        "revoked",
+        "failing"
+      ]
+    },
+    "AttentionDestinationFilters": {
+      "type": "object",
+      "description": "Each list names exactly what is delivered. An empty list delivers nothing.",
+      "additionalProperties": false,
+      "required": [
+        "allSessions",
+        "sessions",
+        "categories",
+        "urgencies",
+        "eventTypes"
+      ],
+      "properties": {
+        "allSessions": {
+          "type": "boolean",
+          "description": "True delivers every session, and 'sessions' is then ignored."
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "attention-incident.schema.json#/$defs/AttentionSessionRef"
+          },
+          "uniqueItems": true,
+          "maxItems": 256
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "$ref": "attention-incident.schema.json#/$defs/AttentionCategory"
+          },
+          "uniqueItems": true
+        },
+        "urgencies": {
+          "type": "array",
+          "items": {
+            "$ref": "attention-incident.schema.json#/$defs/AttentionUrgency"
+          },
+          "uniqueItems": true
+        },
+        "eventTypes": {
+          "type": "array",
+          "items": {
+            "$ref": "attention-event.schema.json#/$defs/AttentionEventType"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "AttentionGrants": {
+      "type": "object",
+      "description": "Independent grants. A destination starts with none.",
+      "additionalProperties": false,
+      "required": [
+        "observeIncidents",
+        "inspectTerminal",
+        "manageIncidents",
+        "controlSession"
+      ],
+      "properties": {
+        "observeIncidents": {
+          "type": "boolean"
+        },
+        "inspectTerminal": {
+          "const": false,
+          "description": "Reserved."
+        },
+        "manageIncidents": {
+          "type": "boolean"
+        },
+        "controlSession": {
+          "const": false,
+          "description": "Reserved."
+        }
+      }
+    },
+    "AttentionDeliveryOutcome": {
+      "type": "string",
+      "enum": [
+        "accepted",
+        "failed"
+      ]
+    },
+    "AttentionDeliveryStage": {
+      "type": "string",
+      "enum": [
+        "transport_accepted",
+        "in_context",
+        "turn_initiated",
+        "human_notified"
+      ],
+      "description": "Furthest stage confirmed. Latch itself can only confirm transport_accepted."
+    },
+    "AttentionDeliveryFailure": {
+      "type": "string",
+      "enum": [
+        "timeout",
+        "connection_failed",
+        "rejected",
+        "unauthorized",
+        "rate_limited",
+        "payload_too_large"
+      ]
+    },
+    "AttentionLastDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eventId",
+        "at",
+        "outcome"
+      ],
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "pattern": "^evt_[A-Za-z0-9_-]{1,96}$"
+        },
+        "at": {
+          "$ref": "attention-incident.schema.json#/$defs/AttentionTimestamp"
+        },
+        "outcome": {
+          "$ref": "#/$defs/AttentionDeliveryOutcome"
+        },
+        "stage": {
+          "$ref": "#/$defs/AttentionDeliveryStage"
+        },
+        "failure": {
+          "$ref": "#/$defs/AttentionDeliveryFailure"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latch.cooperativ.dev/schemas/attention/v1/attention-history.schema.json",
+  "title": "AttentionHistory",
+  "description": "A bounded, paged view of resolved incidents.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "protocolVersion",
+    "incidents",
+    "asOf"
+  ],
+  "properties": {
+    "schema": {
+      "const": "latch.attention.history/1"
+    },
+    "protocolVersion": {
+      "const": 1
+    },
+    "incidents": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          {
+            "$ref": "attention-incident.schema.json"
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "resolved"
+              }
+            }
+          }
+        ]
+      },
+      "maxItems": 500,
+      "description": "Resolved incidents only, newest resolution first."
+    },
+    "asOf": {
+      "$ref": "attention-incident.schema.json#/$defs/AttentionCursor"
+    },
+    "nextPage": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "description": "Opaque token for the next older page. Absent on the last page."
+    }
+  }
+}

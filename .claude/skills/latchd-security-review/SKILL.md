@@ -68,7 +68,9 @@ before reviewing; this skill is the working checklist.
   lock **before** `pty::reap`? (`wait_exit` learns the status without
   reaping; the pid stays unreissuable until then.)
 - Does every `kill(-pid)` happen under the session lock after checking
-  `exit`? Any new signal path must go through `pty::signal_group`, which
+  `exit`? A read of the child's terminal state (`tcgetpgrp` for
+  `Stat.foreground`) follows the same rule and never signals or names
+  the group. Any new signal path must go through `pty::signal_group`, which
   refuses non-positive pids.
 - Between `fork` and `exec`: only async-signal-safe calls, dispositions and
   mask reset (`RESET_SIGNALS`), and **no fallthrough** — a failed `chdir`

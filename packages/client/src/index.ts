@@ -30,3 +30,4 @@ export type {
   GitWorktreeSummary, GitWorktreeSummaryError, GitWorktreeSummaryOutcome,
   SharedDirectoryEntry, SharedDirectoryPage, SharedFilePreview, SharedRoot, SharedRoots,
 } from './generated.ts';
+export * from './generated-attention.ts';

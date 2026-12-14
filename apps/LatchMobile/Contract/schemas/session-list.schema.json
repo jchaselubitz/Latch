@@ -22,6 +22,10 @@
           "idle_ms": { "type": ["integer", "null"], "minimum": 0 },
           "connector": { "type": ["string", "null"] },
           "agent_phase": { "type": ["string", "null"] },
+          "attention": {
+            "description": "The most urgent open attention incident on this session. Absent when there is none, and on a gateway that predates attention.",
+            "$ref": "https://latch.cooperativ.dev/schemas/attention/v1/attention-incident.schema.json#/$defs/AttentionSessionSummary"
+          },
           "source": {
             "description": "Visible with session-list access. Missing or null means unknown provenance. Correlate only within the exact stored kind.",
             "type": ["object", "null"],

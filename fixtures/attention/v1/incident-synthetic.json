@@ -1,0 +1,22 @@
+{
+  "incidentId": "inc_synthetic_0001",
+  "sessionRef": "ses_synthetic",
+  "category": "needs_input",
+  "kind": "confirmation",
+  "urgency": "action_required",
+  "humanAction": true,
+  "status": "open",
+  "observation": "live",
+  "revision": 1,
+  "openedAt": "2026-12-14T12:00:02Z",
+  "updatedAt": "2026-12-14T12:00:02Z",
+  "sources": [
+    "lifecycle"
+  ],
+  "summaryCode": "waiting_for_confirmation",
+  "suggestedAction": "open_terminal",
+  "acknowledgements": [],
+  "muted": false,
+  "coverage": "full",
+  "synthetic": true
+}

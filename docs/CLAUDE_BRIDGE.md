@@ -33,7 +33,7 @@ and passes each to Claude with `--plugin-dir`:
 
 | Plugin | Kind | Role |
 | --- | --- | --- |
-| `latch-conversation-observer-v2` | command hooks | Source binding, permission requests, `Stop`. Unchanged. |
+| `latch-conversation-observer-v5` | command hooks | Source binding, permission requests, `Stop`. Unchanged. |
 | `latch-conversation-bridge-v6` | function hooks | Everything below. |
 
 They are separate on purpose. A Claude build that cannot load a hooks module

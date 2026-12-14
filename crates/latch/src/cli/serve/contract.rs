@@ -1,5 +1,5 @@
 //! Generated from `schemas/remote-access/v2/*.schema.json`; do not edit by hand.
-//! Canonical schema set SHA-256: 5d62f01d5ba76b5c4ec1a3659465000f09692f0938423b24be1d3ef03c26eff9
+//! Canonical schema set SHA-256: a81ec9dca8d4bd4d8b575c3d08d099972c3ec109bbcfd13ec9435e0f89d80a38
 
 use serde::{Deserialize, Serialize};
 
@@ -867,6 +867,9 @@ pub struct GatewayFeatures {
     /// ignores the parameter and sends the full initial snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_state_only_snapshot: Option<bool>,
+    /// Attention contract major version served. Absent means unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<u32>,
 }
 
 /// Which agents the create route can give `instructions` to, and how many

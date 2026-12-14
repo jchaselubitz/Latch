@@ -232,6 +232,28 @@ pub struct Stat {
     /// Event subscribers dropped for not draining their stream.
     #[serde(default)]
     pub subscriber_evictions: u64,
+    /// The terminal's foreground process group, while the child runs.
+    ///
+    /// Absent once the session has exited, and whenever the query fails: a
+    /// stat call never fails because of it. Computed on demand; the daemon
+    /// stores nothing and never names, inspects or signals the group.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub foreground: Option<Foreground>,
+}
+
+/// Which process group owns the session terminal's foreground.
+///
+/// Both facts come from the kernel, not the child: `tcgetpgrp` on the PTY
+/// master, compared with the child's own group. The child can choose which
+/// of its own groups is in the foreground, so a reader treats this as a
+/// hint about the session, never as a trusted identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Foreground {
+    /// Process group id `tcgetpgrp` reports for the PTY master.
+    pub pgid: i32,
+    /// Whether that group is the session child's own group: the program
+    /// Latch launched holds the foreground, not a job it started.
+    pub is_leader: bool,
 }
 
 /// A control response: `ok` plus either an `error` or the reply fields.
@@ -397,6 +419,115 @@ pub fn read_frame<T: for<'de> Deserialize<'de>>(reader: &mut impl Read) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Stat` exactly as the last release before `foreground` declared it,
+    /// field for field (doc comments dropped). An installed `latch` built from
+    /// that release deserializes daemon replies with this shape.
+    mod legacy {
+        use super::{Exit, State};
+        use serde::Deserialize;
+
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        pub struct Stat {
+            pub id: String,
+            pub protocol: u32,
+            pub daemon_pid: i32,
+            pub child_pid: i32,
+            pub state: State,
+            pub cols: u16,
+            pub rows: u16,
+            pub pinned: bool,
+            pub attached: bool,
+            pub activity: u64,
+            pub exit: Option<Exit>,
+            pub alternate_screen: bool,
+            pub title: Option<String>,
+            #[serde(default)]
+            pub bytes_from_child: u64,
+            #[serde(default)]
+            pub bytes_to_surfaces: u64,
+            #[serde(default)]
+            pub parser_backlog_bytes: u64,
+            #[serde(default)]
+            pub parser_backlog_peak_bytes: u64,
+            #[serde(default)]
+            pub surface_queue_bytes: u64,
+            #[serde(default)]
+            pub surface_queue_peak_bytes: u64,
+            #[serde(default)]
+            pub surface_attaches: u64,
+            #[serde(default)]
+            pub surface_steals: u64,
+            #[serde(default)]
+            pub slow_client_evictions: u64,
+            #[serde(default)]
+            pub control_failures: u64,
+            #[serde(default)]
+            pub parser_resets: u64,
+            #[serde(default)]
+            pub subscriber_evictions: u64,
+        }
+    }
+
+    fn sample_stat(foreground: Option<Foreground>) -> Stat {
+        Stat {
+            id: "ses_test".into(),
+            protocol: PROTOCOL_VERSION,
+            daemon_pid: 10,
+            child_pid: 11,
+            state: State::Running,
+            cols: 80,
+            rows: 24,
+            pinned: false,
+            attached: false,
+            activity: 1,
+            exit: None,
+            alternate_screen: false,
+            title: None,
+            bytes_from_child: 0,
+            bytes_to_surfaces: 0,
+            parser_backlog_bytes: 0,
+            parser_backlog_peak_bytes: 0,
+            surface_queue_bytes: 0,
+            surface_queue_peak_bytes: 0,
+            surface_attaches: 0,
+            surface_steals: 0,
+            slow_client_evictions: 0,
+            control_failures: 0,
+            parser_resets: 0,
+            subscriber_evictions: 0,
+            foreground,
+        }
+    }
+
+    #[test]
+    fn an_older_client_parses_a_stat_reply_that_carries_foreground() {
+        let reply = Response::ok(Reply {
+            stat: Some(sample_stat(Some(Foreground {
+                pgid: 42,
+                is_leader: false,
+            }))),
+            ..Reply::default()
+        });
+        let wire = serde_json::to_value(&reply).unwrap();
+        assert_eq!(
+            wire["stat"]["foreground"],
+            serde_json::json!({ "pgid": 42, "is_leader": false })
+        );
+        let old: legacy::Stat = serde_json::from_value(wire["stat"].clone()).unwrap();
+        assert_eq!(old.id, "ses_test");
+        assert_eq!(old.child_pid, 11);
+    }
+
+    #[test]
+    fn foreground_is_left_out_of_the_wire_when_unknown() {
+        let wire = serde_json::to_value(sample_stat(None)).unwrap();
+        assert!(wire.get("foreground").is_none());
+        // And a reply from an older daemon, without the field, still parses.
+        let parsed: Stat = serde_json::from_value(wire).unwrap();
+        assert_eq!(parsed.foreground, None);
+    }
 
     #[test]
     fn frames_round_trip() {

@@ -1,0 +1,15 @@
+{
+  "schema": "latch.attention.event/1",
+  "eventId": "evt_41_5f1c9a0b7d3e4c21",
+  "type": "opened",
+  "incidentId": "inc_3b1f0c9d5e7a42b8a1c4d6e8f0a2b4c6",
+  "sessionRef": "ses_19c2a4f1b80a1f30",
+  "revision": 1,
+  "occurredAt": "2026-12-14T12:00:02Z",
+  "emittedAt": "2026-12-14T12:00:02Z",
+  "category": "needs_input",
+  "urgency": "action_required",
+  "humanAction": true,
+  "summary": "Trust /Users/someone/project?",
+  "cursor": "5f1c9a0b7d3e4c21:41"
+}

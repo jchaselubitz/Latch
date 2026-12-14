@@ -1,0 +1,28 @@
+{
+  "incidentId": "inc_3b1f0c9d5e7a42b8a1c4d6e8f0a2b4c6",
+  "sessionRef": "ses_19c2a4f1b80a1f30",
+  "category": "needs_input",
+  "kind": "workspace_trust",
+  "urgency": "action_required",
+  "humanAction": true,
+  "status": "open",
+  "observation": "live",
+  "revision": 1,
+  "openedAt": "2026-12-14T12:00:02Z",
+  "updatedAt": "2026-12-14T12:00:02Z",
+  "sources": [
+    "screen"
+  ],
+  "summaryCode": "waiting_for_directory_trust",
+  "suggestedAction": "open_terminal",
+  "acknowledgements": [
+    {
+      "actorKind": "person",
+      "actorRef": "local",
+      "at": "2026-12-14T12:01:30Z",
+      "note": "run rm -rf /tmp/x"
+    }
+  ],
+  "muted": false,
+  "coverage": "full"
+}

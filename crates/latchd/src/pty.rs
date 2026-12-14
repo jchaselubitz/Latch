@@ -195,6 +195,27 @@ pub fn resize(master: RawFd, cols: u16, rows: u16) -> io::Result<()> {
     Ok(())
 }
 
+/// The foreground process group of the terminal whose master is `master`.
+///
+/// Both Linux and macOS answer `TIOCGPGRP` on a PTY master for the slave
+/// side without the caller being in the terminal's session. A group id that
+/// is not positive (macOS reports 0 when the terminal has no foreground
+/// group) is an error, so no caller can mistake it for a group to act on.
+pub fn foreground_group(master: RawFd) -> io::Result<i32> {
+    // SAFETY: tcgetpgrp only reads the terminal state behind `master`.
+    let pgid = unsafe { libc::tcgetpgrp(master) };
+    if pgid < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if pgid == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the terminal has no foreground process group",
+        ));
+    }
+    Ok(pgid)
+}
+
 /// Reads the current terminal size of `fd`.
 pub fn size_of(fd: RawFd) -> io::Result<(u16, u16)> {
     let mut size = winsize(0, 0);

@@ -53,5 +53,8 @@ security-framework.workspace = true
 # suite needs both directly — it signals process groups and builds throwaway
 # `~/.latch` roots.
 [dev-dependencies]
+# Validates the schema examples in tests/attention_contract.rs. No default
+# features: the schemas are loaded from the tree, never fetched.
+jsonschema = { version = "0.66", default-features = false }
 libc.workspace = true
 tempfile.workspace = true

@@ -929,6 +929,9 @@ pub struct GatewayFeatures {
     /// ignores the parameter and sends the full initial snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_state_only_snapshot: Option<bool>,
+    /// Attention contract major version served. Absent means unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<u32>,
 }
 
 /// Which agents the create route can give `instructions` to, and how many
@@ -1360,6 +1363,8 @@ export type GatewayFeatures = {
   /** True when the conversation upgrade accepts `initialSnapshot=state_only`.
    * Absent on an older gateway, which sends the full initial snapshot. */
   conversationStateOnlySnapshot?: boolean;
+  /** Attention contract major version served. Absent means unavailable. */
+  attention?: number;
 };
 /** Git routes (all at the control grant), served when the matching
  * `endpoints.git*` key is true. Paths are display text; `pathKey` is the

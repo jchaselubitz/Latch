@@ -1,6 +1,11 @@
 # Decision: exclusive attach, last frame, then native paint
 
-**Status:** decided, not implemented.
+**Status:** decided and implemented. The per-session `latchd` kernel
+(`crates/latchd`) does the steal, resizes an unpinned session, paints one
+current frame and then forwards the child's bytes; there is no read-only or
+second live attach. The text below was written while the kernel was tmux: read
+`tmux`, `latch-tmux` and control mode as history.
+[`ARCHITECTURE_RULES.md`](ARCHITECTURE_RULES.md) states the shipped rules.
 **Choice:** Latch keeps the session. At most one human control surface is
 attached at a time. Attach **steals**. The new surface is given the **current
 frame**, then reads and writes the agent's own byte stream.
