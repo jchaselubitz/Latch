@@ -54,6 +54,10 @@ jobs:
 
   rust:
     name: Rust (${{ matrix.os }})
+    env:
+      # Cargo may place test executables outside target/debug/deps. Point the
+      # PTY tests at the daemon built below rather than inferring its location.
+      LATCH_E2E_LATCHD_BIN: ${{ github.workspace }}/target/debug/latchd
     strategy:
       fail-fast: false
       matrix:
