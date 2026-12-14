@@ -168,3 +168,19 @@ Run them on macOS with:
 ```sh
 swift test --package-path apps/LatchDesktop
 ```
+
+## Attention
+
+The **Attention** item in the sidebar lists every session that is blocked and
+waiting, read through `latch attention list` and `watch`. Session rows and the
+menu bar show the same status line, for example "Waiting for directory trust ·
+3 min · Open terminal". Desktop never opens a terminal on its own.
+
+Local notifications are posted only with `latch config attention.watchdog on`
+(the default, `shadow`, records incidents without notifying). There is one per
+incident, with generic text, and it is removed when the incident clears.
+Settings › Attention holds the category switches, the opt-in stall advisory and
+the muted sessions. Notifications need the bundled app: a `swift run` binary
+posts none.
+
+`latch://sessions/<session-id>` selects that session.

@@ -23,7 +23,26 @@ final class AppChromeState: ObservableObject {
 /// Owns long-lived controllers without making `App.body` observe them.
 @MainActor
 final class DesktopRuntime {
-    let store = SessionStore()
+    let store: SessionStore
     let updates = UpdateController()
     let remoteAccess = RemoteAccessController()
+    let attention: AttentionStore
+
+    init() {
+        let store = SessionStore()
+        self.store = store
+        var client: LatchClient?
+        attention = AttentionStore(
+            notifier: AttentionNotifier(center: SystemAttentionNotificationCenter()),
+            environment: {
+                guard let capabilities = store.cliCapabilities else { return nil }
+                // A client of its own, so attention reads never queue ahead
+                // of a session action.
+                if client?.executableURL.path != store.activeCLIPath {
+                    client = LatchClient(executableURL: URL(fileURLWithPath: store.activeCLIPath))
+                }
+                return (client!, capabilities.capabilities.extensions.contains("attention"))
+            }
+        )
+    }
 }

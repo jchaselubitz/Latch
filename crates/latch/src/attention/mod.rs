@@ -8,6 +8,8 @@
 //! - [`Attention`] and [`start`]: the engine running in the gateway owner
 //!   next to the watchdog runtime, and the handle the query routes, CLI,
 //!   push and subscriptions read and write through.
+//! - [`delivery`]: subscriptions: the durable, per-destination delivery of
+//!   journal events to webhooks, and the `local_stream` reader.
 //!
 //! See `docs/DECISION_ATTENTION_INBOX.md` and
 //! `docs/DECISION_SESSION_WATCHDOG.md`.
@@ -15,6 +17,7 @@
 pub mod clock;
 pub mod config;
 pub mod contract;
+pub mod delivery;
 mod driver;
 mod engine;
 pub mod store;

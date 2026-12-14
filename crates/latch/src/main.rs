@@ -448,6 +448,10 @@ enum AttentionCommand {
         /// Stop after this many seconds. Without it, watches until interrupted.
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
+        /// Read a `local_stream` destination: its filtered events, resumed
+        /// from the cursor it last acknowledged.
+        #[arg(long, value_name = "ID", conflicts_with = "after")]
+        destination: Option<String>,
     },
     /// Stop notifying about one session. Its incidents stay open and listed.
     Mute {
@@ -494,8 +498,9 @@ enum AttentionCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Manage destinations: who else may read attention. Each MCP client is
-    /// one, created explicitly, with no grants unless given.
+    /// Manage destinations: who else may read or be sent attention. Each
+    /// MCP client, webhook and local stream is one, created explicitly, with
+    /// no grants unless given.
     Destinations {
         #[command(subcommand)]
         command: AttentionDestinationsCommand,
@@ -511,23 +516,50 @@ enum AttentionDestinationsCommand {
         /// Destination id.
         id: String,
     },
-    /// Create a destination. Prints its bearer token once.
+    /// Create a destination. Prints an MCP client's bearer token or a
+    /// webhook's signing secret once.
     Add {
-        /// Destination kind. This build creates `mcp` (an MCP client).
-        #[arg(long, value_parser = ["mcp"])]
+        /// `mcp` (an MCP client), `webhook` (signed HTTPS POSTs) or
+        /// `local_stream` (read with `latch attention watch --destination`).
+        #[arg(long, value_parser = ["mcp", "webhook", "local_stream"])]
         kind: String,
-        /// Grant observeIncidents: read incidents, history and sessions.
+        /// Grant observeIncidents: read incidents, history and sessions (an
+        /// MCP client), or be sent events (a webhook or local stream).
         #[arg(long)]
         observe: bool,
-        /// Grant manageIncidents: acknowledge incidents.
+        /// Grant manageIncidents: acknowledge incidents (MCP clients only).
         #[arg(long)]
         manage: bool,
+        /// Webhook URL. HTTPS only.
+        #[arg(long)]
+        url: Option<String>,
+        /// Webhook for local testing: allows plain HTTP and loopback or
+        /// private addresses. Link-local and metadata addresses stay refused.
+        #[arg(long)]
+        allow_local_testing: bool,
+        /// Only this category; repeat for several. Default: every category.
+        #[arg(long = "category", value_parser = parse_code::<AttentionCategory>)]
+        categories: Vec<AttentionCategory>,
+        /// Only this urgency; repeat for several. Default: action_required
+        /// and advisory (`waiting` is status only).
+        #[arg(long = "urgency", value_parser = parse_code::<latch::attention::contract::AttentionUrgency>)]
+        urgencies: Vec<latch::attention::contract::AttentionUrgency>,
+        /// Only this event type (opened, updated, acknowledged, resolved);
+        /// repeat for several. Default: every type.
+        #[arg(long = "event-type", value_parser = parse_code::<latch::attention::contract::AttentionEventType>)]
+        event_types: Vec<latch::attention::contract::AttentionEventType>,
         /// Every session, present and future.
         #[arg(long, conflicts_with = "sessions")]
         all_sessions: bool,
         /// Only this session (id or name); repeat for several.
         #[arg(long = "session")]
         sessions: Vec<String>,
+    },
+    /// Send a synthetic event (`synthetic: true`) to a webhook now, or queue
+    /// one for a local stream's next read.
+    Test {
+        /// Destination id.
+        id: String,
     },
     /// Stop serving a destination until resumed; its requests get an error.
     Pause {
@@ -1207,9 +1239,19 @@ fn run_command(command: Option<Command>) -> Result<()> {
                     attention_cli::Action::History { page, limit }
                 }
                 AttentionCommand::Ack { id, note } => attention_cli::Action::Ack { id, note },
-                AttentionCommand::Watch { after, timeout } => attention_cli::Action::Watch {
+                AttentionCommand::Watch {
                     after,
-                    timeout: timeout.map(Duration::from_secs),
+                    timeout,
+                    destination,
+                } => match destination {
+                    Some(id) => attention_cli::Action::Stream {
+                        id,
+                        timeout: timeout.map(Duration::from_secs),
+                    },
+                    None => attention_cli::Action::Watch {
+                        after,
+                        timeout: timeout.map(Duration::from_secs),
+                    },
                 },
                 AttentionCommand::Mute { session } => attention_cli::Action::Mute {
                     session,
@@ -1250,17 +1292,43 @@ fn run_command(command: Option<Command>) -> Result<()> {
                         AttentionDestinationsCommand::List => Do::List,
                         AttentionDestinationsCommand::Show { id } => Do::Show { id },
                         AttentionDestinationsCommand::Add {
-                            kind: _,
+                            kind,
                             observe,
                             manage,
+                            url,
+                            allow_local_testing,
+                            categories,
+                            urgencies,
+                            event_types,
                             all_sessions,
                             sessions,
-                        } => Do::AddMcp {
-                            observe,
-                            manage,
-                            all_sessions,
-                            sessions,
+                        } => match kind.as_str() {
+                            "mcp" => Do::AddMcp {
+                                observe,
+                                manage,
+                                all_sessions,
+                                sessions,
+                            },
+                            _ => Do::AddSubscription {
+                                new: latch::cli::attention::destinations::NewDestination {
+                                    kind: if kind == "webhook" {
+                                        latch::attention::contract::AttentionDestinationKind::Webhook
+                                    } else {
+                                        latch::attention::contract::AttentionDestinationKind::LocalStream
+                                    },
+                                    url,
+                                    allow_local_testing,
+                                    observe,
+                                    all_sessions,
+                                    sessions,
+                                    categories,
+                                    urgencies,
+                                    event_types,
+                                },
+                                manage,
+                            },
                         },
+                        AttentionDestinationsCommand::Test { id } => Do::Test { id },
                         AttentionDestinationsCommand::Pause { id } => Do::SetState {
                             id,
                             state: State::Paused,

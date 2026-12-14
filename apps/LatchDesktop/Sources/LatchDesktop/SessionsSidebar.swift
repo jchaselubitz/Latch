@@ -6,10 +6,21 @@ import AppKit
 struct SessionsSidebar: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var remoteAccess: RemoteAccessController
+    @ObservedObject var attention: AttentionStore
     let prune: () -> Void
 
+    private enum Item: Hashable {
+        case inbox
+        case filter(SessionFilter)
+    }
+
     var body: some View {
-        List(selection: filterSelection) {
+        List(selection: itemSelection) {
+            Section {
+                Label("Attention", systemImage: "bell")
+                    .badge(attention.actionableCount)
+                    .tag(Item.inbox as Item?)
+            }
             Section("Sessions") {
                 row(.all, systemImage: "square.stack", tint: .accentColor)
                 ForEach(SessionState.allCases, id: \.self) { state in
@@ -38,10 +49,21 @@ struct SessionsSidebar: View {
 
     /// Clearing the selection (Command-click) falls back to every session
     /// rather than leaving the list unfiltered with nothing highlighted.
-    private var filterSelection: Binding<SessionFilter?> {
+    private var itemSelection: Binding<Item?> {
         Binding(
-            get: { store.filter },
-            set: { store.filter = $0 ?? .all }
+            get: { store.showsAttentionInbox ? .inbox : .filter(store.filter) },
+            set: { item in
+                if item == .inbox {
+                    store.showsAttentionInbox = true
+                } else {
+                    store.showsAttentionInbox = false
+                    if case .filter(let filter) = item {
+                        store.filter = filter
+                    } else {
+                        store.filter = .all
+                    }
+                }
+            }
         )
     }
 
@@ -56,7 +78,7 @@ struct SessionsSidebar: View {
             icon()
         }
         .badge(store.count(for: filter))
-        .tag(filter as SessionFilter?)
+        .tag(Item.filter(filter) as Item?)
     }
 
     private func deviceRow(_ device: RemoteDevice) -> some View {

@@ -5,6 +5,7 @@ struct SessionsView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var updates: UpdateController
     @ObservedObject var remoteAccess: RemoteAccessController
+    @ObservedObject var attention: AttentionStore
     let openSettings: () -> Void
     @State private var showingCreate = false
     @State private var showingPrune = false
@@ -18,11 +19,23 @@ struct SessionsView: View {
             // the sidebar's hosting view reports a new minimum size from inside
             // AppKit's constraint pass while the divider is dragged, and AppKit
             // aborts the app over the constraints it keeps dirtying.
-            SessionsSidebar(store: store, remoteAccess: remoteAccess, prune: startPrune)
+            SessionsSidebar(store: store, remoteAccess: remoteAccess, attention: attention, prune: startPrune)
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 300)
         } detail: {
-            sessionList
+            VStack(spacing: 0) {
+                if let notice = store.attentionNotice {
+                    AttentionNoticeBanner(notice: notice) { store.attentionNotice = nil }
+                }
+                if store.showsAttentionInbox {
+                    AttentionInboxView(store: store, attention: attention, openSettings: openSettings)
+                        // The same zero minimum the session list needs.
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                } else {
+                    sessionList
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
         .sessionInspector(isPresented: $showingInspector) {
             inspectorContent
@@ -147,7 +160,7 @@ struct SessionsView: View {
     }
 
     private func sessionRow(_ session: SessionSummary) -> some View {
-        SessionRow(session: session)
+        SessionRow(session: session, incident: attention.primaryIncident(for: session.id))
             .tag(session.id)
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture(count: 2).onEnded {
@@ -177,6 +190,9 @@ struct SessionsView: View {
                     Task { await store.copyAttachCommand(session.id) }
                 }
                 .disabled(store.isSavedOnly(session.id))
+                if !store.isSavedOnly(session.id) {
+                    AttentionMuteButton(attention: attention, sessionID: session.id)
+                }
                 Divider()
                 if session.state.isLive {
                     Button("Stop…", role: .destructive) {

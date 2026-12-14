@@ -128,17 +128,25 @@ An incident alert adds three keys to the sealed object described in
 | `c` | string | Incident category code. |
 | `x` | integer | Expiry, Unix seconds. A phone drops an alert past it. |
 
-**Version byte (W8).** The phone shipped before incident alerts
-(`apps/LatchMobile/Sources/LatchNotificationKit/AttentionPayload.swift`)
-refused any `v` other than `1` and any `k` other than `approval` or
-`completion`, and ignores keys it does not know. So the Mac sends incident
-alerts with `"v": 1` and `"k": "approval"` plus `i`, `c` and `x`, under the
-unchanged HPKE `info` `latch-attention/v1`: a shipped phone opens them and
-shows its generic "Needs your input", a current phone words the alert from
-`c` and honours `x`. A current phone also accepts `"v": 2`, so the version
-byte (`seal::PAYLOAD_VERSION`) can move once the owner decides the shipped
-phones are gone. The longest incident payload stays within the phone's
-2,048 hex character limit (`seal::tests::the_largest_incident_alert_fits_the_phone_limit`).
+**Version byte (W8), decided 2026-12-14.** The phone shipped before incident
+alerts (`apps/LatchMobile/Sources/LatchNotificationKit/AttentionPayload.swift`)
+refuses any `v` other than `1` and any `k` other than `approval` or
+`completion`, and ignores keys it does not know. W8 first kept `"v": 1` so
+those phones would open incident alerts and show a generic "Needs your input",
+and recorded that the byte must not move without the owner. On 2026-12-14 the
+owner decided: "Let's just go to two. We will be updating the app immediately
+anyway." Now every payload the Mac seals, incident alerts and plain approval
+and completion alerts alike, says `"v": 2` (`seal::PAYLOAD_VERSION`). Incident
+alerts still say `"k": "approval"` plus `i`, `c` and `x`, under the unchanged
+HPKE `info` `latch-attention/v1` (the cipher suite and purpose did not change).
+A current phone accepts `v` 1 and 2, words the alert from `c` and honours `x`.
+
+Consequence: phone app builds from before the incident keys do not open any
+alert sealed by the new Mac build. Update the phone app with or before the Mac.
+The shared interop vectors in `seal::interop` are still version 1 plaintext;
+they prove a current phone keeps opening version 1. The longest incident
+payload stays within the phone's 2,048 hex character limit
+(`seal::tests::the_largest_incident_alert_fits_the_phone_limit`).
 
 Only the incident id leaves the Mac in the clear, as `incidentId` on
 `POST /v1/attention`; the control plane uses it as `apns-collapse-id` and
