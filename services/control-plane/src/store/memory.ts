@@ -210,6 +210,12 @@ export class MemoryStore implements Store {
     for (const link of this.#remoteLinks.values()) {
       if (link.hostDeviceId === deviceId || link.clientDeviceId === deviceId) this.#enqueueRevocation(link.roomId);
     }
+    for (const [id, enrollment] of this.#remoteEnrollments) {
+      if (enrollment.hostDeviceId === deviceId && !enrollment.cancelledAt) {
+        this.#remoteEnrollments.set(id, { ...enrollment, cancelledAt: revokedAt });
+        this.#enqueueRevocation(enrollment.roomId);
+      }
+    }
     this.#pushRegistrations.delete(deviceId);
     return updated;
   }
@@ -269,8 +275,7 @@ export class MemoryStore implements Store {
     this.#pairings.set(key, { ...pairing, revokedAt });
     const link = this.#remoteLinks.get(key);
     if (link) this.#enqueueRevocation(link.roomId);
-    // An unpaired phone has no Mac left to be told about.
-    this.#pushRegistrations.delete(clientDeviceId);
+    // The registration belongs to the controller, which may have other hosts.
     return true;
   }
 

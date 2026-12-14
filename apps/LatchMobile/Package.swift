@@ -116,10 +116,11 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", .upToNextMinor(from: "1.18.0")),
         // ChatCore only, for LatchChatAdapter. Within a major version ChatCore
         // only adds, so a new ChatKit release needs no new kit archive unless
-        // the adapter uses what it adds. 1.1.0 is the first with quoting. The
+        // the adapter uses what it adds. 1.2.0 is the first with where a queued
+        // message waits and what is being done to it. The
         // same range is in Tools/Distribution/Package.swift; the app pins one
         // exact tag in LatchMobile.xcodeproj.
-        .package(url: "https://github.com/cooperativ-labs/ChatKit.git", from: "1.1.0")
+        .package(url: "https://github.com/cooperativ-labs/ChatKit.git", from: "1.2.0")
     ],
     targets: targets
 )

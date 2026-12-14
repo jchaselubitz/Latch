@@ -12,7 +12,7 @@ let package = Package(
         .library(name: "LatchTransportNative", targets: ["LatchTransportNative"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/cooperativ-labs/ChatKit.git", from: "1.1.0"),
+        .package(url: "https://github.com/cooperativ-labs/ChatKit.git", from: "1.2.0"),
     ],
     targets: [
         .target(name: "LatchNotificationKit"),
