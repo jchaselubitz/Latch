@@ -621,6 +621,11 @@ impl Engine {
         self.clock.now_ms()
     }
 
+    /// The engine's clock, Unix ms.
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
     fn ms(duration: std::time::Duration) -> u64 {
         duration.as_millis() as u64
     }

@@ -14,10 +14,18 @@
 //! `0600`). The token itself is printed once, when the destination is
 //! created, and never stored.
 //!
-//! A destination created here delivers no events: its `eventTypes`,
-//! `categories` and `urgencies` lists are empty. Event subscriptions and
-//! delivery (objectives W12 and W13) fill them in; the MCP tools read only
-//! `grants`, `filters.allSessions`, `filters.sessions` and `state`.
+//! An MCP destination created here delivers no events: its `eventTypes`,
+//! `categories` and `urgencies` lists are empty. The first MCP Events
+//! subscription fills them with defaults
+//! ([`crate::attention::delivery::mcp_events::fill_default_filters`]); the
+//! MCP tools read only `grants`, `filters.allSessions`, `filters.sessions`
+//! and `state`.
+//!
+//! **Stages.** A push destination's delivery has four stages: accepted by
+//! the transport, shown in the intended context, a turn started without a
+//! prompt, and a person notified. Latch can only ever confirm the first;
+//! `destinations show` reports the others as not observable by Latch and
+//! points to the guide for checking them by hand.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -51,6 +59,49 @@ pub const DESTINATION_REPORT_SCHEMA: &str = "latch.attention.destination/1";
 pub const DESTINATIONS_REPORT_SCHEMA: &str = "latch.attention.destinations/1";
 /// The `schema` of `destinations test --json`.
 pub const DESTINATION_TEST_SCHEMA: &str = "latch.attention.destination-test/1";
+/// The guide for the stages Latch cannot observe.
+pub const STAGES_GUIDE: &str = "docs/ASSISTANT_DELIVERY.md#checking-the-stages-latch-cannot-see";
+
+/// The delivery stages of a push destination, as far as Latch can know them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryStages {
+    /// When the receiver last accepted a delivery (HTTP 2xx), and which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_accepted_at: Option<String>,
+    /// The event it accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_accepted_event: Option<String>,
+    /// Stages only the receiver can see: `in_context`, `turn_initiated`,
+    /// `human_notified`.
+    pub not_observable: Vec<AttentionDeliveryStage>,
+    /// Where checking them by hand is described.
+    pub guide: String,
+}
+
+fn stages(destination: &AttentionDestination) -> Option<DeliveryStages> {
+    if !matches!(
+        destination.kind,
+        AttentionDestinationKind::Webhook | AttentionDestinationKind::McpEvents
+    ) {
+        return None;
+    }
+    let accepted = destination
+        .last_delivery
+        .as_ref()
+        .filter(|last| last.outcome == AttentionDeliveryOutcome::Accepted);
+    Some(DeliveryStages {
+        transport_accepted_at: accepted.map(|last| last.at.clone()),
+        transport_accepted_event: accepted.map(|last| last.event_id.clone()),
+        not_observable: vec![
+            AttentionDeliveryStage::InContext,
+            AttentionDeliveryStage::TurnInitiated,
+            AttentionDeliveryStage::HumanNotified,
+        ],
+        guide: STAGES_GUIDE.to_owned(),
+    })
+}
+
 /// How long `destinations test` waits for a webhook to answer.
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -101,9 +152,16 @@ pub struct DestinationReport {
     /// `webhook`: whether plain HTTP and local addresses are allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_testing: Option<bool>,
-    /// `webhook`: when the next retry is due, while one is scheduled.
+    /// `webhook` and `mcp_events`: when the next retry is due, while one
+    /// is scheduled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_attempt_at: Option<String>,
+    /// `mcp_events`: the MCP Events subscription, if it ever had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<super::mcp::events::SubscriptionReport>,
+    /// `webhook` and `mcp_events`: what Latch knows of each stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<DeliveryStages>,
 }
 
 /// What `destinations test` did.
@@ -239,7 +297,7 @@ fn same(left: &str, right: &str) -> bool {
             == 0
 }
 
-fn valid_session_ref(session: &str) -> bool {
+pub(crate) fn valid_session_ref(session: &str) -> bool {
     session.strip_prefix("ses_").is_some_and(|rest| {
         !rest.is_empty() && rest.len() <= 64 && rest.bytes().all(|b| b.is_ascii_alphanumeric())
     })
@@ -469,6 +527,14 @@ impl Service {
                 .next_attempt_ms
                 .map(crate::attention::clock::rfc3339);
         }
+        if report.destination.kind == AttentionDestinationKind::McpEvents {
+            report.subscription = self.subscription_report(id);
+            if report.subscription.is_some() {
+                report.next_attempt_at = delivery_files::read_progress(&self.store_dir(), id)
+                    .next_attempt_ms
+                    .map(crate::attention::clock::rfc3339);
+            }
+        }
         Ok(report)
     }
 
@@ -485,6 +551,19 @@ impl Service {
         let event = delivery::synthetic_event(&destination, &as_of, clock.now_ms())
             .map_err(|error| ServiceError::Store(error.to_string()))?;
         let store = self.store_dir();
+        if destination.kind == AttentionDestinationKind::McpEvents {
+            let now = self.attention().with(|engine| engine.now_ms());
+            let live = delivery_files::read_subscription(&store, id)
+                .ok()
+                .flatten()
+                .is_some_and(|subscription| subscription.live(now));
+            if !live {
+                return Err(ServiceError::Invalid(format!(
+                    "destination {id} has no live MCP Events subscription; ask the assistant \
+                     to subscribe to attention.event first"
+                )));
+            }
+        }
         let mut report = DestinationTestReport {
             schema: DESTINATION_TEST_SCHEMA.to_owned(),
             protocol_version: u64::from(ATTENTION_SCHEMA_VERSION),
@@ -496,7 +575,7 @@ impl Service {
             http_status: None,
         };
         match destination.kind {
-            AttentionDestinationKind::Webhook => {
+            AttentionDestinationKind::Webhook | AttentionDestinationKind::McpEvents => {
                 let sent = delivery::send_once(
                     &store,
                     id,
@@ -528,7 +607,8 @@ impl Service {
             }
             _ => {
                 return Err(ServiceError::Invalid(
-                    "kind: test sends to webhook and local_stream destinations".to_owned(),
+                    "kind: test sends to webhook, mcp_events and local_stream destinations"
+                        .to_owned(),
                 ))
             }
         }
@@ -794,7 +874,9 @@ fn describe(destination: &AttentionDestination) -> String {
 fn describe_report(report: &DestinationReport) -> String {
     let destination = &report.destination;
     let mut lines = vec![describe(destination)];
-    if destination.kind != AttentionDestinationKind::McpEvents {
+    if destination.kind != AttentionDestinationKind::McpEvents
+        || !destination.filters.event_types.is_empty()
+    {
         let filters = &destination.filters;
         let names = |values: Vec<String>| {
             if values.is_empty() {
@@ -836,8 +918,59 @@ fn describe_report(report: &DestinationReport) -> String {
         };
         lines.push(format!("  endpoint: {endpoint}{testing}"));
     }
+    if let Some(subscription) = &report.subscription {
+        let status = serde_name(subscription.status);
+        let mut line = format!("  subscription: {} {status}", subscription.id);
+        match subscription.status {
+            delivery_files::SubscriptionStatus::Active => {
+                line.push_str(&format!(
+                    ", refresh due before {}",
+                    subscription.refresh_before
+                ));
+                if let Some(host) = &subscription.callback_host {
+                    line.push_str(&format!(", callback host {host}"));
+                }
+            }
+            delivery_files::SubscriptionStatus::Lapsed => line.push_str(&format!(
+                " (not refreshed before {}): nothing is sent until the assistant \
+                 subscribes again; what it missed is sent then, minus what has resolved",
+                subscription.refresh_before
+            )),
+            delivery_files::SubscriptionStatus::Gone => line.push_str(
+                ": the assistant answered 410 Gone; nothing is sent until it subscribes again",
+            ),
+            delivery_files::SubscriptionStatus::Unsubscribed => {
+                line.push_str(": the assistant unsubscribed")
+            }
+        }
+        if let Some(session) = &subscription.session_ref {
+            line.push_str(&format!(", only {session}"));
+        }
+        lines.push(line);
+    } else if destination.kind == AttentionDestinationKind::McpEvents {
+        lines.push(
+            "  subscription: none; the assistant has not subscribed to attention.event".to_owned(),
+        );
+    }
     if let Some(at) = &report.next_attempt_at {
         lines.push(format!("  next retry: {at}"));
+    }
+    if let Some(stages) = &report.stages {
+        let accepted = match (
+            &stages.transport_accepted_at,
+            &stages.transport_accepted_event,
+        ) {
+            (Some(at), Some(event)) => format!("yes, last at {at} ({event})"),
+            _ => "nothing accepted yet".to_owned(),
+        };
+        lines.push(format!(
+            "  stages:\n    accepted by transport: {accepted}\n    \
+             in the intended chat: not observable by Latch\n    \
+             turn started without a prompt: not observable by Latch\n    \
+             person notified: not observable by Latch\n    \
+             (check those by hand: {})",
+            stages.guide
+        ));
     }
     if destination.state == AttentionDestinationState::Failing {
         lines.push(
@@ -853,10 +986,12 @@ fn report(destination: AttentionDestination) -> DestinationReport {
     DestinationReport {
         schema: DESTINATION_REPORT_SCHEMA.to_owned(),
         protocol_version: u64::from(ATTENTION_SCHEMA_VERSION),
+        stages: stages(&destination),
         destination,
         endpoint: None,
         local_testing: None,
         next_attempt_at: None,
+        subscription: None,
     }
 }
 
@@ -1020,7 +1155,18 @@ pub(super) fn run(
                     "test event {} {}{detail}",
                     tested.event.event_id, tested.outcome
                 ),
-            )
+            )?;
+            if tested.stage == Some(AttentionDeliveryStage::TransportAccepted) {
+                say(
+                    out,
+                    &format!(
+                        "Latch can confirm only that the transport accepted it. Whether it \
+                         reached the intended chat, started a turn and notified you is not \
+                         observable by Latch: {STAGES_GUIDE}"
+                    ),
+                )?;
+            }
+            Ok(())
         }
         DestinationsAction::AddMcp {
             observe,
@@ -1123,6 +1269,87 @@ mod tests {
         );
         assert_eq!(service.authenticate_mcp("lmcp_wrong"), None);
         assert_eq!(service.authenticate_mcp(""), None);
+    }
+
+    #[test]
+    fn the_view_reports_each_stage_and_the_subscription_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(dir.path(), WatchdogMode::On);
+        let id = service
+            .add_mcp_destination(true, false, true, &[])
+            .unwrap()
+            .destination
+            .destination_id;
+        let shown = service.show_destination(&id).unwrap();
+        let text = describe_report(&shown);
+        assert!(text.contains("subscription: none"), "{text}");
+        assert!(
+            text.contains("accepted by transport: nothing accepted yet"),
+            "{text}"
+        );
+        for stage in [
+            "in the intended chat: not observable by Latch",
+            "turn started without a prompt: not observable by Latch",
+            "person notified: not observable by Latch",
+            STAGES_GUIDE,
+        ] {
+            assert!(text.contains(stage), "{stage} in {text}");
+        }
+        let now = service.attention().with(|engine| engine.now_ms());
+        delivery_files::write_subscription(
+            dir.path(),
+            &id,
+            &delivery_files::McpSubscription {
+                id: "sub_0123".to_owned(),
+                name: "attention.event".to_owned(),
+                arguments: Default::default(),
+                url: "https://connectors.api.openai.com/opaque/path?x=1".to_owned(),
+                secret: "whsec_c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0".to_owned(),
+                allow_local_testing: false,
+                status: delivery_files::SubscriptionStatus::Active,
+                subscribed_at_ms: now,
+                refreshed_at_ms: now,
+                refresh_before_ms: now + 3_600_000,
+                ended_at_ms: None,
+            },
+        )
+        .unwrap();
+        let mut shown = service.show_destination(&id).unwrap();
+        shown.stages = stages(&AttentionDestination {
+            last_delivery: Some(crate::attention::contract::AttentionLastDelivery {
+                event_id: "evt_1".to_owned(),
+                at: "2026-12-14T16:00:00.000Z".to_owned(),
+                outcome: AttentionDeliveryOutcome::Accepted,
+                stage: Some(AttentionDeliveryStage::TransportAccepted),
+                failure: None,
+            }),
+            ..shown.destination.clone()
+        });
+        let text = describe_report(&shown);
+        assert!(text.contains("subscription: sub_0123 active"), "{text}");
+        assert!(
+            text.contains("callback host connectors.api.openai.com"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("opaque") && !text.contains("whsec_"),
+            "{text}"
+        );
+        assert!(
+            text.contains("accepted by transport: yes, last at 2026-12-14T16:00:00.000Z (evt_1)"),
+            "{text}"
+        );
+        let json = serde_json::to_string(&shown).unwrap();
+        assert!(
+            json.contains(
+                "\"notObservable\":[\"in_context\",\"turn_initiated\",\"human_notified\"]"
+            ),
+            "{json}"
+        );
+        assert!(
+            !json.contains("whsec_") && !json.contains("opaque"),
+            "{json}"
+        );
     }
 
     #[test]

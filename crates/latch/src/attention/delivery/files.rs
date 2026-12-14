@@ -13,6 +13,12 @@
 //!   so an owner restart resumes where it stopped.
 //! - `<destinationId>.test.json`: a synthetic event `destinations test`
 //!   queued for a `local_stream` reader.
+//! - `<destinationId>.mcp-events.json`: an `mcp_events` destination's
+//!   MCP Events subscription ([`McpSubscription`]): the callback URL and
+//!   signing secret the assistant gave at `events/subscribe`, its refresh
+//!   deadline and its status. The URL and secret are wiped as soon as the
+//!   subscription ends (unsubscribed, lapsed or gone); the record stays so
+//!   `destinations show` can say what happened.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -74,6 +80,107 @@ pub struct Progress {
     /// incident here was told to the destination.
     #[serde(default)]
     pub sent: BTreeMap<String, u64>,
+}
+
+/// Where an MCP Events subscription stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionStatus {
+    /// Live until its refresh deadline.
+    Active,
+    /// Its refresh deadline passed without a refresh.
+    Lapsed,
+    /// The callback answered `410 Gone`: the assistant dropped it.
+    Gone,
+    /// The assistant called `events/unsubscribe`.
+    Unsubscribed,
+}
+
+/// The arguments of `events/subscribe` this server accepts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionArguments {
+    /// Only this session (`ses_…`), narrowing the destination's own filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_ref: Option<String>,
+}
+
+/// The MCP Events subscription of one `mcp_events` destination.
+/// Host-private: the URL and secret are never printed or logged.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSubscription {
+    /// `sub_…`, derived from the destination, the callback URL, the event
+    /// name and the arguments, so the same subscribe gets the same id.
+    pub id: String,
+    /// The event name (`attention.event`).
+    pub name: String,
+    /// The subscribe arguments.
+    #[serde(default)]
+    pub arguments: SubscriptionArguments,
+    /// The callback URL. Empty once the subscription ended.
+    #[serde(default)]
+    pub url: String,
+    /// `whsec_…`. Empty once the subscription ended.
+    #[serde(default)]
+    pub secret: String,
+    /// Allows plain HTTP and loopback or private callbacks. Only code can
+    /// set it (tests); no setting or MCP request reaches it.
+    #[serde(default)]
+    pub allow_local_testing: bool,
+    /// Where it stands.
+    pub status: SubscriptionStatus,
+    /// When it was first created, Unix ms.
+    pub subscribed_at_ms: u64,
+    /// When it was last created or refreshed, Unix ms.
+    pub refreshed_at_ms: u64,
+    /// Deliveries stop at this instant unless it is refreshed, Unix ms.
+    pub refresh_before_ms: u64,
+    /// When it ended, Unix ms.
+    #[serde(default)]
+    pub ended_at_ms: Option<u64>,
+}
+
+impl McpSubscription {
+    /// Whether events may be sent to it at `now_ms`.
+    pub fn live(&self, now_ms: u64) -> bool {
+        self.status == SubscriptionStatus::Active
+            && now_ms < self.refresh_before_ms
+            && !self.url.is_empty()
+            && !self.secret.is_empty()
+    }
+
+    /// Ends it with `status` at `now_ms`, wiping the URL and secret.
+    pub fn end(&mut self, status: SubscriptionStatus, now_ms: u64) {
+        self.status = status;
+        self.ended_at_ms = Some(now_ms);
+        self.url.clear();
+        self.secret.clear();
+    }
+
+    /// How the delivery transport reaches it.
+    pub fn webhook(&self) -> WebhookConfig {
+        WebhookConfig {
+            url: self.url.clone(),
+            secret: self.secret.clone(),
+            allow_local_testing: self.allow_local_testing,
+        }
+    }
+}
+
+impl std::fmt::Debug for McpSubscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpSubscription")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("arguments", &self.arguments)
+            .field("url", &super::webhook::redact_url(&self.url))
+            .field("secret", &"<redacted>")
+            .field("allow_local_testing", &self.allow_local_testing)
+            .field("status", &self.status)
+            .field("refresh_before_ms", &self.refresh_before_ms)
+            .finish()
+    }
 }
 
 fn dir(store: &Path) -> PathBuf {
@@ -169,14 +276,30 @@ pub fn take_test_event(store: &Path, id: &str) -> io::Result<Option<AttentionEve
     Ok(event)
 }
 
-/// Deletes every delivery file of a destination: its secret, its progress
-/// and any queued test event.
+/// Stores an MCP Events subscription (owner-only).
+pub fn write_subscription(
+    store: &Path,
+    id: &str,
+    subscription: &McpSubscription,
+) -> io::Result<()> {
+    checked(id)?;
+    write_json(store, &format!("{id}.mcp-events.json"), subscription)
+}
+
+/// An `mcp_events` destination's subscription record, if it ever had one.
+pub fn read_subscription(store: &Path, id: &str) -> io::Result<Option<McpSubscription>> {
+    checked(id)?;
+    read_json(&dir(store).join(format!("{id}.mcp-events.json")))
+}
+
+/// Deletes every delivery file of a destination: its secret, its progress,
+/// any queued test event and any MCP Events subscription.
 pub fn remove_all(store: &Path, id: &str) -> io::Result<()> {
     if !valid_destination_id(id) {
         return Ok(());
     }
     let dir = dir(store);
-    for suffix in ["webhook", "progress", "test"] {
+    for suffix in ["webhook", "progress", "test", "mcp-events"] {
         remove(&dir.join(format!("{id}.{suffix}.json")))?;
     }
     Ok(())

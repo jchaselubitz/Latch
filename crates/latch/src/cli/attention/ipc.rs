@@ -205,6 +205,16 @@ pub enum Request {
         /// The new state.
         state: AttentionDestinationState,
     },
+    /// An MCP client's `events/subscribe`: verify the callback, then store.
+    McpSubscribe {
+        /// The request.
+        subscribe: super::mcp::events::Subscribe,
+    },
+    /// An MCP client's `events/unsubscribe`.
+    McpUnsubscribe {
+        /// The request.
+        unsubscribe: super::mcp::events::Unsubscribe,
+    },
 }
 
 /// A failed request, as it crosses the socket.
@@ -295,6 +305,25 @@ pub fn execute(service: &Service, request: &Request) -> Result<Value, ServiceErr
             .join()
             .unwrap_or_else(|_| Err(ServiceError::Store("test failed".to_owned())))?;
             json(tested)
+        }
+        Request::McpSubscribe { subscribe } => {
+            // The callback check is a network wait: same as a test.
+            let service = service.clone();
+            let subscribe = subscribe.clone();
+            let subscribed = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| ServiceError::Store(error.to_string()))?
+                    .block_on(service.subscribe_events(&subscribe))
+            })
+            .join()
+            .unwrap_or_else(|_| Err(ServiceError::Store("subscribe failed".to_owned())))?;
+            json(subscribed)
+        }
+        Request::McpUnsubscribe { unsubscribe } => {
+            service.unsubscribe_events(unsubscribe)?;
+            serde_json::json!({})
         }
     })
 }
@@ -394,6 +423,7 @@ async fn dispatch(service: &Service, request: Request) -> Response {
             .await
             .map(json),
         Request::TestDestination { id } => service.test_destination(id).await.map(json),
+        Request::McpSubscribe { subscribe } => service.subscribe_events(subscribe).await.map(json),
         _ => {
             let service = service.clone();
             tokio::task::spawn_blocking(move || execute(&service, &request))

@@ -27,11 +27,19 @@
 //! 5,000-event cap) is answered with a gap snapshot of the destination's
 //! open incidents, then delivery resumes after it.
 //!
-//! `mcp_events` destinations are never delivered to here (their MCP Events
-//! delivery is separate); `local_stream` destinations are read, not pushed
-//! (see [`stream_read`]).
+//! An `mcp_events` destination is delivered the same way, through the same
+//! worker, outbox and retry schedule, but only while it holds a live MCP
+//! Events subscription ([`mcp_events`]): each body is the MCP Events
+//! envelope with the event in `data`, sent to the callback the assistant
+//! gave with `X-MCP-Subscription-Id`. A subscription whose refresh deadline
+//! passes is marked `lapsed` and delivery stops; a callback answering `410`
+//! marks it `gone`. Either way the outbox cursor stays where it was, so when
+//! the assistant subscribes again the events it missed are sent, minus
+//! those the current-state recheck makes stale. A `413` is never retried.
+//! `local_stream` destinations are read, not pushed (see [`stream_read`]).
 
 pub mod files;
+pub mod mcp_events;
 pub mod plan;
 pub mod webhook;
 
@@ -44,7 +52,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use self::files::{Progress, WebhookConfig};
+use self::files::{McpSubscription, Progress, SubscriptionStatus, WebhookConfig};
 use self::webhook::{HttpTransport, Outgoing, Resolver, SendFailure, SystemResolver};
 use super::clock::{rfc3339, Clock};
 use super::contract::{
@@ -114,9 +122,17 @@ pub enum Step {
     WaitUntil(u64),
     /// Nothing to send now.
     Idle,
-    /// The destination is gone, revoked, not a webhook, or has no
-    /// configuration: the task ends.
+    /// The destination is gone, revoked, not a webhook or `mcp_events`
+    /// destination, has no configuration, or (for `mcp_events`) has no live
+    /// subscription: the task ends.
     Stopped,
+}
+
+/// Where one step sends.
+struct Target {
+    config: WebhookConfig,
+    /// The MCP Events subscription, for an `mcp_events` destination.
+    subscription: Option<McpSubscription>,
 }
 
 /// One item to send.
@@ -197,7 +213,10 @@ impl Worker {
         let Some(destination) = self.record() else {
             return Step::Stopped;
         };
-        if destination.kind != AttentionDestinationKind::Webhook {
+        if !matches!(
+            destination.kind,
+            AttentionDestinationKind::Webhook | AttentionDestinationKind::McpEvents
+        ) {
             return Step::Stopped;
         }
         match destination.state {
@@ -205,10 +224,14 @@ impl Worker {
             AttentionDestinationState::Paused => return Step::Idle,
             _ => {}
         }
+        let now = self.clock.now_ms();
+        let target = match self.target(&destination, now) {
+            Ok(target) => target,
+            Err(step) => return step,
+        };
         if !self.attention.mode().notifies() {
             return Step::Idle;
         }
-        let now = self.clock.now_ms();
         if self.progress.next_attempt_ms.is_some()
             && files::read_progress(&self.store, &self.id)
                 .next_attempt_ms
@@ -222,11 +245,11 @@ impl Worker {
                 return Step::WaitUntil(at);
             }
         }
-        let Ok(Some(config)) = files::read_webhook(&self.store, &self.id) else {
-            self.log(format_args!("no webhook configuration; stopped"));
-            return Step::Stopped;
+        let sees = match &target.subscription {
+            Some(subscription) => mcp_events::narrow(&destination, &subscription.arguments),
+            None => destination,
         };
-        let Some(item) = self.next_item(&destination) else {
+        let Some(item) = self.next_item(&sees) else {
             return Step::Idle;
         };
         while self.window.front().is_some_and(|sent| sent + 60_000 <= now) {
@@ -238,9 +261,25 @@ impl Worker {
         let outgoing = Outgoing {
             id: item.id.clone(),
             timestamp: now / 1000,
-            body: item.body.clone(),
+            body: match &target.subscription {
+                Some(_) => {
+                    let data: serde_json::Value =
+                        serde_json::from_slice(&item.body).unwrap_or_default();
+                    let at = item
+                        .event
+                        .as_ref()
+                        .map(|event| event.emitted_at.clone())
+                        .unwrap_or_else(|| rfc3339(now));
+                    mcp_events::envelope(&item.id, &at, &data)
+                }
+                None => item.body.clone(),
+            },
+            subscription_id: target
+                .subscription
+                .as_ref()
+                .map(|subscription| subscription.id.clone()),
         };
-        let result = self.transport.send(&config, &outgoing).await;
+        let result = self.transport.send(&target.config, &outgoing).await;
         let now = self.clock.now_ms();
         match result {
             Ok(_) => {
@@ -249,10 +288,18 @@ impl Worker {
                 Step::Delivered(item.id)
             }
             Err(failure) => {
+                let mcp = target.subscription.is_some();
+                if mcp && failure.http_status() == Some(410) {
+                    // The assistant dropped the subscription: never retried.
+                    self.record_failure(&item, failure.class, now);
+                    self.end_subscription(SubscriptionStatus::Gone, now);
+                    return Step::Stopped;
+                }
                 if failure.class == AttentionDeliveryFailure::PayloadTooLarge
-                    && failure.reason.starts_with("body")
+                    && (failure.reason.starts_with("body") || mcp)
                 {
-                    // Our own bound: no retry can make it fit. Step over it.
+                    // Our own bound, or a receiver that will never take it
+                    // (MCP Events: 413 is not retried). Step over it.
                     self.skip_oversized(&item, now);
                     return Step::Failed(failure.class, now);
                 }
@@ -260,6 +307,71 @@ impl Worker {
                 Step::Failed(failure.class, next)
             }
         }
+    }
+
+    /// The configuration to send with, or the step to return instead.
+    fn target(&mut self, destination: &AttentionDestination, now: u64) -> Result<Target, Step> {
+        if destination.kind == AttentionDestinationKind::Webhook {
+            return match files::read_webhook(&self.store, &self.id) {
+                Ok(Some(config)) => Ok(Target {
+                    config,
+                    subscription: None,
+                }),
+                _ => {
+                    self.log(format_args!("no webhook configuration; stopped"));
+                    Err(Step::Stopped)
+                }
+            };
+        }
+        let Ok(Some(subscription)) = files::read_subscription(&self.store, &self.id) else {
+            return Err(Step::Stopped);
+        };
+        if subscription.status != SubscriptionStatus::Active {
+            return Err(Step::Stopped);
+        }
+        if !subscription.live(now) {
+            // Not refreshed in time: stop, keep the cursor for a new one.
+            self.end_subscription(SubscriptionStatus::Lapsed, now);
+            return Err(Step::Stopped);
+        }
+        Ok(Target {
+            config: subscription.webhook(),
+            subscription: Some(subscription),
+        })
+    }
+
+    /// Ends the current MCP Events subscription, wiping its URL and secret.
+    fn end_subscription(&self, status: SubscriptionStatus, now: u64) {
+        if let Ok(Some(mut subscription)) = files::read_subscription(&self.store, &self.id) {
+            if subscription.status == SubscriptionStatus::Active {
+                subscription.end(status, now);
+                let _ = files::write_subscription(&self.store, &self.id, &subscription);
+                self.log(format_args!(
+                    "subscription {} {}",
+                    subscription.id,
+                    match status {
+                        SubscriptionStatus::Lapsed => "lapsed: not refreshed before its deadline",
+                        SubscriptionStatus::Gone => "gone: the callback answered 410",
+                        _ => "ended",
+                    }
+                ));
+            }
+        }
+    }
+
+    fn record_failure(&self, item: &Item, failure: AttentionDeliveryFailure, now: u64) {
+        let id = self.id.clone();
+        self.attention.with(|engine| {
+            update_record(engine, &id, |destination| {
+                destination.last_delivery = Some(AttentionLastDelivery {
+                    event_id: item.id.clone(),
+                    at: rfc3339(now),
+                    outcome: AttentionDeliveryOutcome::Failed,
+                    stage: None,
+                    failure: Some(failure),
+                });
+            })
+        });
     }
 
     /// Picks the next item, advancing the cursor over everything skipped.
@@ -453,20 +565,15 @@ impl Worker {
         if item.event.is_none() {
             self.progress.sent.clear();
         }
+        self.progress.attempts = 0;
+        self.progress.first_failure_ms = None;
+        self.progress.next_attempt_ms = None;
         self.attention.with(|engine| {
             let _ = engine.set_outbox_cursor(&id, &through);
-            update_record(engine, &id, |destination| {
-                destination.last_delivery = Some(AttentionLastDelivery {
-                    event_id: item.id.clone(),
-                    at: rfc3339(now),
-                    outcome: AttentionDeliveryOutcome::Failed,
-                    stage: None,
-                    failure: Some(AttentionDeliveryFailure::PayloadTooLarge),
-                });
-            })
         });
+        self.record_failure(item, AttentionDeliveryFailure::PayloadTooLarge, now);
         let _ = files::write_progress(&self.store, &self.id, &self.progress);
-        self.log(format_args!("{} over 16 KiB; skipped", item.id));
+        self.log(format_args!("{} too large; skipped", item.id));
     }
 }
 
@@ -532,6 +639,8 @@ impl Inner {
     /// task of every destination that is paused, revoked or gone.
     fn sync(&self) {
         let destinations = self.attention.destinations();
+        let store = self.attention.with(|engine| engine.dir().to_owned());
+        let wants_task = |destination: &AttentionDestination| wants_task(&store, destination);
         let mut tasks = self
             .tasks
             .lock()
@@ -582,12 +691,24 @@ impl Inner {
     }
 }
 
-fn wants_task(destination: &AttentionDestination) -> bool {
-    destination.kind == AttentionDestinationKind::Webhook
-        && matches!(
-            destination.state,
-            AttentionDestinationState::Active | AttentionDestinationState::Failing
-        )
+fn wants_task(store: &Path, destination: &AttentionDestination) -> bool {
+    let deliverable = matches!(
+        destination.state,
+        AttentionDestinationState::Active | AttentionDestinationState::Failing
+    );
+    match destination.kind {
+        AttentionDestinationKind::Webhook => deliverable,
+        // A subscription past its deadline still gets a task: its first
+        // step marks it lapsed and ends.
+        AttentionDestinationKind::McpEvents => {
+            deliverable
+                && files::read_subscription(store, &destination.destination_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|subscription| subscription.status == SubscriptionStatus::Active)
+        }
+        _ => false,
+    }
 }
 
 /// A handle on the running delivery engine. Cheap to clone.
@@ -741,8 +862,9 @@ pub fn synthetic_event(
     })
 }
 
-/// Sends `event` to a webhook destination once, now, outside its outbox
-/// and its retry schedule. For `destinations test`.
+/// Sends `event` to a webhook destination, or to an `mcp_events`
+/// destination's live subscription, once, now, outside its outbox and its
+/// retry schedule. For `destinations test`.
 pub async fn send_once(
     store: &Path,
     destination_id: &str,
@@ -751,24 +873,46 @@ pub async fn send_once(
     timeout: Duration,
     resolver: Arc<dyn Resolver>,
 ) -> Result<u16, SendFailure> {
-    let config: WebhookConfig = files::read_webhook(store, destination_id)
-        .ok()
-        .flatten()
-        .ok_or_else(|| SendFailure {
-            class: AttentionDeliveryFailure::ConnectionFailed,
-            reason: "no webhook configuration".to_owned(),
-        })?;
     let body = serde_json::to_vec(event).map_err(|_| SendFailure {
         class: AttentionDeliveryFailure::PayloadTooLarge,
         reason: "body".to_owned(),
     })?;
+    let now = clock.now_ms();
+    let (config, body, subscription_id) = match files::read_subscription(store, destination_id) {
+        Ok(Some(subscription)) => {
+            // The caller checks the deadline against the store's clock.
+            if subscription.status != SubscriptionStatus::Active || subscription.url.is_empty() {
+                return Err(SendFailure {
+                    class: AttentionDeliveryFailure::ConnectionFailed,
+                    reason: "no live subscription".to_owned(),
+                });
+            }
+            let data: serde_json::Value = serde_json::to_value(event).unwrap_or_default();
+            (
+                subscription.webhook(),
+                mcp_events::envelope(&event.event_id, &event.emitted_at, &data),
+                Some(subscription.id),
+            )
+        }
+        _ => {
+            let config: WebhookConfig = files::read_webhook(store, destination_id)
+                .ok()
+                .flatten()
+                .ok_or_else(|| SendFailure {
+                class: AttentionDeliveryFailure::ConnectionFailed,
+                reason: "no webhook configuration".to_owned(),
+            })?;
+            (config, body, None)
+        }
+    };
     HttpTransport::new(timeout, resolver)
         .send(
             &config,
             &Outgoing {
                 id: event.event_id.clone(),
-                timestamp: clock.now_ms() / 1000,
+                timestamp: now / 1000,
                 body,
+                subscription_id,
             },
         )
         .await

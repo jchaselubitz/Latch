@@ -59,6 +59,9 @@ pub enum ServiceError {
     /// The destination is paused; resume it first.
     #[error("destination {0} is paused")]
     DestinationPaused(String),
+    /// An MCP Events callback failed its verification.
+    #[error("the callback did not pass verification: {0}")]
+    Callback(String),
 }
 
 impl ServiceError {
@@ -73,6 +76,7 @@ impl ServiceError {
             Self::NoDestination(_) => "destination_not_found",
             Self::DestinationRevoked(_) => "destination_revoked",
             Self::DestinationPaused(_) => "destination_paused",
+            Self::Callback(_) => "callback_failed",
         }
     }
 }
@@ -126,6 +130,7 @@ pub struct Service {
     attention: Attention,
     runtime: Option<RuntimeHandle>,
     delivery: Option<crate::attention::delivery::Handle>,
+    mcp_local_callbacks: bool,
 }
 
 impl Service {
@@ -136,7 +141,21 @@ impl Service {
             attention,
             runtime,
             delivery: None,
+            mcp_local_callbacks: false,
         }
+    }
+
+    /// Lets MCP Events callbacks use plain HTTP and loopback or private
+    /// addresses. For tests against a local fake: no setting, command or
+    /// MCP request turns this on.
+    pub fn allow_local_mcp_callbacks_for_testing(mut self) -> Self {
+        self.mcp_local_callbacks = true;
+        self
+    }
+
+    /// Whether [`Self::allow_local_mcp_callbacks_for_testing`] was called.
+    pub fn mcp_local_callbacks(&self) -> bool {
+        self.mcp_local_callbacks
     }
 
     /// Attaches the owner's delivery engine, so a destination change (pause,

@@ -200,7 +200,7 @@ fn the_handshake_negotiates_the_revision_and_gates_everything_but_ping() {
     assert_eq!(result["protocolVersion"], PROTOCOL_VERSION);
     assert_eq!(
         result["capabilities"],
-        json!({"tools": {"listChanged": false}})
+        json!({"tools": {"listChanged": false}, "events": {}})
     );
     assert_eq!(result["serverInfo"]["name"], SERVER_NAME);
     assert!(result["instructions"]

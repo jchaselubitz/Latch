@@ -546,8 +546,14 @@ the background owner exits a while after the last session ends, and the
 endpoint with it.
 
 To reach it from an assistant that runs elsewhere (Dot, through OpenAI Secure
-MCP Tunnel), run the tunnel's client on this Mac pointed at that loopback URL,
-configured to send the bearer token. Latch opens no listener beyond loopback.
+MCP Tunnel), run the tunnel's client on this Mac pointed at that loopback URL.
+Latch opens no listener beyond loopback. If the tunnel cannot send the bearer
+token, `latch config attention.mcp_http_tunnel_destination dst_...` admits a
+request that carries **no** `Authorization` header as that one destination
+(its grants, filter and state still apply, and its event callbacks must be
+`https` hosts under `.openai.com`). Any local process can then act as that
+destination, so this is off unless you set it; see
+[Assistant delivery](ASSISTANT_DELIVERY.md#authentication-through-the-tunnel).
 
 **Tools.**
 
@@ -579,9 +585,41 @@ answer a prompt in the terminal.
 `isError: true` (`invalid_arguments`, `not_found`, `already_resolved`,
 `invalid_cursor`). Messages are limited to 64 KiB; batches are refused.
 
-Event subscriptions (MCP Events) are not part of this server yet; an MCP
-destination's `eventTypes` filter is empty, and the delivery engine below never
-sends to `mcp_events` destinations.
+**Events (MCP Events).** The server advertises `capabilities.events` and
+offers one event, `attention.event`, to a destination with the observe grant:
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `events/list` | none | `{events: [definition]}` (empty without observe) |
+| `events/subscribe` | `name`, `arguments` (`session_ref`, optional, narrows the destination's filter), `delivery: {mode: "webhook", url, secret}` (`whsec_`, 24–64 bytes), `ttlMs` (optional; 1 minute to 24 hours, default 24 hours) | `{id: "sub_…", refreshBefore, cursor: null, truncated: false}` |
+| `events/unsubscribe` | `id`, or `name`, `arguments` and `delivery.url` | `{}` |
+
+A subscribe first POSTs a signed `{"type":"verification","challenge":…}` to the
+callback (`webhook-id: msg_verification_…`, `X-MCP-Subscription-Id`) and needs
+`{"challenge": <same>}` back with a 2xx; otherwise it fails with JSON-RPC code
+`-32015` (`CallbackEndpointError`, `error.data.reason`) and nothing is stored.
+The id is derived from the destination, the callback, the event and the
+arguments, so the same subscribe again is a refresh: it moves `refreshBefore`
+and is not verified again. One destination holds one subscription; a different
+one replaces it once verified. The first subscription fills an MCP
+destination's empty filters with every category, `action_required` and
+`advisory`, and the `opened` and `resolved` events; nothing recorded before it
+is sent.
+
+Each event is then POSTed to the callback directly (not through this endpoint
+or a tunnel) by the delivery engine described below, with the same signing and
+retries as a webhook plus `X-MCP-Subscription-Id`, in the MCP Events envelope:
+
+```json
+{"eventId":"evt_…","name":"attention.event","timestamp":"…","data":{ /* latch.attention.event/1 */ },"cursor":null}
+```
+
+`webhook-id` is the `eventId`, stable across retries. A `410` ends the
+subscription (`gone`); a `413` skips that event; neither is retried. When
+`refreshBefore` passes without a refresh the subscription is `lapsed`:
+nothing is sent, the callback and secret are deleted, and the outbox cursor
+stays where it was, so a new subscription receives what was missed minus what
+has resolved since. The Dot setup is in [Assistant delivery](ASSISTANT_DELIVERY.md).
 
 ### Attention subscriptions (webhooks and local streams)
 

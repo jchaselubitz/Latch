@@ -26,10 +26,19 @@
 //!
 //! Every MCP client is a destination record (`latch attention destinations
 //! add --kind mcp`). Its grants decide what it may call: `observeIncidents`
-//! the read tools, `manageIncidents` `acknowledge_attention`. Its session
-//! filter limits every answer. Its state is read again on every request, so
-//! pausing and revoking take effect on the next one.
+//! the read tools and MCP Events, `manageIncidents` `acknowledge_attention`.
+//! Its session filter limits every answer. Its state is read again on every
+//! request, so pausing and revoking take effect on the next one.
+//!
+//! **MCP Events** (OpenAI's events extension, used by Dot): `events/list`
+//! offers one event, `attention.event`; `events/subscribe` takes a webhook
+//! callback and a `whsec_` secret, verifies the callback with a signed
+//! single-use challenge and stores the subscription on the destination
+//! (see [`events`]); `events/unsubscribe` ends it. Delivery is the owner's
+//! durable delivery engine ([`crate::attention::delivery`]). The callback
+//! is reached directly over HTTPS, never through this endpoint.
 
+pub mod events;
 pub mod http;
 pub mod stdio;
 mod tools;
@@ -46,6 +55,8 @@ use super::Failure;
 use crate::attention::contract::{
     AttentionDestination, AttentionDestinationKind, AttentionDestinationState,
 };
+use crate::attention::delivery::files::SubscriptionArguments;
+use crate::attention::delivery::mcp_events;
 
 /// The protocol revision this server implements and answers with when a
 /// client asks for one it does not know.
@@ -69,6 +80,9 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 /// JSON-RPC: the server failed.
 pub const INTERNAL_ERROR: i64 = -32603;
+/// MCP Events: the callback failed its verification
+/// (`CallbackEndpointError`).
+pub const CALLBACK_ENDPOINT_ERROR: i64 = -32015;
 /// Server-defined: the destination may not do this. `error.data.code`
 /// says why: `destination_not_found`, `destination_revoked`,
 /// `destination_paused`, `grant_required`, `rate_limited`, `watchdog_off`,
@@ -133,18 +147,35 @@ impl Backend for ServiceBackend {
 #[derive(Debug, Clone, Copy)]
 pub struct Session {
     initialized: bool,
+    tunnel_principal: bool,
 }
 
 impl Session {
     /// A stdio client: it must `initialize` before anything but `ping`.
     pub fn handshake() -> Self {
-        Self { initialized: false }
+        Self {
+            initialized: false,
+            tunnel_principal: false,
+        }
     }
 
     /// An HTTP client: this server issues no `MCP-Session-Id`, so every
     /// POST stands alone and needs no earlier `initialize`.
     pub fn stateless() -> Self {
-        Self { initialized: true }
+        Self {
+            initialized: true,
+            tunnel_principal: false,
+        }
+    }
+
+    /// An HTTP request that came without a bearer token and was admitted as
+    /// the configured tunnel destination: its event callbacks must be
+    /// OpenAI hosts.
+    pub fn tunnel_principal() -> Self {
+        Self {
+            initialized: true,
+            tunnel_principal: true,
+        }
     }
 }
 
@@ -328,7 +359,10 @@ impl<B: Backend> Server<B> {
                     id,
                     json!({
                         "protocolVersion": version,
-                        "capabilities": { "tools": { "listChanged": false } },
+                        "capabilities": {
+                            "tools": { "listChanged": false },
+                            "events": {},
+                        },
                         "serverInfo": {
                             "name": SERVER_NAME,
                             "title": "Latch attention",
@@ -339,12 +373,30 @@ impl<B: Backend> Server<B> {
                 )
             }
             "ping" => result_response(id, json!({})),
-            "tools/list" | "tools/call" if !session.initialized => error_response(
-                id,
-                INVALID_REQUEST,
-                "the session is not initialized; send initialize first",
-                None,
-            ),
+            "tools/list" | "tools/call" | "events/list" | "events/subscribe"
+            | "events/unsubscribe"
+                if !session.initialized =>
+            {
+                error_response(
+                    id,
+                    INVALID_REQUEST,
+                    "the session is not initialized; send initialize first",
+                    None,
+                )
+            }
+            "events/list" => match self.access(destination_id) {
+                Ok(destination) => {
+                    let events = if destination.grants.observe_incidents {
+                        vec![mcp_events::event_definition()]
+                    } else {
+                        Vec::new()
+                    };
+                    result_response(id, json!({ "events": events }))
+                }
+                Err(failure) => access_error(id, &failure),
+            },
+            "events/subscribe" => self.subscribe(destination_id, session, id, params),
+            "events/unsubscribe" => self.unsubscribe(destination_id, id, params),
             "tools/list" => match self.access(destination_id) {
                 Ok(destination) => result_response(
                     id,
@@ -359,6 +411,114 @@ impl<B: Backend> Server<B> {
                 &format!("method not found: {method}"),
                 None,
             ),
+        }
+    }
+
+    fn subscribe(
+        &self,
+        destination_id: &str,
+        session: &Session,
+        id: Value,
+        params: Value,
+    ) -> Value {
+        let (name, arguments) = match event_and_arguments(&params) {
+            Ok(parsed) => parsed,
+            Err(message) => return error_response(id, INVALID_PARAMS, &message, None),
+        };
+        let delivery = params.get("delivery").and_then(Value::as_object);
+        let mode = delivery.and_then(|delivery| delivery.get("mode")?.as_str());
+        let url = delivery.and_then(|delivery| delivery.get("url")?.as_str());
+        let secret = delivery.and_then(|delivery| delivery.get("secret")?.as_str());
+        let (Some("webhook"), Some(url), Some(secret)) = (mode, url, secret) else {
+            return error_response(
+                id,
+                INVALID_PARAMS,
+                "delivery: only {\"mode\":\"webhook\",\"url\",\"secret\"} is supported",
+                None,
+            );
+        };
+        let ttl_ms = match params.get("ttlMs") {
+            None | Some(Value::Null) => None,
+            Some(value) => match value.as_u64() {
+                Some(ttl) => Some(ttl),
+                None => return error_response(id, INVALID_PARAMS, "ttlMs: milliseconds", None),
+            },
+        };
+        let destination = match self.access(destination_id) {
+            Ok(destination) => destination,
+            Err(failure) => return access_error(id, &failure),
+        };
+        if !destination.grants.observe_incidents {
+            return error_response(
+                id,
+                ACCESS_DENIED,
+                &format!("events need the observeIncidents grant on destination {destination_id}"),
+                Some(json!({ "code": "grant_required", "grant": "observeIncidents" })),
+            );
+        }
+        if let Err(failure) = self.admit_call(destination_id) {
+            return access_error(id, &failure);
+        }
+        let request = Request::McpSubscribe {
+            subscribe: events::Subscribe {
+                destination_id: destination_id.to_owned(),
+                name,
+                arguments,
+                url: url.to_owned(),
+                secret: events::Secret(secret.to_owned()),
+                ttl_ms,
+                tunnel_principal: session.tunnel_principal,
+            },
+        };
+        match self.backend.call(&request).and_then(|value| {
+            serde_json::from_value::<events::Subscribed>(value)
+                .map_err(|error| Failure::new("failed", error.to_string()))
+        }) {
+            Ok(subscribed) => result_response(
+                id,
+                json!({
+                    "id": subscribed.id,
+                    "refreshBefore": subscribed.refresh_before,
+                    "cursor": Value::Null,
+                    "truncated": false,
+                }),
+            ),
+            Err(failure) => event_failure(id, &failure),
+        }
+    }
+
+    fn unsubscribe(&self, destination_id: &str, id: Value, params: Value) -> Value {
+        let subscription_id = match params.get("id").and_then(Value::as_str) {
+            Some(given) => given.to_owned(),
+            None => {
+                let (name, arguments) = match event_and_arguments(&params) {
+                    Ok(parsed) => parsed,
+                    Err(message) => return error_response(id, INVALID_PARAMS, &message, None),
+                };
+                let Some(url) = params
+                    .get("delivery")
+                    .and_then(|delivery| delivery.get("url"))
+                    .and_then(Value::as_str)
+                else {
+                    return error_response(
+                        id,
+                        INVALID_PARAMS,
+                        "id, or name, arguments and delivery.url, are required",
+                        None,
+                    );
+                };
+                mcp_events::subscription_id(destination_id, url, &name, &arguments)
+            }
+        };
+        let request = Request::McpUnsubscribe {
+            unsubscribe: events::Unsubscribe {
+                destination_id: destination_id.to_owned(),
+                subscription_id,
+            },
+        };
+        match self.backend.call(&request) {
+            Ok(_) => result_response(id, json!({})),
+            Err(failure) => event_failure(id, &failure),
         }
     }
 
@@ -421,6 +581,48 @@ impl<B: Backend> Server<B> {
                 }),
             ),
         }
+    }
+}
+
+/// The `name` and `arguments` of an events request.
+fn event_and_arguments(params: &Value) -> Result<(String, SubscriptionArguments), String> {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return Err("name is required".to_owned());
+    };
+    if name != mcp_events::EVENT_NAME {
+        return Err(format!("unknown event: {name}"));
+    }
+    let arguments = match params.get("arguments") {
+        None | Some(Value::Null) => SubscriptionArguments::default(),
+        Some(Value::Object(arguments)) => {
+            if let Some(unknown) = arguments.keys().find(|key| *key != "session_ref") {
+                return Err(format!("arguments: unknown argument {unknown}"));
+            }
+            match arguments.get("session_ref") {
+                None | Some(Value::Null) => SubscriptionArguments::default(),
+                Some(Value::String(session)) => SubscriptionArguments {
+                    session_ref: Some(session.clone()),
+                },
+                Some(_) => return Err("arguments.session_ref must be a string".to_owned()),
+            }
+        }
+        Some(_) => return Err("arguments must be an object".to_owned()),
+    };
+    Ok((name.to_owned(), arguments))
+}
+
+/// An owner refusal of an events request as a JSON-RPC error.
+fn event_failure(id: Value, failure: &Failure) -> Value {
+    match failure.code.as_str() {
+        "callback_failed" => error_response(
+            id,
+            CALLBACK_ENDPOINT_ERROR,
+            "CallbackEndpointError",
+            Some(json!({ "reason": failure.message })),
+        ),
+        "invalid_request" => error_response(id, INVALID_PARAMS, &failure.message, None),
+        "store_error" | "failed" => error_response(id, INTERNAL_ERROR, &failure.message, None),
+        _ => access_error(id, failure),
     }
 }
 

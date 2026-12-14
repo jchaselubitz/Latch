@@ -4,7 +4,9 @@
 //! transition, replay from the cursor after an owner restart, an incident
 //! that resolves before a retry, revocation and `clear --all` with events
 //! queued, a slow destination beside a healthy one and the detector,
-//! snapshots after a gap, `mcp_events` destinations left alone, the
+//! snapshots after a gap, an `mcp_events` destination without a
+//! subscription left alone (its MCP Events delivery is in
+//! `attention_dot.rs`), the
 //! `local_stream` reader, webhook signatures checked by an independent
 //! receiver, the address and scheme rules, and payload and secret scans.
 //!
@@ -1078,7 +1080,7 @@ async fn a_cursor_pruned_away_gets_a_filtered_snapshot() {
 }
 
 #[tokio::test]
-async fn mcp_events_destinations_are_left_to_their_own_delivery() {
+async fn an_mcp_events_destination_without_a_subscription_gets_nothing() {
     let mut harness = Harness::new();
     let created = harness
         .service

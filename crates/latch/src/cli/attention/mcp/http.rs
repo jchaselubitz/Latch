@@ -6,6 +6,14 @@
 //! - No request without a token: every POST needs `Authorization: Bearer
 //!   <token>` of an MCP destination that is not revoked. A wrong, missing or
 //!   revoked token is `401` before the body is looked at.
+//! - One opt-in exception, for a tunnel client that cannot present a token
+//!   (`attention.mcp_http_tunnel_destination = dst_…`): a request with **no**
+//!   `Authorization` header is admitted as that one destination, with its
+//!   grants, session filter and state applied as usual, and an
+//!   `events/subscribe` from it may only name an `https` callback under
+//!   `.openai.com`. Any local process can then act as that destination, so
+//!   it is off unless a person sets it; a request that does carry a token is
+//!   still checked as above.
 //! - A browser page cannot drive it: a present `Origin` that is not a
 //!   loopback origin is `403` (DNS-rebinding defence the transport requires).
 //! - One JSON-RPC message per POST (no batches), at most
@@ -42,6 +50,8 @@ use crate::session::paths::{LatchHome, FILE_MODE};
 pub const PORT_KEY: &str = "attention.mcp_http_port";
 /// The path the endpoint answers on.
 pub const PATH: &str = "/mcp";
+/// Config key: the MCP destination a token-less request is admitted as.
+pub const TUNNEL_DESTINATION_KEY: &str = "attention.mcp_http_tunnel_destination";
 /// The `schema` of `~/.latch/watchdog/mcp-http.json`.
 pub const ENDPOINT_SCHEMA: &str = "latch.mcp.endpoint/1";
 /// Requests answered at once; more are `503`.
@@ -66,10 +76,32 @@ pub fn configured_port(home: &LatchHome) -> Result<Option<u16>, String> {
     }
 }
 
+/// The configured tunnel destination, if any. A value that is not a
+/// destination id is an error.
+pub fn configured_tunnel_destination(home: &LatchHome) -> Result<Option<String>, String> {
+    match crate::cli::manage::config_value(home, TUNNEL_DESTINATION_KEY) {
+        Ok(Some(value)) => {
+            let value = value.trim();
+            if value.is_empty() {
+                Ok(None)
+            } else if crate::attention::store::valid_destination_id(value) {
+                Ok(Some(value.to_owned()))
+            } else {
+                Err(format!(
+                    "{TUNNEL_DESTINATION_KEY} = {value:?} is not a destination id (dst_…)"
+                ))
+            }
+        }
+        Ok(None) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 struct Endpoint {
     server: Server<ServiceBackend>,
     service: Service,
     slots: Semaphore,
+    tunnel_destination: Option<String>,
 }
 
 /// The running endpoint. Dropping it stops it and removes the URL file.
@@ -101,13 +133,16 @@ pub fn start_configured(home: &LatchHome, service: Service) -> Result<Option<Lis
     let Some(port) = configured_port(home)? else {
         return Ok(None);
     };
-    let mut listener = serve(service, port)
+    let tunnel = configured_tunnel_destination(home)?;
+    let tokenless = tunnel.is_some();
+    let mut listener = serve_with(service, port, tunnel)
         .map_err(|error| format!("cannot listen on 127.0.0.1:{port}: {error}"))?;
     let file = endpoint_file(home);
     let document = json!({
         "schema": ENDPOINT_SCHEMA,
         "url": format!("http://{}{PATH}", listener.address),
         "protocolVersion": super::PROTOCOL_VERSION,
+        "tokenless": tokenless,
     });
     crate::watchdog::owner::ensure_dir(home).map_err(|error| error.to_string())?;
     write_private(&file, &document).map_err(|error| error.to_string())?;
@@ -130,6 +165,16 @@ fn write_private(path: &std::path::Path, document: &Value) -> std::io::Result<()
 /// Serves MCP for `service` on `127.0.0.1:port` (`0` picks a free port).
 /// Must run inside a tokio runtime.
 pub fn serve(service: Service, port: u16) -> std::io::Result<Listener> {
+    serve_with(service, port, None)
+}
+
+/// Like [`serve`], admitting token-less requests as `tunnel_destination`
+/// when one is given (see the module documentation).
+pub fn serve_with(
+    service: Service,
+    port: u16,
+    tunnel_destination: Option<String>,
+) -> std::io::Result<Listener> {
     let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -138,6 +183,7 @@ pub fn serve(service: Service, port: u16) -> std::io::Result<Listener> {
         server: Server::new(ServiceBackend::new(service.clone())),
         service,
         slots: Semaphore::new(CONCURRENT_REQUESTS),
+        tunnel_destination,
     });
     let app = Router::new()
         .route(PATH, any(endpoint))
@@ -223,6 +269,7 @@ async fn endpoint(
         return refusal(StatusCode::FORBIDDEN, INVALID_REQUEST, "origin not allowed");
     }
     // Authentication comes before anything that depends on the request.
+    let mut tunnel = false;
     let destination = match bearer(&headers) {
         Some(token) => {
             let service = state.service.clone();
@@ -232,6 +279,26 @@ async fn endpoint(
                 .ok()
                 .flatten()
         }
+        None if !headers.contains_key(header::AUTHORIZATION) => match &state.tunnel_destination {
+            Some(id) => {
+                let service = state.service.clone();
+                let id = id.clone();
+                let admitted = tokio::task::spawn_blocking(move || {
+                    service.destinations().into_iter().any(|known| {
+                        known.destination_id == id
+                            && known.kind
+                                == crate::attention::contract::AttentionDestinationKind::McpEvents
+                            && known.state
+                                != crate::attention::contract::AttentionDestinationState::Revoked
+                    })
+                })
+                .await
+                .unwrap_or(false);
+                tunnel = admitted;
+                admitted.then(|| state.tunnel_destination.clone()).flatten()
+            }
+            None => None,
+        },
         None => None,
     };
     let Some(destination) = destination else {
@@ -275,11 +342,19 @@ async fn endpoint(
             "this server answers with application/json",
         );
     }
+    let message: Value = match serde_json::from_slice(&body) {
+        Ok(message) => message,
+        Err(_) => return refusal(StatusCode::BAD_REQUEST, PARSE_ERROR, "parse error"),
+    };
     if let Some(version) = headers.get("mcp-protocol-version") {
         let known = version
             .to_str()
             .is_ok_and(|version| SUPPORTED_VERSIONS.contains(&version.trim()));
-        if !known {
+        // A dual-era client probes with `server/discover` under the newer
+        // revision first; it must get "method not found" to fall back to
+        // `initialize`, not an HTTP error.
+        let probe = message.get("method").and_then(Value::as_str) == Some("server/discover");
+        if !known && !probe {
             return refusal(
                 StatusCode::BAD_REQUEST,
                 INVALID_REQUEST,
@@ -290,10 +365,6 @@ async fn endpoint(
             );
         }
     }
-    let message: Value = match serde_json::from_slice(&body) {
-        Ok(message) => message,
-        Err(_) => return refusal(StatusCode::BAD_REQUEST, PARSE_ERROR, "parse error"),
-    };
     if !message.is_object() {
         return refusal(
             StatusCode::BAD_REQUEST,
@@ -310,7 +381,11 @@ async fn endpoint(
     };
     let worker = state.clone();
     let answer = tokio::task::spawn_blocking(move || {
-        let mut session = Session::stateless();
+        let mut session = if tunnel {
+            Session::tunnel_principal()
+        } else {
+            Session::stateless()
+        };
         worker.server.handle(&destination, &mut session, message)
     })
     .await;

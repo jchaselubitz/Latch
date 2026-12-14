@@ -285,7 +285,12 @@ pub struct Outgoing {
     pub timestamp: u64,
     /// The JSON body.
     pub body: Vec<u8>,
+    /// `X-MCP-Subscription-Id`, for an MCP Events delivery.
+    pub subscription_id: Option<String>,
 }
+
+/// The header that names the MCP Events subscription a delivery is for.
+pub const SUBSCRIPTION_HEADER: &str = "X-MCP-Subscription-Id";
 
 /// Turns a host name into addresses. Injectable so tests can make a name
 /// resolve anywhere without a DNS server.
@@ -332,6 +337,28 @@ impl HttpTransport {
         config: &WebhookConfig,
         outgoing: &Outgoing,
     ) -> Result<u16, SendFailure> {
+        self.exchange(config, outgoing, 0)
+            .await
+            .map(|(status, _)| status)
+    }
+
+    /// Like [`Self::send`], and reads at most `limit` bytes of a successful
+    /// answer (the MCP Events verification echo).
+    pub async fn send_reading(
+        &self,
+        config: &WebhookConfig,
+        outgoing: &Outgoing,
+        limit: usize,
+    ) -> Result<(u16, Vec<u8>), SendFailure> {
+        self.exchange(config, outgoing, limit).await
+    }
+
+    async fn exchange(
+        &self,
+        config: &WebhookConfig,
+        outgoing: &Outgoing,
+        limit: usize,
+    ) -> Result<(u16, Vec<u8>), SendFailure> {
         if outgoing.body.len() > MAX_BODY_BYTES {
             return Err(SendFailure::new(
                 AttentionDeliveryFailure::PayloadTooLarge,
@@ -394,12 +421,16 @@ impl HttpTransport {
         .ok_or_else(|| {
             SendFailure::new(AttentionDeliveryFailure::ConnectionFailed, "invalid secret")
         })?;
-        let response = client
+        let mut request = client
             .post(url)
             .header("content-type", "application/json")
             .header("webhook-id", &outgoing.id)
             .header("webhook-timestamp", outgoing.timestamp.to_string())
-            .header("webhook-signature", signature)
+            .header("webhook-signature", signature);
+        if let Some(subscription) = &outgoing.subscription_id {
+            request = request.header(SUBSCRIPTION_HEADER, subscription);
+        }
+        let response = request
             .body(outgoing.body.clone())
             .send()
             .await
@@ -419,9 +450,21 @@ impl HttpTransport {
                 )
             })?;
         let status = response.status().as_u16();
-        drop(response);
+        let mut body = Vec::new();
+        if limit > 0 && (200..=299).contains(&status) {
+            let mut response = response;
+            while body.len() < limit {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    _ => break,
+                }
+            }
+            body.truncate(limit);
+        } else {
+            drop(response);
+        }
         match status {
-            200..=299 => Ok(status),
+            200..=299 => Ok((status, body)),
             401 | 403 => Err(SendFailure::status(
                 AttentionDeliveryFailure::Unauthorized,
                 status,
@@ -457,6 +500,11 @@ pub struct SendFailure {
 }
 
 impl SendFailure {
+    /// The HTTP status the receiver answered with, when it answered.
+    pub fn http_status(&self) -> Option<u16> {
+        self.reason.strip_prefix("HTTP ")?.parse().ok()
+    }
+
     fn new(class: AttentionDeliveryFailure, reason: impl Into<String>) -> Self {
         Self {
             class,

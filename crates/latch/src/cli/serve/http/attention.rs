@@ -49,6 +49,7 @@ fn refusal(error: ServiceError) -> ApiError {
         | ServiceError::DestinationPaused(_) => StatusCode::CONFLICT,
         ServiceError::Invalid(_) | ServiceError::InvalidCursor => StatusCode::BAD_REQUEST,
         ServiceError::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        ServiceError::Callback(_) => StatusCode::BAD_GATEWAY,
     };
     // Messages name the request's own values at most; they carry no path or
     // session content.

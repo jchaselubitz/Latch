@@ -132,12 +132,22 @@ error class, failed attempts and the next retry; never the secret or a
 response body. Webhooks are sent only while `attention.watchdog` is `on`. The
 request shape, what a receiver must check and every delivery rule are in
 [Attention subscriptions](INTEGRATIONS.md#attention-subscriptions-webhooks-and-local-streams).
+An MCP destination receives events once the assistant subscribes over MCP
+Events (Dot: [Assistant delivery](ASSISTANT_DELIVERY.md)); `show` then prints
+the subscription (id, status `active`, `lapsed`, `gone` or `unsubscribed`, the
+refresh deadline and the callback host) and `test` sends the synthetic event to
+it. For a webhook or MCP destination `show` lists the four delivery stages
+separately: "accepted by transport" is the only one Latch can confirm; "in the
+intended chat", "turn started" and "person notified" are shown as not
+observable by Latch, with a link to the guide for checking them by hand.
 
 Under `--json`, `add` prints `latch.attention.destination-created/1`
 (`destination`, and `token` for an MCP client, or `secret` and `endpoint` for a
 webhook), `list` prints `latch.attention.destinations/1`, `show`, `pause`,
 `resume` and `revoke` print `latch.attention.destination/1` (`show` adds
-`endpoint`, `localTesting` and `nextAttemptAt` for a webhook), and `test`
+`endpoint`, `localTesting` and `nextAttemptAt` for a webhook, `subscription`
+for an MCP destination, and `stages` — `transportAcceptedAt`,
+`transportAcceptedEvent`, `notObservable`, `guide` — for both), and `test`
 prints `latch.attention.destination-test/1` (`destinationId`, the synthetic
 `event`, `outcome` `accepted` or `queued`, `stage`, `httpStatus`); a failed test
 prints the error document with code `delivery_failed`. Each `destination` is
