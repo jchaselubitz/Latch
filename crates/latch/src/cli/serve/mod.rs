@@ -42,6 +42,7 @@ pub use contract::{
     AgentModel, AgentModelCatalog, SavedChatList, SavedChatStatus, SavedChatSummary,
     SavedChatTarget, SessionAgent,
 };
+pub(crate) use conversation::ensure_observation;
 
 /// How the gateway should bind and authenticate.
 pub struct ServeOptions {

@@ -441,10 +441,34 @@ impl AttentionWatcher {
     pub async fn run(self) {
         let mut interval = tokio::time::interval(TICK);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let runtime = tokio::runtime::Handle::current();
         loop {
             interval.tick().await;
             let watcher = self.clone();
             let _ = tokio::task::spawn_blocking(move || watcher.tick()).await;
+            self.keep_observing(&runtime);
+        }
+    }
+
+    /// A Hub subscription alone never polls a session: only an observation
+    /// loop does, and before this only a phone's conversation socket started
+    /// one. Every session this watcher holds a subscription for gets a loop,
+    /// so transitions are seen with no phone connected (code trace G3).
+    fn keep_observing(&self, runtime: &tokio::runtime::Handle) {
+        let sessions: Vec<String> = self
+            .state
+            .lock()
+            .expect("attention poisoned")
+            .subscriptions
+            .keys()
+            .cloned()
+            .collect();
+        for session in sessions {
+            let _ = super::ensure_observation(
+                &self.hub,
+                &ConversationId::new(session.as_str()),
+                runtime,
+            );
         }
     }
 }
@@ -699,6 +723,56 @@ mod tests {
             .remove(0)
             .device_id;
         (directory, home, device)
+    }
+
+    /// Counts the polls the Hub's observation loop makes.
+    struct CountingConnector(Arc<std::sync::atomic::AtomicUsize>);
+    impl Connector for CountingConnector {
+        fn detect(&self) -> Detection {
+            IdleConnector.detect()
+        }
+        fn poll(&mut self, budget: PollBudget) -> anyhow::Result<PollResult> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            IdleConnector.poll(budget)
+        }
+        fn actions(&self) -> Vec<ActionDescriptor> {
+            vec![]
+        }
+        fn apply(&mut self, _: ConnectorAction, _: Duration) -> anyhow::Result<ApplyResult> {
+            Ok(ApplyResult::Accepted { correlation: None })
+        }
+        fn checkpoint_snapshot(&self) -> anyhow::Result<Vec<u8>> {
+            Ok(vec![])
+        }
+    }
+
+    /// Code trace G3: a watched session must be observed by the Hub with no
+    /// phone connected. Before the fix the watcher only subscribed, the Hub
+    /// never polled, and this waited out its deadline with zero polls.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_watcher_makes_the_hub_observe_watched_sessions_with_no_phone_connected() {
+        let (directory, home, device) = enrolled_home();
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = polls.clone();
+        let hub = ConversationHub::with_connector_factory(
+            directory.path().join("hub"),
+            Arc::new(move |_| Box::new(CountingConnector(counter.clone())) as Box<dyn Connector>),
+        )
+        .unwrap();
+        let watcher = AttentionWatcher::new(home, hub);
+        watcher.watch("ses_g3_unobserved", &device);
+        let task = tokio::spawn(watcher.run());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while polls.load(std::sync::atomic::Ordering::SeqCst) == 0
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        task.abort();
+        assert!(
+            polls.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the Hub never polled a session the attention watcher watches"
+        );
     }
 
     #[test]

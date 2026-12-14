@@ -357,6 +357,10 @@ enum Command {
     /// Capture one Cursor hook record. Internal only.
     #[command(hide = true, name = "__cursor-conversation-hook")]
     CursorConversationHook,
+    /// Run the headless watchdog owner `latch create` starts when no gateway
+    /// holds the Conversation Hub. Internal only.
+    #[command(hide = true, name = "__watchdog-owner")]
+    WatchdogOwner,
 }
 
 #[derive(Subcommand)]
@@ -535,6 +539,7 @@ fn dispatch(command: Option<Command>) -> Result<()> {
             refuse_nested_create()?;
             let manifest = create::read_manifest_file(&manifest_file)?;
             let home = LatchHome::from_env()?;
+            let owner_home = home.clone();
             let (outcome, reused) = match request_id {
                 None => (
                     create::create_session(CreateOptions { home, manifest })?,
@@ -547,6 +552,9 @@ fn dispatch(command: Option<Command>) -> Result<()> {
                     }
                 }
             };
+            // Decision D1: a session created with no viewer still has an
+            // owner that watches it.
+            latch::watchdog::owner::ensure_owner(&owner_home);
             if json {
                 let meta = latch::session::meta::read(&outcome.paths)?;
                 print_json(&CreateReport {
@@ -1091,6 +1099,9 @@ fn dispatch(command: Option<Command>) -> Result<()> {
             println!("{{}}");
             Ok(())
         }
+        Some(Command::WatchdogOwner) => {
+            latch::watchdog::owner::run_headless(LatchHome::from_env()?)
+        }
     }
 }
 
@@ -1122,7 +1133,9 @@ fn run_options(argv: Vec<String>, display: DisplayMetadata) -> Result<CreateOpti
 fn create_and_attach(options: CreateOptions) -> Result<()> {
     match nesting::nesting_decision(create::enclosing_session_id().as_deref()) {
         NestingDecision::Allow => {
+            let home = options.home.clone();
             let outcome = create::create_session(options)?;
+            latch::watchdog::owner::ensure_owner(&home);
             attach_created_session(outcome.id.as_str())
         }
         NestingDecision::AttachToEnclosing { session_id } => {

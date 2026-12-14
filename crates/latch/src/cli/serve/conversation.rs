@@ -280,30 +280,47 @@ fn start_observation(hub: ConversationHub, id: ConversationId) -> anyhow::Result
     if !hub.request_observation(&id)? {
         return Ok(());
     }
-    tokio::spawn(async move {
-        loop {
-            match hub.begin_observation_poll(&id) {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(_) => {
-                    hub.release_observation(&id);
-                    return;
-                }
-            }
-            let result = match hub.poll_once(id.clone(), POLL_BUDGET).await {
-                Ok(true) => continue,
-                Ok(false) => {
-                    hub.wait_for_activity_once(id.clone(), POLL_INTERVAL, EVENT_IDLE_RESYNC)
-                        .await
-                }
-                Err(error) => Err(error),
-            };
-            if result.is_err() && !hub.retry_observation_after_error(&id) {
+    tokio::spawn(observation_loop(hub, id));
+    Ok(())
+}
+
+/// Starts the session's observation loop when none runs, without waking one
+/// that does. Owners that keep their own Hub subscription (attention, the
+/// watchdog) call this so the Hub actually polls the sessions they watch:
+/// subscribing alone never starts a poll.
+pub(crate) fn ensure_observation(
+    hub: &ConversationHub,
+    id: &ConversationId,
+    runtime: &tokio::runtime::Handle,
+) -> anyhow::Result<()> {
+    if hub.claim_observation(id)? {
+        runtime.spawn(observation_loop(hub.clone(), id.clone()));
+    }
+    Ok(())
+}
+
+async fn observation_loop(hub: ConversationHub, id: ConversationId) {
+    loop {
+        match hub.begin_observation_poll(&id) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                hub.release_observation(&id);
                 return;
             }
         }
-    });
-    Ok(())
+        let result = match hub.poll_once(id.clone(), POLL_BUDGET).await {
+            Ok(true) => continue,
+            Ok(false) => {
+                hub.wait_for_activity_once(id.clone(), POLL_INTERVAL, EVENT_IDLE_RESYNC)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if result.is_err() && !hub.retry_observation_after_error(&id) {
+            return;
+        }
+    }
 }
 
 /// Returns false when the socket should close.

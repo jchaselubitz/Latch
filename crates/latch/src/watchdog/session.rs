@@ -1,0 +1,663 @@
+//! One watched session: a bounded worker that reads the session passively
+//! and reports what changed.
+//!
+//! The worker wakes on latchd events (`OutputQuiet`, `AltScreen`,
+//! `ChildExited`), on a Hub change, and on a timer: 2 s while a prompt is
+//! confirmed or waiting for its confirming read, 10 s while neither the
+//! screen nor `bytes_from_child` changes. An evaluation reads `Stat`, and
+//! reads the screen only when it can have changed. Screen text lives for one
+//! evaluation; only its hash survives.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use latchd::protocol::{Event, Exit, Stat, State};
+use sha2::Digest;
+
+use super::clock;
+use super::confirm::{Candidate, Confirmer, Step};
+use super::kernel::{Events, KernelFailure, PassiveKernel};
+use super::observation::{
+    ClearReason, Evidence, RuleRef, SessionCoverage, UnwatchReason, WatchChange,
+};
+use super::rules::{self, Agent, Screen};
+use super::runtime::{Shared, WatchSetting};
+use super::structured::{PendingRequest, StructuredView};
+use crate::attention::contract::{
+    AttentionCategory, AttentionCoverage, AttentionCoverageReason, AttentionKind,
+    AttentionObservation, AttentionSource,
+};
+use crate::session::foreground::{foreground_agent, SystemProcesses};
+use crate::session::paths::SessionPaths;
+
+/// Timer while a prompt is confirmed or a read waits for confirmation.
+pub const ACTIVE_INTERVAL: Duration = Duration::from_secs(2);
+/// Timer while nothing on the session changes.
+pub const IDLE_INTERVAL: Duration = Duration::from_secs(10);
+/// Least time between two screen reads, except a confirming read.
+pub const MIN_SNAPSHOT_GAP: Duration = Duration::from_secs(2);
+/// Longest single wait, so a stop request and a Hub change are noticed.
+const MAX_WAIT: Duration = Duration::from_secs(1);
+/// Wait before re-subscribing after the event stream broke.
+const RESUBSCRIBE_AFTER: Duration = Duration::from_secs(2);
+
+/// How a worker is asked to stop, and why.
+#[derive(Default)]
+pub(crate) struct StopSignal {
+    requested: AtomicBool,
+    reason: std::sync::Mutex<Option<UnwatchReason>>,
+}
+
+impl StopSignal {
+    pub(crate) fn request(&self, reason: UnwatchReason) {
+        *self.reason.lock().expect("stop poisoned") = Some(reason);
+        self.requested.store(true, Ordering::Release);
+    }
+
+    fn requested(&self) -> Option<UnwatchReason> {
+        self.requested.load(Ordering::Acquire).then(|| {
+            self.reason
+                .lock()
+                .expect("stop poisoned")
+                .unwrap_or(UnwatchReason::Stopped)
+        })
+    }
+}
+
+/// What a worker needs to know about its session.
+pub(crate) struct Target {
+    pub session: String,
+    pub paths: SessionPaths,
+    pub socket: std::path::PathBuf,
+    /// `meta.harness`: the agent a direct launch runs.
+    pub harness: Option<String>,
+}
+
+/// How the agent of a session is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Identity {
+    /// No agent the rules know.
+    None,
+    /// From the launch (`meta.harness`) or an explicit watch setting.
+    Declared(Agent),
+    /// A shell session whose foreground group `pgid` runs a known agent
+    /// executable, confirmed by that agent's screen signature.
+    Foreground { agent: Agent, pgid: i32 },
+}
+
+impl Identity {
+    fn agent(self) -> Option<Agent> {
+        match self {
+            Identity::None => None,
+            Identity::Declared(agent) | Identity::Foreground { agent, .. } => Some(agent),
+        }
+    }
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    stop: Arc<StopSignal>,
+    target: Target,
+    kernel: PassiveKernel,
+    events: Option<Events>,
+    resubscribe_at: Instant,
+    next_eval: Instant,
+    live: bool,
+    confirmer: Confirmer,
+    identity: Identity,
+    last_bytes: Option<u64>,
+    last_geometry: Option<(u16, u16, bool)>,
+    last_hash: Option<String>,
+    last_snapshot: Option<Instant>,
+    structured_on: bool,
+    structured: Option<StructuredView>,
+    coverage: SessionCoverage,
+}
+
+/// Runs one session's worker until the session ends or the runtime stops it.
+pub(crate) fn run(shared: Arc<Shared>, stop: Arc<StopSignal>, target: Target) {
+    let now = Instant::now();
+    let kernel = PassiveKernel::new(&target.socket, shared.config.request_timeout);
+    let mut worker = Worker {
+        coverage: SessionCoverage::new(
+            AttentionCoverage::Unavailable,
+            Some(AttentionCoverageReason::UnsupportedAgent),
+        ),
+        shared,
+        stop,
+        target,
+        kernel,
+        events: None,
+        resubscribe_at: now,
+        next_eval: now,
+        live: true,
+        confirmer: Confirmer::default(),
+        identity: Identity::None,
+        last_bytes: None,
+        last_geometry: None,
+        last_hash: None,
+        last_snapshot: None,
+        structured_on: false,
+        structured: None,
+    };
+    worker.identity = worker.declared_identity();
+    let agent = worker.identity.agent();
+    worker
+        .shared
+        .update_view(&worker.target.session, |view| view.agent = agent);
+    worker.coverage = worker.compute_coverage();
+    worker.emit(WatchChange::Watching {
+        coverage: worker.coverage,
+    });
+    let reason = worker.run_loop();
+    worker.finish(reason);
+}
+
+impl Worker {
+    fn emit(&self, change: WatchChange) {
+        self.shared.emit(&self.target.session, change);
+    }
+
+    fn setting(&self) -> WatchSetting {
+        self.shared.setting(&self.target.session)
+    }
+
+    fn declared_identity(&self) -> Identity {
+        match self.setting() {
+            WatchSetting::Off => Identity::None,
+            WatchSetting::Agent(agent) => Identity::Declared(agent),
+            WatchSetting::Auto => match self.target.harness.as_deref().and_then(Agent::from_id) {
+                Some(agent) => Identity::Declared(agent),
+                None => match self.identity {
+                    keep @ Identity::Foreground { .. } => keep,
+                    _ => Identity::None,
+                },
+            },
+        }
+    }
+
+    fn run_loop(&mut self) -> UnwatchReason {
+        loop {
+            if let Some(reason) = self.stop.requested() {
+                return reason;
+            }
+            let now = Instant::now();
+            if self.events.is_none() && now >= self.resubscribe_at {
+                match self.kernel.subscribe() {
+                    Ok(events) => {
+                        self.events = Some(events);
+                        // Events before the subscription were missed.
+                        self.next_eval = now;
+                    }
+                    Err(failure) => {
+                        self.resubscribe_at = now + RESUBSCRIBE_AFTER;
+                        if let Some(reason) = self.failed(failure) {
+                            return reason;
+                        }
+                    }
+                }
+            }
+            let wait = self
+                .next_eval
+                .saturating_duration_since(Instant::now())
+                .min(MAX_WAIT);
+            match self.events.as_mut() {
+                Some(events) => match events.next(wait) {
+                    Ok(Some(event)) => self.on_event(event),
+                    Ok(None) => {}
+                    Err(failure) => {
+                        self.events = None;
+                        self.resubscribe_at = Instant::now() + RESUBSCRIBE_AFTER;
+                        if let Some(reason) = self.failed(failure) {
+                            return reason;
+                        }
+                    }
+                },
+                None => std::thread::sleep(wait),
+            }
+            self.refresh_setting();
+            self.poll_structured();
+            if Instant::now() >= self.next_eval {
+                if let Some(reason) = self.evaluate() {
+                    return reason;
+                }
+            }
+        }
+    }
+
+    fn on_event(&mut self, event: Event) {
+        match event {
+            Event::OutputQuiet { .. } | Event::AltScreen { .. } | Event::ChildExited { .. } => {
+                self.next_eval = Instant::now();
+            }
+            // A viewer coming or going changes nothing the watchdog reads;
+            // a resize it causes makes the child redraw, which is output.
+            Event::SurfaceAttached { .. }
+            | Event::SurfaceDetached { .. }
+            | Event::TitleChanged { .. } => {}
+        }
+    }
+
+    /// Applies an explicit watch setting changed since the last pass.
+    fn refresh_setting(&mut self) {
+        let identity = self.declared_identity();
+        if identity != self.identity {
+            self.change_identity(identity);
+            self.next_eval = Instant::now();
+        }
+    }
+
+    fn change_identity(&mut self, identity: Identity) {
+        let was_foreground = matches!(self.identity, Identity::Foreground { .. });
+        let is_foreground = matches!(identity, Identity::Foreground { .. });
+        self.identity = identity;
+        // Screen evidence belongs to the agent that drew it.
+        if let Some(confirmed) = self.confirmer.take() {
+            self.emit(WatchChange::Cleared {
+                source: AttentionSource::Screen,
+                key: confirmed.rule_id.to_owned(),
+                reason: ClearReason::Gone,
+            });
+        }
+        if was_foreground || is_foreground {
+            self.emit(WatchChange::Foreground {
+                agent: is_foreground.then(|| identity.agent()).flatten(),
+            });
+        }
+        self.shared.update_view(&self.target.session, |view| {
+            view.agent = identity.agent();
+            view.agent_from_foreground = is_foreground;
+        });
+        self.update_coverage();
+    }
+
+    fn poll_structured(&mut self) {
+        let Some(source) = self.shared.structured.clone() else {
+            return;
+        };
+        if self.target.harness.is_none() {
+            return;
+        }
+        if !self.structured_on {
+            self.structured_on = source.observe(&self.target.session);
+            if !self.structured_on {
+                return;
+            }
+            self.update_coverage();
+        }
+        let view = source.view(&self.target.session);
+        if view == self.structured {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.structured, view.clone());
+        let old_pending = previous.as_ref().and_then(|view| view.pending.clone());
+        let new_pending = view.as_ref().and_then(|view| view.pending.clone());
+        if old_pending != new_pending {
+            if let Some(old) = old_pending {
+                self.emit(WatchChange::Cleared {
+                    source: AttentionSource::Structured,
+                    key: old.request_id,
+                    reason: ClearReason::Gone,
+                });
+            }
+            if let Some(new) = new_pending {
+                self.emit(WatchChange::Observed {
+                    evidence: structured_evidence(new, self.identity.agent()),
+                });
+            }
+        }
+        let old_phase = previous.map(|view| view.phase);
+        if let Some(phase) = view.map(|view| view.phase) {
+            if old_phase != Some(phase) {
+                self.emit(WatchChange::Phase { phase });
+            }
+        }
+        // A Hub change is a reason to look at the screen again.
+        self.next_eval = Instant::now();
+    }
+
+    /// One evaluation. Returns a reason when the worker should end.
+    fn evaluate(&mut self) -> Option<UnwatchReason> {
+        let at = Instant::now();
+        let stat = match self.kernel.stat() {
+            Ok(stat) => stat,
+            Err(failure) => {
+                self.next_eval = at + ACTIVE_INTERVAL;
+                return self.failed(failure);
+            }
+        };
+        self.mark_live();
+        let activity = stat.activity;
+        self.shared
+            .update_view(&self.target.session, |view| view.activity = activity);
+        if stat.state == State::Exited {
+            return Some(self.exited(stat.exit));
+        }
+        let foreground = self.foreground_candidate(&stat);
+        let geometry = (stat.cols, stat.rows, stat.alternate_screen);
+        let unchanged = self.last_bytes == Some(stat.bytes_from_child)
+            && self.last_geometry == Some(geometry)
+            && self.last_hash.is_some();
+        // A shell session whose foreground is not a known agent has no screen
+        // the rules may read: shell output alone never makes it an agent. An
+        // agent identified earlier lasts only while its own job holds the
+        // foreground.
+        if let Identity::Foreground { agent, pgid } = self.identity {
+            if foreground != Some((agent, pgid)) {
+                self.change_identity(Identity::None);
+            }
+        }
+        let wants_screen = self.identity.agent().is_some() || foreground.is_some();
+        if !wants_screen {
+            self.last_bytes = Some(stat.bytes_from_child);
+            self.last_geometry = Some(geometry);
+            self.next_eval = at + IDLE_INTERVAL;
+            return None;
+        }
+        if unchanged && !self.confirmer.has_pending() {
+            self.next_eval = at
+                + if self.confirmer.confirmed().is_some() {
+                    ACTIVE_INTERVAL
+                } else {
+                    IDLE_INTERVAL
+                };
+            return None;
+        }
+        if let Some(last) = self.last_snapshot {
+            let gap = if self.confirmer.has_pending() {
+                super::confirm::CONFIRM_AFTER
+            } else {
+                MIN_SNAPSHOT_GAP
+            };
+            if at.duration_since(last) < gap {
+                self.next_eval = last + gap;
+                return None;
+            }
+        }
+        let text = match self.kernel.screen_text() {
+            Ok(text) => text,
+            Err(failure) => {
+                self.next_eval = at + ACTIVE_INTERVAL;
+                return self.failed(failure);
+            }
+        };
+        self.last_snapshot = Some(at);
+        let read_at = crate::util::unix_secs();
+        let hash = screen_hash(&text, stat.alternate_screen);
+        let seen = {
+            // The text is held only for this block.
+            let screen = Screen::from_text(&text, stat.alternate_screen);
+            if let Some((agent, pgid)) = foreground {
+                let confirmed = matches!(
+                    self.identity,
+                    Identity::Foreground { agent: known, pgid: known_pgid }
+                        if known == agent && known_pgid == pgid
+                );
+                if !confirmed && rules::signature(agent, &screen).is_some() {
+                    self.change_identity(Identity::Foreground { agent, pgid });
+                }
+            }
+            self.identity.agent().and_then(|agent| {
+                rules::evaluate(agent, &screen).map(|observation| Candidate {
+                    rule_id: observation.rule_id,
+                    rule_version: observation.rule_version,
+                    category: observation.category,
+                    kind: observation.kind,
+                    retry_at: observation.retry_at.as_ref().map(|shown| {
+                        clock::resolve(shown, read_at, self.shared.local_zone.as_deref())
+                    }),
+                    screen_hash: hash.clone(),
+                })
+            })
+        };
+        drop(text);
+        let step = self.confirmer.step(seen, at);
+        let hash_unchanged = self.last_hash.as_deref() == Some(hash.as_str());
+        let bytes_unchanged = self.last_bytes == Some(stat.bytes_from_child);
+        self.last_hash = Some(hash);
+        self.last_bytes = Some(stat.bytes_from_child);
+        self.last_geometry = Some(geometry);
+        match step {
+            Step::Pending { due } => {
+                self.next_eval = due;
+                return None;
+            }
+            Step::Unchanged => {}
+            Step::Changed { from, to } => self.report(from, to),
+        }
+        self.next_eval = at
+            + if self.confirmer.confirmed().is_some() || !(hash_unchanged && bytes_unchanged) {
+                ACTIVE_INTERVAL
+            } else {
+                IDLE_INTERVAL
+            };
+        None
+    }
+
+    fn report(&mut self, from: Option<Candidate>, to: Option<Candidate>) {
+        let same_key = matches!((&from, &to), (Some(a), Some(b)) if a.rule_id == b.rule_id);
+        if let Some(old) = from.filter(|_| !same_key) {
+            self.emit(WatchChange::Cleared {
+                source: AttentionSource::Screen,
+                key: old.rule_id.to_owned(),
+                reason: ClearReason::Gone,
+            });
+        }
+        if let Some(new) = to {
+            self.emit(WatchChange::Observed {
+                evidence: Evidence {
+                    source: AttentionSource::Screen,
+                    key: new.rule_id.to_owned(),
+                    category: new.category,
+                    kind: new.kind,
+                    retry_at: new.retry_at,
+                    rule: Some(RuleRef {
+                        id: new.rule_id,
+                        version: new.rule_version,
+                    }),
+                    request_kind: None,
+                    agent: self.identity.agent(),
+                    screen_hash: Some(new.screen_hash),
+                },
+            });
+        }
+    }
+
+    /// The known agent leading a shell session's foreground job, if any.
+    fn foreground_candidate(&self, stat: &Stat) -> Option<(Agent, i32)> {
+        if self.target.harness.is_some() || self.setting() != WatchSetting::Auto {
+            return None;
+        }
+        let foreground = stat.foreground?;
+        if foreground.is_leader {
+            return None;
+        }
+        let agent = foreground_agent(&SystemProcesses, stat.child_pid, foreground)
+            .and_then(Agent::from_id)?;
+        Some((agent, foreground.pgid))
+    }
+
+    fn mark_live(&mut self) {
+        if !self.live {
+            self.live = true;
+            self.emit(WatchChange::Observation {
+                observation: AttentionObservation::Live,
+            });
+            self.update_coverage();
+        }
+    }
+
+    /// A kernel request failed. Returns a reason when the session is over.
+    fn failed(&mut self, failure: KernelFailure) -> Option<UnwatchReason> {
+        self.kernel.reset();
+        if matches!(failure, KernelFailure::Unreachable) {
+            match crate::engine::retained_exit(&self.target.paths) {
+                Ok(Some(exit)) => return Some(self.exited(Some(exit))),
+                Ok(None) if !self.target.paths.dir().exists() => {
+                    return Some(UnwatchReason::Removed)
+                }
+                _ => {}
+            }
+        }
+        // Unknown is not resolved: confirmed evidence stands, frozen, and
+        // nothing new is reported until a read succeeds again.
+        self.confirmer.forget_pending();
+        if self.live {
+            self.live = false;
+            self.emit(WatchChange::Observation {
+                observation: AttentionObservation::Unknown,
+            });
+            self.update_coverage();
+        }
+        None
+    }
+
+    fn exited(&mut self, exit: Option<Exit>) -> UnwatchReason {
+        self.emit(WatchChange::Exited {
+            status: exit.as_ref().and_then(|exit| exit.status),
+            signal: exit.as_ref().and_then(|exit| exit.signal),
+        });
+        self.clear_all(ClearReason::SessionExited);
+        UnwatchReason::Exited
+    }
+
+    fn clear_all(&mut self, reason: ClearReason) {
+        if let Some(confirmed) = self.confirmer.take() {
+            self.emit(WatchChange::Cleared {
+                source: AttentionSource::Screen,
+                key: confirmed.rule_id.to_owned(),
+                reason,
+            });
+        }
+        if let Some(pending) = self.structured.take().and_then(|view| view.pending) {
+            self.emit(WatchChange::Cleared {
+                source: AttentionSource::Structured,
+                key: pending.request_id,
+                reason,
+            });
+        }
+    }
+
+    fn finish(&mut self, reason: UnwatchReason) {
+        if reason != UnwatchReason::Exited {
+            self.clear_all(ClearReason::Unwatched);
+        }
+        if self.structured_on {
+            if let Some(source) = self.shared.structured.as_ref() {
+                source.release(&self.target.session);
+            }
+        }
+        self.shared.unwatched(&self.target.session, reason);
+    }
+
+    fn compute_coverage(&self) -> SessionCoverage {
+        if !self.live {
+            return SessionCoverage::new(
+                AttentionCoverage::Unavailable,
+                Some(AttentionCoverageReason::ObservationLost),
+            );
+        }
+        if self.setting() == WatchSetting::Off {
+            return SessionCoverage::new(AttentionCoverage::Unavailable, None);
+        }
+        match (self.identity.agent(), self.structured_on) {
+            (Some(_), true) => SessionCoverage::new(AttentionCoverage::Full, None),
+            (Some(_), false) => SessionCoverage::new(
+                AttentionCoverage::Limited,
+                Some(AttentionCoverageReason::ScreenOnly),
+            ),
+            (None, true) => SessionCoverage::new(
+                AttentionCoverage::Limited,
+                Some(AttentionCoverageReason::UnsupportedAgent),
+            ),
+            (None, false) => SessionCoverage::new(
+                AttentionCoverage::Unavailable,
+                Some(AttentionCoverageReason::UnsupportedAgent),
+            ),
+        }
+    }
+
+    fn update_coverage(&mut self) {
+        let coverage = self.compute_coverage();
+        if coverage != self.coverage {
+            self.coverage = coverage;
+            self.emit(WatchChange::Coverage { coverage });
+        }
+    }
+}
+
+/// Category and kind for a Hub request classification.
+pub(crate) fn request_attention(kind: Option<&str>) -> (AttentionCategory, AttentionKind) {
+    match kind {
+        Some("sign_in") => (AttentionCategory::SignInRequired, AttentionKind::SignIn),
+        Some("question") => (AttentionCategory::NeedsInput, AttentionKind::Question),
+        Some("plan_approval") => (AttentionCategory::NeedsInput, AttentionKind::PlanApproval),
+        Some("elicitation_form" | "elicitation_url") => {
+            (AttentionCategory::NeedsInput, AttentionKind::Elicitation)
+        }
+        Some(
+            "command" | "file_change" | "network" | "sandbox_escalation" | "permissions"
+            | "mcp_tool" | "app_access" | "browser",
+        ) => (AttentionCategory::NeedsInput, AttentionKind::Permission),
+        _ => (AttentionCategory::NeedsInput, AttentionKind::Unknown),
+    }
+}
+
+fn structured_evidence(pending: PendingRequest, agent: Option<Agent>) -> Evidence {
+    let (category, kind) = request_attention(pending.request_kind.as_deref());
+    Evidence {
+        source: AttentionSource::Structured,
+        key: pending.request_id,
+        category,
+        kind,
+        retry_at: None,
+        rule: None,
+        request_kind: pending.request_kind,
+        agent,
+        screen_hash: None,
+    }
+}
+
+/// A short, stable name for one screen: never the text itself.
+pub(crate) fn screen_hash(text: &str, alternate_screen: bool) -> String {
+    let mut digest = sha2::Sha256::new();
+    digest.update(b"latch-watchdog-screen/v1\0");
+    digest.update([u8::from(alternate_screen)]);
+    digest.update(text.as_bytes());
+    crate::hex::encode(&digest.finalize()[..8])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_kinds_map_to_contract_categories() {
+        assert_eq!(
+            request_attention(Some("command")),
+            (AttentionCategory::NeedsInput, AttentionKind::Permission)
+        );
+        assert_eq!(
+            request_attention(Some("sign_in")),
+            (AttentionCategory::SignInRequired, AttentionKind::SignIn)
+        );
+        assert_eq!(
+            request_attention(Some("elicitation_url")),
+            (AttentionCategory::NeedsInput, AttentionKind::Elicitation)
+        );
+        assert_eq!(
+            request_attention(None),
+            (AttentionCategory::NeedsInput, AttentionKind::Unknown)
+        );
+    }
+
+    #[test]
+    fn a_screen_hash_names_the_screen_without_carrying_it() {
+        let hash = screen_hash("Yes, I trust this folder", false);
+        assert_eq!(hash.len(), 16);
+        assert!(!hash.contains("trust"));
+        assert_ne!(hash, screen_hash("Yes, I trust this folder", true));
+        assert_eq!(hash, screen_hash("Yes, I trust this folder", false));
+    }
+}

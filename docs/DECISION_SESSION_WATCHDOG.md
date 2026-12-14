@@ -1,6 +1,7 @@
 # Decision: a passive watchdog finds blockers the agent cannot report
 
-**Status:** decided, not implemented.
+**Status:** decided; the screen rules and the observation runtime are
+implemented (`crates/latch/src/watchdog/`), incidents are not yet.
 **Date:** 2026-12-14
 **Mission:** coo:1513.yz0n
 **Scope:** session observation for attention incidents. Storage and contracts
@@ -34,6 +35,27 @@ the Hub only, opens no remote link, and exits after the last session ends.
 
 Reason: sessions that Overlord launches through `latch create` with no viewer
 otherwise have no owner unless Desktop runs with Remote Access on.
+
+### How D1 is implemented
+
+- `latch create`, `latch shell`, `latch run` and bare `latch` call
+  `watchdog::owner::ensure_owner` after creating the session. When no process
+  holds `~/.latch/conversation-gateway.lock`, it starts
+  `latch __watchdog-owner` detached (`setsid`, no stdio but an owner-only log
+  at `~/.latch/watchdog/headless.log`), so `latch create --json` returns at
+  once.
+- The headless owner takes the lock by building the Conversation Hub, writes
+  `~/.latch/watchdog/headless.pid`, and runs the existing attention watcher
+  and the watchdog runtime. It exits 10 s after the last running session
+  ended (30 s grace after it starts) or on `SIGTERM`.
+- `latch serve` (Desktop's gateway included) hosts the same runtime. When it
+  finds a headless owner holding the lock (marker pid equals the lock-file
+  pid), it sends that owner `SIGTERM` and takes the lock within 5 s.
+- Every session creation (`engine::create`) sends the session id in one
+  datagram to `~/.latch/watchdog/owner.sock`, so watching starts at creation;
+  the runtime also rescans every 10 s.
+- `attention.watchdog = "off"` in `~/.latch/config.toml` turns the runtime and
+  the headless owner off.
 
 ## latchd foreground field (D2, accepted)
 

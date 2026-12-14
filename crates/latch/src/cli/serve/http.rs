@@ -117,14 +117,26 @@ pub async fn run(options: ServeOptions) -> anyhow::Result<()> {
     crate::cli::commit_message::headless_keychain()?;
     let gateway_instance_id = gateway_instance_id();
     let connector_home = options.home.clone();
-    let conversation_hub = ConversationHub::with_connector_factory(
-        options.home.root().to_owned(),
-        std::sync::Arc::new(move |id| {
-            crate::conversation::connector_for_session(connector_home.clone(), id)
-        }),
-    )?;
+    let hub_root = options.home.root().to_owned();
+    // A headless watchdog owner started by `latch create` may hold the Hub
+    // lock; it yields to the gateway (decision D1).
+    let conversation_hub = crate::watchdog::owner::acquire_hub(&options.home, || {
+        let connector_home = connector_home.clone();
+        ConversationHub::with_connector_factory(
+            hub_root.clone(),
+            std::sync::Arc::new(move |id| {
+                crate::conversation::connector_for_session(connector_home.clone(), id)
+            }),
+        )
+    })?;
     let attention = AttentionWatcher::new(options.home.clone(), conversation_hub.clone());
     tokio::spawn(attention.clone().run());
+    // Lives as long as the gateway: the runtime stops when this is dropped.
+    let _watchdog = crate::watchdog::owner::start_in_owner(&options.home, &conversation_hub)
+        .unwrap_or_else(|error| {
+            eprintln!("latch watchdog: not started: {error}");
+            None
+        });
     let state = AppState {
         drafts: commit_message::Drafts::default(),
         home: options.home,
