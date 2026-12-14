@@ -93,11 +93,9 @@ public struct LatchChatAdapter {
             waiting: waiting.map(waitingMessage),
             input: host.readOnly.map(ChatInput.readOnly) ?? .composer(composer)
         )
-        #if LATCH_CHATKIT_QUEUE_PROGRESS
         snapshot.pendingSteers = store.pendingSteers.map {
             ChatPendingSteer(id: $0.id, status: $0.isChecking ? .checking : .steering)
         }
-        #endif
         // Enable with the local ChatKit candidate until its compatible tag is available.
         #if LATCH_CHATKIT_PENDING_REQUEST_FALLBACK
         if transcript.pendingRequest == nil, store.state?.pendingRequest != nil {
@@ -120,16 +118,9 @@ public struct LatchChatAdapter {
 
     // MARK: - Facts the snapshot and the intents must agree on
 
-    /// A steer the turn has not shown yet is status, not history. ChatKit
-    /// releases without `ChatSnapshot.pendingSteers` keep its optimistic row
-    /// in the transcript instead, so it is never invisible.
-    var pendingSteerItemIDs: Set<String> {
-        #if LATCH_CHATKIT_QUEUE_PROGRESS
-        Set(store.pendingSteers.map(\.optimisticItemID))
-        #else
-        []
-        #endif
-    }
+    /// A steer the turn has not shown yet is status, not history: it is drawn
+    /// from `ChatSnapshot.pendingSteers`, so its optimistic row is left out.
+    var pendingSteerItemIDs: Set<String> { Set(store.pendingSteers.map(\.optimisticItemID)) }
 
     /// The id a returned text's row carries among the operations.
     static func returnedTextRowID(_ id: String) -> String { "returned:\(id)" }
@@ -282,7 +273,6 @@ public struct LatchChatAdapter {
         case .disabled(let reason): change == .absent ? .absent : .disabled(reason: reason)
         case .enabled: change
         }
-        #if LATCH_CHATKIT_QUEUE_PROGRESS
         let activity: ChatWaitingMessage.Activity = switch message.activity {
         case .waiting: .waiting
         case .withdrawing: .withdrawing
@@ -300,16 +290,6 @@ public struct LatchChatAdapter {
             location: message.isOnHost ? .host : .device,
             activity: activity
         )
-        #else
-        return ChatWaitingMessage(
-            id: message.id,
-            text: message.text,
-            steer: steer,
-            edit: change,
-            remove: change,
-            failure: message.failure
-        )
-        #endif
     }
 
     /// Text a withdrawn message gave back while the draft could not take it.

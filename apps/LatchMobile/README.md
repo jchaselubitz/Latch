@@ -108,12 +108,8 @@ when the device's grant or binding no longer allows writes, and call
 `discardUnsentContent()` when access is revoked.
 
 `LatchChatAdapter` draws a row's location and activity, and pending steers
-apart from the queue, only when built with `LATCH_CHATKIT_QUEUE_PROGRESS`.
-That needs the ChatKit release that adds `ChatWaitingMessage.location` and
-`ChatSnapshot.pendingSteers`. Without the flag, it builds against ChatKit 1.1.0
-and keeps a pending steer's row in the transcript. Once that release is tagged,
-raise the ChatKit minimum here and in `Tools/Distribution/Package.swift`, then
-remove the flag.
+apart from the queue. That needs ChatKit 1.2.0, the first release with
+`ChatWaitingMessage.location` and `ChatSnapshot.pendingSteers`.
 
 When the caller needs a fresh session list and also uses the model's
 conversation stores, call `try await model.reloadSessions()`. The result and

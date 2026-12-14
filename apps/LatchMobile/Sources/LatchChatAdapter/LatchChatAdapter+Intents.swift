@@ -33,6 +33,16 @@ extension LatchChatAdapter {
     /// and never frames text the person did not ask about.
     @discardableResult
     public func perform(_ intent: ChatIntent, quote: inout LatchChatQuoteSlot) -> LatchChatIntentOutcome {
+        perform(intent, quote: &quote, offeredSubmitMode: nil)
+    }
+
+    /// Validates Queue against the submit mode from the same snapshot that drew the button.
+    @discardableResult
+    public func perform(
+        _ intent: ChatIntent,
+        quote: inout LatchChatQuoteSlot,
+        offeredSubmitMode: ChatSubmitControl.Mode?
+    ) -> LatchChatIntentOutcome {
         switch intent {
         case .loadOlder:
             store.loadOlder()
@@ -46,13 +56,16 @@ extension LatchChatAdapter {
         case .pickFiles, .recording, .hostAction, .resolveOperation(_, .copyText), .resolveOperation(_, .checkAgain):
             return .unhandled
         default:
-            return !isReadOnly && change(intent, quote: &quote) ? .performed : .refused
+            return !isReadOnly && change(intent, quote: &quote, offeredSubmitMode: offeredSubmitMode)
+                ? .performed : .refused
         }
     }
 
     /// Intents that change the conversation or the draft. False when the
     /// store would not act on it.
-    private func change(_ intent: ChatIntent, quote slot: inout LatchChatQuoteSlot) -> Bool {
+    private func change(
+        _ intent: ChatIntent, quote slot: inout LatchChatQuoteSlot, offeredSubmitMode: ChatSubmitControl.Mode?
+    ) -> Bool {
         switch intent {
         case .send(let message) where message.quote != nil:
             guard let quote = message.quote else { return false }
@@ -70,9 +83,11 @@ extension LatchChatAdapter {
             if store.draft == text { store.draft = "" }
             return true
         case .queue(let message):
-            // A host that has become ready takes a queued message at once, so
-            // this holds whatever the mode is now. It never steers and never
-            // goes ahead of what already waits.
+            if offeredSubmitMode == .queueOnHost {
+                // A ready host can take it immediately. An offline socket
+                // or an existing device FIFO would keep it on this phone.
+                guard store.canSend, store.socketState == .open, store.queuedMessages.isEmpty else { return false }
+            }
             return submitDraft(message)
         case .cancelTurn(let turnID):
             // Only the turn the control was drawn for: a late tap must not

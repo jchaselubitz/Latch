@@ -38,6 +38,7 @@ returned once and only their digests are stored.
 | Route | Caller | Purpose |
 | --- | --- | --- |
 | `POST /v1/operator/owner-invitations` | operator | Mint one owner invitation. |
+| `POST /v1/operator/hosts/:id/revoke` | operator | Revoke one host after offline uninstall; retries are idempotent and do not revoke phones. |
 | `POST /v1/accounts/claim` | invitation | Create the owner account. |
 | `POST /v1/devices` | account | Register a host or controller identity. |
 | `POST /v1/enrollments` | host | Open a bounded enrollment room. |
@@ -52,6 +53,11 @@ returned once and only their digests are stored.
 
 Enrollment also uses an independent 256-bit QR-only secret. That secret is
 mixed into the Noise prologue by the endpoints and is never sent here.
+
+For operator recovery after host credentials have been removed, see
+[`docs/UNINSTALL_CONTRACT.md`](../../docs/UNINSTALL_CONTRACT.md#independent-operator-recovery).
+The operator route must first be deployed; it uses the deployment's existing
+operator secret and can revoke any host at that deployment.
 
 ## Configuration
 

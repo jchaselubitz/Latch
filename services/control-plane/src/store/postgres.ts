@@ -348,6 +348,16 @@ export class PostgresStore implements Store {
          FROM remote_links WHERE host_device_id = $1 OR client_device_id = $1`,
         [deviceId],
       );
+      await client.query(
+        `WITH cancelled AS (
+           UPDATE remote_enrollments SET cancelled_at = $2
+           WHERE host_device_id = $1 AND cancelled_at IS NULL RETURNING room_id
+         )
+         INSERT INTO relay_revocation_outbox (id, room_id, not_after)
+         SELECT 'rev_' || md5(room_id || clock_timestamp()::TEXT || random()::TEXT), room_id,
+                EXTRACT(EPOCH FROM NOW())::BIGINT + 600 FROM cancelled`,
+        [deviceId, revokedAt],
+      );
       await client.query('DELETE FROM push_registrations WHERE device_id = $1', [deviceId]);
       await client.query('COMMIT');
       return toDevice(revoked.rows[0] as Row);
@@ -426,7 +436,7 @@ export class PostgresStore implements Store {
                 EXTRACT(EPOCH FROM NOW())::BIGINT + 600
          FROM remote_links WHERE host_device_id = $1 AND client_device_id = $2`,
         [hostDeviceId, clientDeviceId]);
-      await client.query('DELETE FROM push_registrations WHERE device_id = $1', [clientDeviceId]);
+      // Push registration is controller-scoped, not pairing-scoped.
       await client.query('COMMIT');
       return true;
     } catch (error) {

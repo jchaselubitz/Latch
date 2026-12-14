@@ -229,6 +229,57 @@ final class LatchChatQueueTests: XCTestCase {
         XCTAssertTrue(dispatched.allSatisfy { !$0.hasPrefix("steer") })
     }
 
+    func testHostQueueRefusesADowngradeAndKeepsTheDraft() throws {
+        let store = try store(state: state())
+        let adapter = LatchChatAdapter(store: store)
+        store.draft = "  Run the tests  "
+        let snapshot = adapter.snapshot
+        let drawnComposer = try composer(snapshot)
+        let layout = ChatComposerLayout(draft: store.draft, composer: drawnComposer, turn: snapshot.turnControls)
+        let intent = try XCTUnwrap(layout.submitIntent(for: ChatOutgoingMessage(text: store.draft)))
+        XCTAssertEqual(layout.primaryAction, .queue(.host))
+        var quote = LatchChatQuoteSlot()
+
+        change(store, to: state(canSend: false))
+        XCTAssertEqual(adapter.submit.mode, .queueOnDevice)
+        XCTAssertEqual(adapter.perform(intent, quote: &quote, offeredSubmitMode: drawnComposer.submit.mode), .refused)
+        XCTAssertEqual(store.draft, "  Run the tests  ")
+        XCTAssertTrue(store.waitingMessages.isEmpty)
+        XCTAssertTrue(store.operations.isEmpty)
+        XCTAssertTrue(dispatched.isEmpty)
+
+        change(store, to: state(phase: "idle"))
+        store.receive(.state(.reconnecting(attempt: 1)))
+        XCTAssertEqual(adapter.perform(intent, quote: &quote, offeredSubmitMode: drawnComposer.submit.mode), .refused)
+        XCTAssertEqual(store.draft, "  Run the tests  ")
+        XCTAssertTrue(store.waitingMessages.isEmpty)
+        XCTAssertTrue(dispatched.isEmpty)
+
+        store.receive(.state(.open))
+        XCTAssertEqual(adapter.perform(intent, quote: &quote, offeredSubmitMode: drawnComposer.submit.mode), .performed)
+        XCTAssertEqual(store.draft, "")
+        XCTAssertTrue(store.queuedMessages.isEmpty)
+        XCTAssertEqual(dispatched.map { $0.hasPrefix("send:Run the tests:") }, [true])
+    }
+
+    func testHostQueueDoesNotJoinAnExistingDeviceBacklog() throws {
+        let store = try store(state: state(canSend: false))
+        store.send(text: "first")
+        store.send(text: "second")
+        change(store, to: state())
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["second"])
+        XCTAssertEqual(dispatched.count, 1)
+
+        let adapter = LatchChatAdapter(store: store)
+        store.draft = "third"
+        var quote = LatchChatQuoteSlot()
+        let intent = ChatIntent.queue(ChatOutgoingMessage(text: store.draft))
+        XCTAssertEqual(adapter.perform(intent, quote: &quote, offeredSubmitMode: .queueOnHost), .refused)
+        XCTAssertEqual(store.draft, "third")
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["second"])
+        XCTAssertEqual(dispatched.count, 1)
+    }
+
     func testStopReachesOnlyTheTurnItWasDrawnForAndLeavesDraftAndQueueAlone() throws {
         let store = try store([user("q", "next", .queued, ordinal: 1)], state: state())
         store.draft = "half"
@@ -332,7 +383,6 @@ final class LatchChatQueueTests: XCTestCase {
         XCTAssertEqual(dispatched, ["withdraw:q"])
     }
 
-    #if LATCH_CHATKIT_QUEUE_PROGRESS
     func testRowsCarryWhereTheyWaitAndWhatIsBeingDoneAndSteersAreStatusOnly() throws {
         let store = try store([user("q", "next", .queued, ordinal: 1)], state: state(canSend: false))
         store.send(text: "on the phone")
@@ -355,5 +405,4 @@ final class LatchChatQueueTests: XCTestCase {
         store.receive(.state(.reconnecting(attempt: 1)))
         XCTAssertEqual(adapter.snapshot.pendingSteers.first?.status, .checking)
     }
-    #endif
 }

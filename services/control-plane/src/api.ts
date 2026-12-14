@@ -240,6 +240,18 @@ export function createRouter(dependencies: ApiDependencies): Router {
     return { status: 201, body: { invitation: credential.token, expiresAt } };
   });
 
+  // Independent recovery after the host's account and device credentials are gone.
+  router.post('/v1/operator/hosts/:deviceId/revoke', async (context) => {
+    requireOperator(context);
+    body(context, []);
+    const target = await store.getDevice(context.params.deviceId ?? '');
+    if (!target || target.role !== 'host') throw new HttpError(404, 'not_found', 'no such host');
+    const revoked = await store.revokeDevice(target.id, new Date(now()).toISOString());
+    if (!revoked) throw new HttpError(404, 'not_found', 'no such host');
+    await audit(target.accountId, target.id, 'operator.host_revoke', 'allowed');
+    return { status: 200, body: { deviceId: revoked.id, revoked: true } };
+  });
+
   router.post('/v1/accounts/claim', async (context) => {
     const input = body(context, ['invitation', 'label']);
     const invitation = validate.requiredString(input, 'invitation', /^inv_[0-9a-f]{32}\.[0-9a-f]{64}$/);

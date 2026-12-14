@@ -139,6 +139,13 @@ struct ChatView: View {
                 detail: "This session's connector cannot provide a conversation."
             )
         } else {
+            // Use the submit mode that drew this composer. This also works
+            // with ChatKit versions that omit the destination from the intent.
+            let offeredSubmitMode: ChatSubmitControl.Mode? = if case .composer(let composer) = snapshot.footer {
+                composer.submit.mode
+            } else {
+                nil
+            }
             ConversationScreen(
                 snapshot: snapshot,
                 draft: Binding(get: { store.draft }, set: { store.draft = $0 }),
@@ -147,7 +154,7 @@ struct ChatView: View {
                     set: { quote.stage($0, in: adapter(store).quoteScope) }
                 ),
                 addFile: { store.addAttachment($0, maximumBytes: appModel.attachmentLimit) },
-                perform: { perform($0, on: store) }
+                perform: { perform($0, on: store, offeredSubmitMode: offeredSubmitMode) }
             )
         }
     }
@@ -188,9 +195,11 @@ struct ChatView: View {
         case takeTerminal, openRepository, copyLink, stop
     }
 
-    private func perform(_ intent: ChatIntent, on store: ConversationStore) {
+    private func perform(
+        _ intent: ChatIntent, on store: ConversationStore, offeredSubmitMode: ChatSubmitControl.Mode?
+    ) {
         guard case .hostAction(let id) = intent else {
-            adapter(store).perform(intent, quote: &quote)
+            adapter(store).perform(intent, quote: &quote, offeredSubmitMode: offeredSubmitMode)
             return
         }
         switch MenuAction(rawValue: id) {

@@ -50,6 +50,34 @@ describe('push registration', () => {
 });
 
 describe('attention delivery', () => {
+  it('isolates host unpair and account revocation from a shared phone and its other host', async () => {
+    const apns = new FakeApns();
+    const harness = await startHarness({}, { apns });
+    after(() => harness.close());
+    const { host, client, accountToken } = await enrollPair(harness);
+    const second = await harness.request('POST', '/v1/devices', {
+      token: accountToken,
+      body: { name: 'Other Mac', platform: 'macos', role: 'host', publicKey: 'ef'.repeat(32) },
+    });
+    assert.equal(second.status, 201);
+    const otherToken = second.body.deviceToken;
+    assert.equal((await harness.request('POST', '/v1/pairings', {
+      token: otherToken, body: { clientDeviceId: client.deviceId, permission: 'interact' },
+    })).status, 201);
+    await harness.request('PUT', '/v1/push-registrations', { token: client.token, body: { pushToken: TOKEN } });
+    assert.equal((await harness.request('DELETE', `/v1/pairings/${client.deviceId}`, { token: host.token })).status, 200);
+    assert.equal((await harness.store.getPushRegistration(client.deviceId))?.pushToken, TOKEN);
+    assert.equal((await harness.request('POST', `/v1/devices/${host.deviceId}/revoke`, { token: accountToken, body: {} })).status, 200);
+    assert.equal((await harness.request('GET', '/v1/pairings', { token: client.token })).status, 200);
+    const sent = await harness.request('POST', '/v1/attention', {
+      token: otherToken, body: { clientDeviceId: client.deviceId, eventId: EVENT },
+    });
+    assert.equal(sent.status, 202);
+    assert.equal(sent.body.delivered, true);
+    assert.equal(apns.deliveries.length, 1);
+    assert.equal((await harness.request('POST', `/v1/devices/${host.deviceId}/revoke`, { token: client.token, body: {} })).status, 403);
+  });
+
   it('sends one generic alert per event id, deduplicates, and carries no content', async () => {
     const apns = new FakeApns();
     const harness = await startHarness({}, { apns });
@@ -170,10 +198,10 @@ describe('attention delivery', () => {
     assert.deepEqual(invalid.body, { eventId: EVENT, delivered: false, reason: 'invalid_token' });
     assert.equal(await harness.store.getPushRegistration(client.deviceId), null);
 
-    // Registered again, then unpaired: the registration goes with the pairing.
+    // Unpairing stops this host without deleting the controller registration.
     await harness.request('PUT', '/v1/push-registrations', { token: client.token, body: { pushToken: TOKEN } });
     await harness.request('DELETE', `/v1/pairings/${client.deviceId}`, { token: host.token });
-    assert.equal(await harness.store.getPushRegistration(client.deviceId), null);
+    assert.equal((await harness.store.getPushRegistration(client.deviceId))?.pushToken, TOKEN);
     const afterUnpair = await harness.request('POST', '/v1/attention', {
       token: host.token, body: { clientDeviceId: client.deviceId, eventId: 'a'.repeat(32) },
     });
