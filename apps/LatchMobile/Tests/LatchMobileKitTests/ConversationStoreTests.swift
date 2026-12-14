@@ -103,7 +103,10 @@ final class ConversationStoreTests: XCTestCase {
 
         store.receive(.message(.itemsUpserted(generation: "g", revision: 3, items: [message("three", ordinal: 3, text: "three")])))
         store.receive(.message(.itemsUpserted(generation: "g", revision: 3, items: [message("ignored", ordinal: 4, text: "ignored")])))
-        try await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<200 {
+            if store.items.map(\.id) == ["two", "three"] { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(store.items.map(\.id), ["two", "three"])
 
         store.receive(.message(.historyPage(requestId: "h", items: [message("one", ordinal: 1, text: "one")], hasMoreBefore: false)))
@@ -227,7 +230,10 @@ final class ConversationStoreTests: XCTestCase {
         store.receive(.message(.stateChanged(generation: "g", revision: 3, state: state(canSend: false))))
         XCTAssertTrue(storage.entries.isEmpty, "streaming changes wait for the throttle")
 
-        try await Task.sleep(for: .milliseconds(150))
+        for _ in 0..<200 {
+            if !storage.entries.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(storage.entries.count, 1)
         XCTAssertEqual(storage.entries.first?.upserts.map(\.id), ["m4"])
         XCTAssertEqual(storage.entries.first?.removedIDs, ["m1"])
