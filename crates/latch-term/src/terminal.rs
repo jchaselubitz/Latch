@@ -308,7 +308,9 @@ impl Terminal {
         } else {
             // The backend's own cursor restoration, which reproduces a cursor
             // parked past the last column by redrawing the character that put
-            // it there. That redraw disturbs the pen, so the pen follows it.
+            // it there. It assumes default attributes at entry, and the
+            // redraw disturbs the pen, so reset first and restore it afterward.
+            out.extend_from_slice(b"\x1b[0m");
             out.extend_from_slice(&screen.cursor_state_formatted());
             out.extend_from_slice(&screen.attributes_formatted());
         }

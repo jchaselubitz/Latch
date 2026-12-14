@@ -34,6 +34,20 @@ fn round_trip(case: &Case) -> (ScreenModel, ScreenModel) {
 }
 
 #[test]
+fn snapshot_restores_wide_cursor_at_right_edge_after_alternate_screen() {
+    let mut term = Terminal::new(TerminalConfig::new(Size::new(40, 12)));
+    term.advance(b"\x1b[1;2rAa A0 Aa00 0  0A0a     a aAaa  a   A");
+    term.advance("你好".as_bytes());
+    term.advance(b"\x1b[?1049h\x1b[1m\x1b[?1049h\x1b[?1049l");
+    let restored = replay(&term.snapshot(), term.size());
+    assert_screens_identical(
+        "wide right edge after alternate screen",
+        &term.model(),
+        &restored.model(),
+    );
+}
+
+#[test]
 fn every_case_round_trips_through_its_snapshot() {
     for case in cases() {
         let (before, after) = round_trip(&case);
