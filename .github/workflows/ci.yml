@@ -45,6 +45,9 @@ jobs:
         env:
           LATCH_DICTATIONKIT: "0"
         run: |
+          # Xcode's SwiftPM service does not reliably forward shell environment
+          # variables to local manifests. Use the supported file opt-out too.
+          touch apps/LatchMobile/Dictation/DictationKit.disabled
           xcodebuild build \
             -project apps/LatchMobile/App/LatchMobile.xcodeproj \
             -scheme LatchMobile \

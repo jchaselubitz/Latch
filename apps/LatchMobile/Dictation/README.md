@@ -51,10 +51,11 @@ apps/LatchMobile/Tools/build-dictation.sh -destination 'generic/platform=iOS' \
 
 ## Public build (opt-out)
 
-You need no access. Set `LATCH_DICTATIONKIT=0` and nothing names the private
-repository. This is what CI does:
+You need no access. Xcode's package-resolution service may not forward shell
+environment variables to the manifest, so CI also uses the ignored opt-out file:
 
 ```sh
+touch apps/LatchMobile/Dictation/DictationKit.disabled
 LATCH_DICTATIONKIT=0 xcodebuild -project apps/LatchMobile/App/LatchMobile.xcodeproj \
   -scheme LatchMobile -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
