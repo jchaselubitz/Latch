@@ -205,6 +205,19 @@ pub fn warnings(list: &AttentionList, stats: Option<&StatsReport>, has_owner: bo
     lines
 }
 
+/// Why phone alerts are not reaching the phone, in mode `on` only (W8b):
+/// neither Desktop nor the headless owner is forwarding, or the headless
+/// forwarder cannot (Remote Access off, not enrolled, no usable credential,
+/// control plane failing). `None` when a forwarder delivers or the mode
+/// sends no alerts.
+pub fn push_warning(home: &crate::session::paths::LatchHome) -> Option<String> {
+    if crate::attention::WatchdogMode::read(home) != crate::attention::WatchdogMode::On {
+        return None;
+    }
+    crate::cli::serve::attention::forward::delivery_problem(home, crate::util::unix_secs())
+        .map(|why| format!("warning: phone alerts are not being sent: {why}"))
+}
+
 /// One journal event as a line of `watch`.
 pub fn event(event: &AttentionEvent) -> String {
     let kind = match event.event_type {

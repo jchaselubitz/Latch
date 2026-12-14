@@ -1021,6 +1021,155 @@ fn latch_create_starts_a_headless_owner_that_yields_to_serve_and_exits_with_the_
         .contains("exiting (no sessions)"));
 }
 
+/// A fake control plane on loopback: records each `POST /v1/attention` and
+/// answers 202. One request per connection.
+struct FakeControlPlane {
+    address: std::net::SocketAddr,
+    requests: std::sync::Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl FakeControlPlane {
+    fn start() -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                recorded.lock().unwrap().push((head, json));
+                let reply = r#"{"delivered":true}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        Self { address, requests }
+    }
+
+    fn requests(&self) -> Vec<(String, Value)> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+/// W8b end to end: Desktop closed, only the headless owner `latch create`
+/// starts. A session blocked at a trust prompt opens an incident, the owner
+/// spools one alert for the paired phone and its own forwarder sends exactly
+/// one sealed request to a fake control plane. Linux credential backend (the
+/// `host-credentials.json` of PLAN_LINUX_REMOTE_HOST D3); the macOS backend
+/// waits on the owner's decision.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_blocked_session_with_only_the_headless_owner_sends_exactly_one_sealed_push() {
+    use latch::cli::remote_access;
+    use std::os::unix::fs::OpenOptionsExt;
+    const TOKEN: &str = "w8b_e2e_host_token_0123456789";
+    let _serial = serial();
+    let harness = Harness::new(true);
+    fs::write(
+        harness.home.join("config.toml"),
+        "attention.watchdog = \"on\"\n",
+    )
+    .unwrap();
+    let home = harness.latch_home();
+    remote_access::set_enabled(&home, true).unwrap();
+    remote_access::authorize_enrollment(
+        &home,
+        &format!("enr_{}", "5".repeat(32)),
+        &"ef".repeat(32),
+        "Phone",
+        remote_access::DevicePermission::Interact,
+        &format!("dev_{}", "6".repeat(32)),
+    )
+    .unwrap();
+    let device = remote_access::list_devices(&home).unwrap()[0]
+        .device_id
+        .clone();
+    remote_access::set_notification_key(&home, &device, &"22".repeat(32)).unwrap();
+    let plane = FakeControlPlane::start();
+    let credentials = harness.home.join("remote-access/host-credentials.json");
+    fs::set_permissions(
+        credentials.parent().unwrap(),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&credentials)
+        .unwrap();
+    std::io::Write::write_all(
+        &mut file,
+        json!({
+            "address": format!("http://{}", plane.address),
+            "accountToken": "unused",
+            "deviceID": "dev_host",
+            "deviceToken": TOKEN,
+            "publicKey": "unused",
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    drop(file);
+
+    let id = harness.create_fake_claude();
+    wait_until(
+        || !plane.requests().is_empty(),
+        "the headless owner never forwarded the blocker",
+        Duration::from_secs(30),
+    );
+    // Several more forwarder passes: still exactly one request.
+    thread::sleep(Duration::from_secs(6));
+    let requests = plane.requests();
+    assert_eq!(requests.len(), 1, "exactly one push for one incident");
+    let (head, body) = &requests[0];
+    assert!(head.starts_with("POST /v1/attention "));
+    assert!(head.to_ascii_lowercase().contains(&format!(
+        "authorization: bearer {}",
+        TOKEN.to_ascii_lowercase()
+    )));
+    assert_eq!(body["clientDeviceId"], format!("dev_{}", "6".repeat(32)));
+    assert!(body["incidentId"].as_str().unwrap().starts_with("inc_"));
+    assert!(body["sealed"]
+        .as_str()
+        .is_some_and(|sealed| !sealed.is_empty()));
+    let text = body.to_string();
+    for forbidden in [
+        id.as_str(),
+        "watchdog",
+        "workspace_trust",
+        "needs_input",
+        TOKEN,
+    ] {
+        assert!(!text.contains(forbidden), "request carries {forbidden}");
+    }
+    let log = fs::read_to_string(harness.home.join("watchdog/headless.log")).unwrap();
+    assert!(log.contains("forwarder forwarding"), "{log}");
+    assert!(!log.contains(TOKEN) && !log.contains(TRUST_TEXT));
+    harness.stop(&id);
+}
+
 fn own_cpu() -> Duration {
     // SAFETY: getrusage fills a struct we own.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };

@@ -56,7 +56,7 @@ under one Unix user.
 | `RemoteAccessSupervisor.swift`: `RemoteEnrollmentSupervisor` (`enrollment_pending` → decision; `enrollment_committed` → mirror, receipt equality check → `enrollment_mirrored`) | `host/enroll.rs` |
 | `RemoteAccessSupervisor.swift`: `RemoteGatewaySupervisor` (wait for `gateway_ready`), link `RemoteAccessSupervisor` (`status`, `lease_started` → renew → `lease_extension`; `admission_needed` → `admission`; `shutdown`) | `host/supervise.rs` |
 | `RemoteAccessController.swift`: assignment supervision, `reconcile`, `superviseLink`, `CrashLoopBackoff`, idle and 24 h poll cadence, retaining existing assignments to avoid wasting admissions | `host/service.rs` |
-| `AttentionForwarder.swift` (2 s poll, local→directory id map, ack on success/unknown/permanent refusal, retain on transient failure) | `host/attention.rs`, which calls the `latch` library's spool functions in-process instead of shelling out |
+| `AttentionForwarder.swift` (2 s poll, local→directory id map, ack on success/unknown/permanent refusal, retain on transient failure) | **Delivered by coo:1513.69rs (W8b):** the forwarder itself is `latch::cli::serve::attention::forward::Forwarder` in the `latch` crate, with the single-forwarder lease and a `CredentialSource` trait; `HostCredentialsFile` already reads this plan's `host-credentials.json` (D3). `host/attention.rs` only drives it in-process (see [DECISION_HEADLESS_ATTENTION_FORWARDER.md](DECISION_HEADLESS_ATTENTION_FORWARDER.md)) |
 | `RemoteAccessController.grant/revoke` | `host/admin.rs` |
 | Sleep/power policy | Not ported (not applicable to servers) |
 
@@ -149,7 +149,9 @@ completes enrollment. The phone stays connected only after Phase 3.
      on `lease_started`; answer `admission_needed` with a fresh admission; on
      exit, back off, get a new admission, and restart. Send `shutdown` on stop.
    - **Attention:** forward the spool every 2 s, following the
-     `AttentionForwarder` semantics.
+     `AttentionForwarder` semantics, by running the `latch` crate's
+     `Forwarder` (delivered by W8b, coo:1513.69rs). It takes the same lease
+     as the headless watchdog owner, so the two never both forward.
    - **Pending mirrors:** retry D7 entries.
    - **Status:** write content-free `host-status.json` (gateway state and each
      peer's link status) for `status`.

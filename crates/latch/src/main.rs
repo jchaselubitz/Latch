@@ -719,7 +719,8 @@ enum RemoteAccessCommand {
     RevokeRoot { root_id: String },
     /// List content-free attention events the gateway spooled for paired phones.
     AttentionEvents {
-        /// Emit machine-readable JSON.
+        /// Emit machine-readable JSON. This is the forwarder's read: it also
+        /// claims the single-forwarder lease for the calling process.
         #[arg(long)]
         json: bool,
     },
@@ -1481,7 +1482,13 @@ fn run_command(command: Option<Command>) -> Result<()> {
                     Ok(())
                 }
                 RemoteAccessCommand::AttentionEvents { json } => {
-                    let events = latch::cli::serve::pending_attention_events(&home)?;
+                    // The JSON reader is Desktop's forwarder: reading claims
+                    // the single-forwarder lease for it (W8b).
+                    let events = if json {
+                        latch::cli::serve::attention::forward::desktop_poll(&home)?
+                    } else {
+                        latch::cli::serve::pending_attention_events(&home)?
+                    };
                     if json {
                         print_json(&events)?;
                     } else {

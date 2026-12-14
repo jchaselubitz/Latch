@@ -14,7 +14,7 @@ mod client;
 pub mod destinations;
 pub mod ipc;
 pub mod mcp;
-mod render;
+pub(crate) mod render;
 pub mod service;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -300,6 +300,9 @@ pub fn run(
             }
             let stats = link.call(&Request::Stats).ok();
             for line in render::warnings(&list, stats.as_ref(), link.has_owner()) {
+                say(out, &line)?;
+            }
+            if let Some(line) = render::push_warning(home) {
                 say(out, &line)?;
             }
             Ok(())

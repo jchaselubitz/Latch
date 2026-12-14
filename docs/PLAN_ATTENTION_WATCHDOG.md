@@ -173,7 +173,7 @@ Exit classification (G5): `exit.signal` set → crash unless Latch sent the sign
 
 | Assistant | Route to build | Fallback | Status |
 |---|---|---|---|
-| Dot (OpenAI dots) | MCP Events from the Latch MCP server, reached through OpenAI Secure MCP Tunnel (D6 decided: tunnel, not a Latch-run relay) | email to the dot address; scheduled check | **In scope.** Build in W13 after W2 confirms stage 3. Needs an OpenAI Platform organization and API key in addition to the Dot account. |
+| Dot (OpenAI dots) | MCP Events from the Latch MCP server, reached through OpenAI Secure MCP Tunnel (D6 decided: tunnel, not a Latch-run relay) | scheduled check (read tool, 5-minute minimum); email works only when the user sends it | **In scope.** W2 (2026-12-14) confirmed all four stages live in 3/3 runs, also with the tunnel down; build in W13. Results: `docs/experiments/assistant-delivery/RESULTS.md`. Needs an OpenAI Platform organization and API key in addition to the Dot account. |
 | Grok Bot (xAI) | routine webhook with bearer key, coalesced | Bot email trigger; 5-min scheduled check | **Deferred.** The owner has no Grok Bot account. Not tested, not built. The generic signed webhook (W12) is the base for a later adapter. |
 | Muse (Meta) | none in product (D7 decided) | MCP read tools + Muse scheduled task (documented as a scheduled check) | **Not supported.** W2 may run one optional check of the scheduled-task fallback with the owner's Muse account. Gadget SDK is not used. |
 
@@ -234,7 +234,7 @@ Objective labels W1–W14 and W8b are the follow-up objectives on this mission, 
 | D9 | Stall default (15 min, opt-in) and the 60 s / 5 min thresholds | **Accepted:** keep spec defaults; tune after shadow mode. |
 | D10 | UI languages beyond English for screen rules | **Accepted:** English only at launch; publish the limit. |
 
-Still open: how the headless forwarder obtains the host credential on macOS (W8b writes the decision record and asks the owner).
+Still open: how the headless forwarder obtains the host credential on macOS. W8b wrote the decision record with a recommendation (`docs/DECISION_HEADLESS_ATTENTION_FORWARDER.md`, option B: a narrow forwarding credential Desktop provisions) and built everything else; the macOS backend waits on the owner's answer.
 
 ## 16. Objectives and related work
 
