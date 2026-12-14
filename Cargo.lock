@@ -1319,6 +1319,7 @@ dependencies = [
  "snow",
  "thiserror",
  "tokio",
+ "tokio-native-tls",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
  "yamux",

@@ -25,6 +25,7 @@ sha2.workspace = true
 snow.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-native-tls = "0.3"
 tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 yamux.workspace = true

@@ -87,14 +87,13 @@ impl WssRecordIo {
         let connector = builder
             .build()
             .map_err(|error| LinkError::Io(error.to_string()))?;
-        Self::connect_with(url, admission, Some(Connector::NativeTls(connector)), true).await
+        Self::connect_with(url, admission, Some(connector), true).await
     }
 
     async fn connect_with(
         url: &str,
         admission: &str,
-        #[cfg(feature = "test-ca")] connector: Option<Connector>,
-        #[cfg(not(feature = "test-ca"))] _connector: Option<()>,
+        connector: Option<native_tls::TlsConnector>,
         allow_loopback_ws: bool,
     ) -> Result<(Self, WssControl), LinkError> {
         let mut request = url
@@ -107,10 +106,54 @@ impl WssRecordIo {
             .parse()
             .map_err(|_| LinkError::Configuration("invalid admission header"))?;
         request.headers_mut().insert(AUTHORIZATION, value);
+        // tokio-tungstenite passes bracketed IPv6 literals to native-tls;
+        // OpenSSL expects the bare IP when checking the certificate's IP SAN.
+        // Retain the original request (and Host header) for the HTTP upgrade.
+        if request.uri().scheme_str() == Some("wss")
+            && request
+                .uri()
+                .host()
+                .is_some_and(|host| host.starts_with('[') && host.ends_with(']'))
+        {
+            let host = request
+                .uri()
+                .host()
+                .unwrap()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_owned();
+            let port = request.uri().port_u16().unwrap_or(443);
+            let connection = timeout(RELAY_CONNECT_TIMEOUT, async {
+                let tcp = TcpStream::connect((host.as_str(), port))
+                    .await
+                    .map_err(|error| LinkError::Io(error.to_string()))?;
+                let tls = match connector {
+                    Some(connector) => connector,
+                    None => native_tls::TlsConnector::new()
+                        .map_err(|error| LinkError::Io(error.to_string()))?,
+                };
+                let stream = tokio_native_tls::TlsConnector::from(tls)
+                    .connect(&host, tcp)
+                    .await
+                    .map_err(|error| LinkError::Io(error.to_string()))?;
+                tokio_tungstenite::client_async(request, MaybeTlsStream::NativeTls(stream))
+                    .await
+                    .map_err(|error| LinkError::Io(error.to_string()))
+            })
+            .await
+            .map_err(|_| LinkError::Timeout)??;
+            return Ok(Self::from_socket(connection.0));
+        }
         #[cfg(feature = "test-ca")]
         let connection = timeout(RELAY_CONNECT_TIMEOUT, async {
             if connector.is_some() {
-                connect_async_tls_with_config(request, None, false, connector).await
+                connect_async_tls_with_config(
+                    request,
+                    None,
+                    false,
+                    connector.map(Connector::NativeTls),
+                )
+                .await
             } else {
                 connect_async(request).await
             }
