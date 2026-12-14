@@ -48,6 +48,9 @@ jobs:
           # Xcode's SwiftPM service does not reliably forward shell environment
           # variables to local manifests. Use the supported file opt-out too.
           touch apps/LatchMobile/Dictation/DictationKit.disabled
+          # Xcode prefetches stale pins even when the local package is disabled.
+          # Keep the public pins and drop only the disabled package's graph.
+          python3 -c 'import json, pathlib; p = pathlib.Path("apps/LatchMobile/App/LatchMobile.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"); data = json.loads(p.read_text()); data["pins"] = [pin for pin in data["pins"] if pin["identity"] not in ("dictationkit", "fluidaudio")]; p.write_text(json.dumps(data, indent=2) + "\n")'
           xcodebuild build \
             -project apps/LatchMobile/App/LatchMobile.xcodeproj \
             -scheme LatchMobile \
