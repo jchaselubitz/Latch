@@ -1,0 +1,63 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "rate-limit-short",
+  "description": "A rate limit that resets within 5 minutes records retryAt and stays status only.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 1000,
+      "observe": {
+        "source": "screen",
+        "key": "codex.rate_limit",
+        "category": "rate_limited",
+        "kind": "rate_limit",
+        "retryAfterSeconds": 120,
+        "screen": "r1"
+      }
+    },
+    {
+      "at": 60000,
+      "tick": true
+    },
+    {
+      "at": 125000,
+      "clear": {
+        "source": "screen",
+        "key": "codex.rate_limit"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "rate_limited",
+        "urgency": "waiting",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "rate_limited",
+        "urgency": "waiting",
+        "revision": 2,
+        "at": 125000
+      }
+    ],
+    "alerts": [],
+    "final": {
+      "A": {
+        "status": "resolved",
+        "resolution": "resumed",
+        "retryAt": 121000,
+        "summaryCode": "rate_limit_waiting"
+      }
+    }
+  },
+  "mode": "on"
+}

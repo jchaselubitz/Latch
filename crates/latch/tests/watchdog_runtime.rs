@@ -531,6 +531,44 @@ fn an_owner_restart_rechecks_and_reports_the_same_prompt_again() {
     second.stop();
 }
 
+/// `latch stop` tells the owner before it signals the session, so the
+/// incident engine can tell a stop requested through Latch from a crash.
+#[test]
+fn a_stop_through_latch_is_announced_before_the_exit() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    let id = harness.create_fake_claude();
+    stream
+        .wait(Duration::from_secs(6), observed(&id, TRUST_RULE))
+        .expect("observed");
+    // Created with the watchdog off so no headless owner competes for the
+    // owner socket; `latch stop` sends its notice only when it is on.
+    fs::write(
+        harness.home.join("config.toml"),
+        "attention.watchdog = \"shadow\"\n",
+    )
+    .unwrap();
+    assert_success(&harness.command().args(["stop", &id]).output().unwrap());
+    stream
+        .wait(Duration::from_secs(10), |event| {
+            event.session == id && matches!(event.change, WatchChange::Exited { .. })
+        })
+        .expect("the exit is observed");
+    let changes: Vec<&WatchChange> = stream.for_session(&id).collect();
+    let stop = changes
+        .iter()
+        .position(|change| matches!(change, WatchChange::StopRequested))
+        .expect("a stop notice");
+    let exit = changes
+        .iter()
+        .position(|change| matches!(change, WatchChange::Exited { .. }))
+        .unwrap();
+    assert!(stop < exit, "{changes:#?}");
+    runtime.stop();
+}
+
 /// A daemon that stops answering (here: stopped with SIGSTOP) makes the
 /// session `unknown` after a request deadline. Nothing is cleared or newly
 /// observed while it is unknown, and observation resumes when it answers.

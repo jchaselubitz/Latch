@@ -187,6 +187,7 @@ fn log_line(event: &WatchEvent) -> String {
         WatchChange::Phase { phase } => format!("phase {phase:?}"),
         WatchChange::Foreground { agent } => format!("foreground {agent:?}"),
         WatchChange::Exited { status, signal } => format!("exited {status:?} {signal:?}"),
+        WatchChange::StopRequested => "stop requested".to_owned(),
         WatchChange::Unwatched { reason } => format!("unwatched {reason:?}"),
     };
     format!("latch watchdog: {} #{} {detail}", event.session, event.seq)
@@ -216,6 +217,7 @@ fn apply(view: &mut SessionView, change: &WatchChange) {
         WatchChange::Phase { phase } => view.phase = Some(*phase),
         WatchChange::Foreground { .. }
         | WatchChange::Exited { .. }
+        | WatchChange::StopRequested
         | WatchChange::Unwatched { .. } => {}
     }
 }
@@ -271,11 +273,12 @@ impl Runtime {
             if let Some(listener) = super::owner::bind_creation_socket(&shared.config.home) {
                 let wake = handle.wake.clone();
                 let stopping = stopping.clone();
+                let notices = shared.clone();
                 threads.push(
                     std::thread::Builder::new()
                         .name("latch-watchdog-notices".into())
                         .stack_size(WORKER_STACK)
-                        .spawn(move || listen(listener, wake, stopping))?,
+                        .spawn(move || listen(listener, wake, stopping, notices))?,
                 );
             }
         }
@@ -549,10 +552,16 @@ fn sorted_views(state: &State) -> Vec<SessionView> {
     views
 }
 
-/// Receives creation notices: one session id per datagram. The id only
+/// Receives notices, one per datagram: a session id when `latch` created
+/// the session, or `stop <id>` when Latch is about to stop it. The id only
 /// says where to look; nothing is trusted until the session's own kernel
-/// answers.
-fn listen(socket: UnixDatagram, wake: mpsc::Sender<String>, stopping: Arc<AtomicBool>) {
+/// answers, and a stop notice only marks the next exit as intentional.
+fn listen(
+    socket: UnixDatagram,
+    wake: mpsc::Sender<String>,
+    stopping: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+) {
     let _ = socket.set_read_timeout(Some(Duration::from_secs(1)));
     let mut buffer = [0u8; 128];
     while !stopping.load(Ordering::Acquire) {
@@ -562,6 +571,12 @@ fn listen(socket: UnixDatagram, wake: mpsc::Sender<String>, stopping: Arc<Atomic
         let Ok(text) = std::str::from_utf8(&buffer[..length]) else {
             continue;
         };
+        if let Some(stopped) = text.trim().strip_prefix(super::owner::STOP_NOTICE_PREFIX) {
+            if let Ok(id) = SessionId::parse(stopped) {
+                shared.emit(id.as_str(), WatchChange::StopRequested);
+            }
+            continue;
+        }
         if let Ok(id) = SessionId::parse(text.trim()) {
             if wake.send(id.as_str().to_owned()).is_err() {
                 return;

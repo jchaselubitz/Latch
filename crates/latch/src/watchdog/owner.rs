@@ -26,15 +26,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 
-use super::runtime::{creation_socket, Runtime, RuntimeConfig};
+use super::runtime::{creation_socket, Runtime, RuntimeConfig, RuntimeHandle};
 use super::structured::HubSource;
 use crate::conversation::ConversationHub;
 use crate::session::paths::{LatchHome, SessionId, DIR_MODE, FILE_MODE, SESSION_ID_ENV};
 
 /// The `latch` subcommand that runs the headless owner.
 pub const HEADLESS_COMMAND: &str = "__watchdog-owner";
-/// Config key: `off` turns the watchdog and the headless owner off.
-pub const CONFIG_KEY: &str = "attention.watchdog";
+/// Config key: `off` turns the watchdog, the incident engine and the
+/// headless owner off; `shadow` (the default) records incidents without
+/// notifying; `on` also notifies. See [`crate::attention::WatchdogMode`].
+pub const CONFIG_KEY: &str = crate::attention::config::MODE_KEY;
 /// The headless owner leaves after no session has run for this long.
 pub const EMPTY_EXIT_AFTER: Duration = Duration::from_secs(10);
 /// A new headless owner waits this long for its first session.
@@ -70,10 +72,7 @@ fn lock_path(home: &LatchHome) -> PathBuf {
 
 /// Whether the owner turned the watchdog off (`attention.watchdog = "off"`).
 pub fn enabled(home: &LatchHome) -> bool {
-    !matches!(
-        crate::cli::manage::config_value(home, CONFIG_KEY),
-        Ok(Some(value)) if value.trim() == "off"
-    )
+    crate::attention::WatchdogMode::read(home).records()
 }
 
 fn ensure_dir(home: &LatchHome) -> std::io::Result<PathBuf> {
@@ -91,6 +90,24 @@ pub fn notify_created(home: &LatchHome, id: &SessionId) {
     };
     let _ = socket.set_nonblocking(true);
     let _ = socket.send_to(id.as_str().as_bytes(), creation_socket(home));
+}
+
+/// Datagram prefix of a stop notice: `stop <session id>`.
+pub(crate) const STOP_NOTICE_PREFIX: &str = "stop ";
+
+/// Tells a running owner that Latch is about to stop `id`, so the exit that
+/// follows counts as intentional rather than a crash. Best effort and
+/// non-blocking, like [`notify_created`].
+pub fn notify_stop(home: &LatchHome, id: &SessionId) {
+    if !enabled(home) {
+        return;
+    }
+    let Ok(socket) = UnixDatagram::unbound() else {
+        return;
+    };
+    let _ = socket.set_nonblocking(true);
+    let notice = format!("{STOP_NOTICE_PREFIX}{}", id.as_str());
+    let _ = socket.send_to(notice.as_bytes(), creation_socket(home));
 }
 
 pub(crate) fn bind_creation_socket(home: &LatchHome) -> Option<UnixDatagram> {
@@ -217,12 +234,58 @@ pub(crate) fn acquire_hub(
     }
 }
 
-/// Starts the watchdog inside a gateway owner that already holds the Hub.
-/// Returns `None` when the owner turned it off.
+/// The watchdog as a gateway owner runs it: the observation runtime and the
+/// incident engine fed by it. Stopping (or dropping) it stops the engine
+/// first, so the runtime's own shutdown is never mistaken for blockers
+/// clearing.
+pub struct OwnerWatchdog {
+    attention: Option<crate::attention::Running>,
+    runtime: Option<Runtime>,
+}
+
+impl OwnerWatchdog {
+    /// The runtime's handle.
+    pub fn handle(&self) -> RuntimeHandle {
+        self.runtime.as_ref().expect("runtime runs").handle()
+    }
+
+    /// The incident engine, unless its store could not be opened.
+    pub fn attention(&self) -> Option<crate::attention::Attention> {
+        self.attention
+            .as_ref()
+            .map(crate::attention::Running::attention)
+    }
+
+    /// Stops the engine, then the runtime.
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(attention) = self.attention.take() {
+            attention.stop();
+        }
+        if let Some(runtime) = self.runtime.take() {
+            runtime.stop();
+        }
+    }
+}
+
+impl Drop for OwnerWatchdog {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Starts the watchdog inside a gateway owner that already holds the Hub:
+/// the runtime, then the incident engine on `~/.latch/attention/` (the
+/// startup pruning pass runs here). Returns `None` when the owner turned it
+/// off (`attention.watchdog = "off"`): then nothing runs and nothing is
+/// written.
 pub(crate) fn start_in_owner(
     home: &LatchHome,
     hub: &ConversationHub,
-) -> anyhow::Result<Option<Runtime>> {
+) -> anyhow::Result<Option<OwnerWatchdog>> {
     if !enabled(home) {
         return Ok(None);
     }
@@ -232,7 +295,40 @@ pub(crate) fn start_in_owner(
     ));
     let mut config = RuntimeConfig::new(home.clone());
     config.log = true;
-    Runtime::start(config, Some(source)).map(Some)
+    let runtime = Runtime::start(config, Some(source))?;
+    let attention = match crate::attention::start(home, Arc::new(runtime.handle())) {
+        Ok(attention) => {
+            // Explicit watches are stored with the preferences; the runtime
+            // holds them in memory only.
+            if let Some(running) = attention.as_ref() {
+                for watch in running.attention().preferences().explicit_watches {
+                    let agent = match watch.agent {
+                        crate::attention::contract::AttentionWatchAgent::Claude => {
+                            super::rules::Agent::ClaudeCode
+                        }
+                        crate::attention::contract::AttentionWatchAgent::Codex => {
+                            super::rules::Agent::Codex
+                        }
+                    };
+                    runtime
+                        .handle()
+                        .set_watch(&watch.session_ref, super::WatchSetting::Agent(agent));
+                }
+            }
+            attention
+        }
+        Err(error) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "latch attention: incident engine not started: {error}"
+            );
+            None
+        }
+    };
+    Ok(Some(OwnerWatchdog {
+        attention,
+        runtime: Some(runtime),
+    }))
 }
 
 /// Runs the headless owner until no session has run for
@@ -269,7 +365,7 @@ pub fn run_headless(home: LatchHome) -> anyhow::Result<()> {
             crate::cli::serve::attention::AttentionWatcher::new(home.clone(), hub.clone());
         tokio::spawn(attention.run());
         let watchdog = start_in_owner(&home, &hub)?;
-        let handle = watchdog.as_ref().map(Runtime::handle);
+        let handle = watchdog.as_ref().map(OwnerWatchdog::handle);
         let (grace, empty_after) = idle_timings();
         let started = Instant::now();
         let mut empty_since: Option<Instant> = None;

@@ -1,0 +1,73 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "stall-superseded",
+  "description": "An actionable incident supersedes an open stall advisory, and a stall cannot open while one is open.",
+  "stall": {
+    "enabled": true,
+    "afterSeconds": 900
+  },
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 900000,
+      "tick": true
+    },
+    {
+      "at": 910000,
+      "observe": {
+        "source": "structured",
+        "key": "req1",
+        "category": "needs_input",
+        "kind": "permission"
+      }
+    },
+    {
+      "at": 3000000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "possibly_stalled",
+        "urgency": "advisory",
+        "revision": 1,
+        "at": 900000
+      },
+      {
+        "type": "opened",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 910000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "possibly_stalled",
+        "urgency": "advisory",
+        "revision": 2,
+        "at": 910000
+      }
+    ],
+    "alerts": [
+      "A",
+      "B"
+    ],
+    "final": {
+      "A": {
+        "resolution": "superseded"
+      },
+      "B": {
+        "status": "open"
+      }
+    }
+  },
+  "mode": "on"
+}

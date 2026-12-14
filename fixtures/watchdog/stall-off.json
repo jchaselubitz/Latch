@@ -1,0 +1,24 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "stall-off",
+  "description": "With the advisory off (the default) the same silence opens nothing.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 900000,
+      "tick": true
+    },
+    {
+      "at": 7200000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [],
+    "alerts": []
+  },
+  "mode": "on"
+}

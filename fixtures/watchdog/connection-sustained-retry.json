@@ -1,0 +1,97 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "connection-sustained-retry",
+  "description": "A retry loop still unresolved after 60 s becomes alertable once; recovery resolves it.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 1000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.api_retry",
+        "category": "connection_problem",
+        "kind": "retrying",
+        "retryAfterSeconds": 4
+      }
+    },
+    {
+      "at": 30000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.api_retry",
+        "category": "connection_problem",
+        "kind": "retrying",
+        "retryAfterSeconds": 8,
+        "screen": "h2"
+      }
+    },
+    {
+      "at": 60000,
+      "tick": true
+    },
+    {
+      "at": 61000,
+      "tick": true
+    },
+    {
+      "at": 75000,
+      "tick": true
+    },
+    {
+      "at": 90000,
+      "clear": {
+        "source": "screen",
+        "key": "claude.api_retry"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "waiting",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "waiting",
+        "revision": 2,
+        "at": 30000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 61000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "action_required",
+        "revision": 4,
+        "at": 90000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "status": "resolved",
+        "resolution": "resumed"
+      }
+    }
+  },
+  "mode": "on"
+}

@@ -1,7 +1,8 @@
 # Decision: a passive watchdog finds blockers the agent cannot report
 
-**Status:** decided; the screen rules and the observation runtime are
-implemented (`crates/latch/src/watchdog/`), incidents are not yet.
+**Status:** decided; the screen rules, the observation runtime
+(`crates/latch/src/watchdog/`) and the incident engine
+(`crates/latch/src/attention/`) are implemented.
 **Date:** 2026-12-14
 **Mission:** coo:1513.yz0n
 **Scope:** session observation for attention incidents. Storage and contracts
@@ -54,8 +55,13 @@ otherwise have no owner unless Desktop runs with Remote Access on.
 - Every session creation (`engine::create`) sends the session id in one
   datagram to `~/.latch/watchdog/owner.sock`, so watching starts at creation;
   the runtime also rescans every 10 s.
-- `attention.watchdog = "off"` in `~/.latch/config.toml` turns the runtime and
-  the headless owner off.
+- `latch stop` (`engine::stop`) sends `stop <session id>` on the same socket
+  before it signals the session, so an exit Latch asked for is never reported
+  as a crash.
+- `attention.watchdog` in `~/.latch/config.toml`: `off` turns the runtime, the
+  incident engine and the headless owner off and writes nothing; `shadow`
+  (the default) records incidents without notifying; `on` also offers each
+  incident's first alertable moment to notifiers.
 
 ## latchd foreground field (D2, accepted)
 
@@ -87,7 +93,12 @@ with [`PLAN_LINUX_REMOTE_HOST.md`](PLAN_LINUX_REMOTE_HOST.md).
 | Possibly stalled advisory | off; 15 minutes when the owner turns it on |
 
 Tune them after running in shadow mode, where incidents are recorded and nothing
-is notified.
+is notified. They are `attention::Timing` fields. Urgency carries
+alertability: a connection retry or a short rate limit opens at once as
+`waiting` (status only) and is escalated to `action_required` by an `updated`
+revision when its threshold passes; retries exhausted, a rate limit with no
+reset time, and every other category open alertable. The timeline fixtures in
+`fixtures/watchdog/` pin each threshold on a fake clock.
 
 ## Language (D10, accepted)
 

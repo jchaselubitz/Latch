@@ -1,0 +1,33 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "idle-shell",
+  "description": "An idle shell never stalls: no confirmed work, whatever the silence.",
+  "stall": {
+    "enabled": true,
+    "afterSeconds": 900
+  },
+  "steps": [
+    {
+      "at": 0,
+      "watching": "limited"
+    },
+    {
+      "at": 0,
+      "session": "ses_b2",
+      "phase": "idle"
+    },
+    {
+      "at": 3600000,
+      "tick": true
+    },
+    {
+      "at": 7200000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [],
+    "alerts": []
+  },
+  "mode": "on"
+}

@@ -1,0 +1,63 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "sign-in-expired-login",
+  "description": "An expired login opens a sign-in incident at once and resolves when the login screen clears.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "idle"
+    },
+    {
+      "at": 2000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.login_required",
+        "category": "sign_in_required",
+        "kind": "sign_in",
+        "screen": "l1"
+      }
+    },
+    {
+      "at": 300000,
+      "tick": true
+    },
+    {
+      "at": 400000,
+      "clear": {
+        "source": "screen",
+        "key": "claude.login_required"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "sign_in_required",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 2000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "sign_in_required",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 400000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "status": "resolved",
+        "resolution": "answered",
+        "suggestedAction": "sign_in"
+      }
+    }
+  },
+  "mode": "on"
+}

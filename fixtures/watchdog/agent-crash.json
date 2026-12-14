@@ -1,0 +1,99 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "agent-crash",
+  "description": "A signal during work is a crash: after the exit grace it opens agent_stopped once; other incidents resolve as session_exited.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 2000,
+      "observe": {
+        "source": "structured",
+        "key": "req1",
+        "category": "needs_input",
+        "kind": "permission"
+      }
+    },
+    {
+      "at": 3000,
+      "phase": "working"
+    },
+    {
+      "at": 5000,
+      "exited": {
+        "signal": 9
+      }
+    },
+    {
+      "at": 5001,
+      "clear": {
+        "source": "structured",
+        "key": "req1",
+        "reason": "session_exited"
+      }
+    },
+    {
+      "at": 5002,
+      "unwatched": "exited"
+    },
+    {
+      "at": 6000,
+      "tick": true
+    },
+    {
+      "at": 7000,
+      "tick": true
+    },
+    {
+      "at": 60000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 2000
+      },
+      {
+        "type": "resolved",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 5000
+      },
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "agent_stopped",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 7000,
+        "occurredAt": 5000
+      }
+    ],
+    "alerts": [
+      "B",
+      "A"
+    ],
+    "final": {
+      "A": {
+        "status": "open",
+        "kind": "crashed",
+        "summaryCode": "agent_exited_unexpectedly"
+      },
+      "B": {
+        "status": "resolved",
+        "resolution": "session_exited"
+      }
+    }
+  },
+  "mode": "on"
+}

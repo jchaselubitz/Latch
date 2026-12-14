@@ -1,0 +1,125 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "permission-request-replaced",
+  "description": "A new request while the screen still shows the old prompt is a new blocker: the first resolves as answered and a second incident opens.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 1000,
+      "observe": {
+        "source": "structured",
+        "key": "req1",
+        "category": "needs_input",
+        "kind": "permission"
+      }
+    },
+    {
+      "at": 1500,
+      "observe": {
+        "source": "screen",
+        "key": "claude.permission",
+        "category": "needs_input",
+        "kind": "permission",
+        "screen": "h1"
+      }
+    },
+    {
+      "at": 5000,
+      "clear": {
+        "source": "structured",
+        "key": "req1"
+      }
+    },
+    {
+      "at": 5100,
+      "observe": {
+        "source": "structured",
+        "key": "req2",
+        "category": "needs_input",
+        "kind": "permission"
+      }
+    },
+    {
+      "at": 9000,
+      "clear": {
+        "source": "structured",
+        "key": "req2"
+      }
+    },
+    {
+      "at": 9000,
+      "clear": {
+        "source": "screen",
+        "key": "claude.permission"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 1500
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 5000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 4,
+        "at": 5100
+      },
+      {
+        "type": "opened",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 5100
+      },
+      {
+        "type": "updated",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 9000
+      },
+      {
+        "type": "resolved",
+        "incident": "B",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 9000
+      }
+    ],
+    "alerts": [
+      "A",
+      "B"
+    ]
+  },
+  "mode": "on"
+}

@@ -202,6 +202,9 @@ pub enum WatchChange {
         #[serde(skip_serializing_if = "Option::is_none")]
         signal: Option<i32>,
     },
+    /// `latch stop` (or another Latch caller) asked the session to stop.
+    /// An exit shortly after it is intentional, not a crash.
+    StopRequested,
     /// Coverage changed.
     Coverage {
         /// The new coverage.

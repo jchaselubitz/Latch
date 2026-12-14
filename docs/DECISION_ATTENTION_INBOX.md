@@ -1,6 +1,8 @@
 # Decision: the attention inbox keeps a derived local incident log
 
-**Status:** decided, contracts only. No store, route or command exists yet.
+**Status:** decided. The contracts and the store with its incident engine
+are implemented (`crates/latch/src/attention/`); no route or command exists
+yet.
 **Date:** 2026-12-14
 **Mission:** coo:1513.yz0n
 **Scope:** `schemas/attention/v1/`, the future `~/.latch/attention/` store and
@@ -62,6 +64,28 @@ The numbers are plan defaults to tune, not product requirements.
   incidents, outboxes and cursors and starts a new store epoch.
 - The store stays entirely inside `~/.latch/attention/` (directory `0700`,
   files `0600`), so removing Latch needs no special case.
+
+### How D4 is implemented
+
+- The gateway owner (`latch serve` or the headless owner) starts the engine
+  next to the watchdog runtime (`watchdog::owner::start_in_owner`) unless
+  `attention.watchdog = "off"`; it is the only writer.
+- `state.json` is the commit point: a change is written there with the
+  events it produced listed as pending, then appended to `events.jsonl`.
+  Opening the store appends a pending event the journal lacks, drops a torn
+  final line, and deletes a temporary file a crash left before its rename.
+  An unreadable `state.json`, or a journal that is lost or corrupt in the
+  middle, starts a new store epoch, so every reader resyncs.
+- Blocker keys (rule ids, Hub request ids) are kept only as digests in the
+  occurrence counters; incidents and journal lines are contract records.
+- Pruning keeps an event past the age bound while an `active` or `failing`
+  destination's outbox cursor has not passed it; the 5,000-event count is a
+  hard cap. A reader whose cursor is before any removed event gets a gap.
+- `clear_history` also answers older cursors with a gap, because the events
+  it removed may include the `resolved` of an incident a reader holds open.
+- An `agent_stopped` incident of a session that ended stays open as its
+  terminal state and resolves as `expired` after 24 hours; every other open
+  incident of an ending session resolves as `session_exited`.
 
 ## Completion alerts (D3, accepted 2026-12-14)
 

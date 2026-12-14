@@ -1,0 +1,58 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "rate-limit-manual",
+  "description": "A limit with no reset time asks for a decision: manual action, alertable at once.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 1000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.rate_limit",
+        "category": "rate_limited",
+        "kind": "rate_limit",
+        "screen": "r4"
+      }
+    },
+    {
+      "at": 9000,
+      "clear": {
+        "source": "screen",
+        "key": "claude.rate_limit"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "rate_limited",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "rate_limited",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 9000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "summaryCode": "rate_limit_action_required",
+        "humanAction": true
+      }
+    }
+  },
+  "mode": "on"
+}

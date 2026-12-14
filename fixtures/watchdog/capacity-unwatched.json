@@ -1,0 +1,124 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "capacity-unwatched",
+  "description": "A session left unwatched for capacity freezes its incident as unknown (never resolved); watched again, its evidence is rechecked.",
+  "steps": [
+    {
+      "at": 1000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.workspace_trust",
+        "category": "needs_input",
+        "kind": "workspace_trust",
+        "screen": "t1"
+      }
+    },
+    {
+      "at": 2000,
+      "unwatched": "capacity"
+    },
+    {
+      "at": 2000,
+      "clear": {
+        "source": "screen",
+        "key": "claude.workspace_trust",
+        "reason": "unwatched"
+      }
+    },
+    {
+      "at": 60000,
+      "tick": true
+    },
+    {
+      "at": 70000,
+      "watching": "full"
+    },
+    {
+      "at": 71000,
+      "observe": {
+        "source": "screen",
+        "key": "claude.workspace_trust",
+        "category": "needs_input",
+        "kind": "workspace_trust",
+        "screen": "t1"
+      }
+    },
+    {
+      "at": 71000,
+      "runtime": {
+        "views": [
+          {
+            "evidence": [
+              {
+                "source": "screen",
+                "key": "claude.workspace_trust",
+                "category": "needs_input",
+                "kind": "workspace_trust",
+                "screen": "t1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "at": 90000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 1000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 2000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 3,
+        "at": 2000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 4,
+        "at": 70000
+      },
+      {
+        "type": "updated",
+        "incident": "A",
+        "category": "needs_input",
+        "urgency": "action_required",
+        "revision": 5,
+        "at": 90000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "status": "open",
+        "coverage": "full",
+        "observation": "live"
+      }
+    }
+  },
+  "mode": "on"
+}

@@ -1,0 +1,62 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "stall-on",
+  "description": "With the advisory on, confirmed work with no progress for 15 minutes opens possibly_stalled; progress resolves it.",
+  "stall": {
+    "enabled": true,
+    "afterSeconds": 900
+  },
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 600000,
+      "tick": true
+    },
+    {
+      "at": 899000,
+      "tick": true
+    },
+    {
+      "at": 900000,
+      "tick": true
+    },
+    {
+      "at": 950000,
+      "phase": "idle"
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "possibly_stalled",
+        "urgency": "advisory",
+        "revision": 1,
+        "at": 900000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "possibly_stalled",
+        "urgency": "advisory",
+        "revision": 2,
+        "at": 950000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "kind": "no_progress",
+        "resolution": "resumed",
+        "humanAction": false
+      }
+    }
+  },
+  "mode": "on"
+}

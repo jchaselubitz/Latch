@@ -1,0 +1,47 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "agent-user-stop",
+  "description": "A stop requested through Latch is not a crash, whether its notice arrives before the exit or within the grace after it.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 0,
+      "session": "ses_b2",
+      "phase": "working"
+    },
+    {
+      "at": 4000,
+      "stopRequested": true
+    },
+    {
+      "at": 4500,
+      "exited": {
+        "signal": 15
+      }
+    },
+    {
+      "at": 4500,
+      "session": "ses_b2",
+      "exited": {
+        "signal": 15
+      }
+    },
+    {
+      "at": 5000,
+      "session": "ses_b2",
+      "stopRequested": true
+    },
+    {
+      "at": 20000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [],
+    "alerts": []
+  },
+  "mode": "on"
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "quoted-prompt",
+  "description": "A prompt quoted in assistant output yields no evidence (the screen rules reject it), so nothing opens even with the stall advisory on, as long as work progresses.",
+  "stall": {
+    "enabled": true,
+    "afterSeconds": 900
+  },
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 300000,
+      "phase": "idle"
+    },
+    {
+      "at": 2000000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [],
+    "alerts": []
+  },
+  "mode": "on"
+}

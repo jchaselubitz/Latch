@@ -452,6 +452,8 @@ pub fn stop(request: StopRequest<'_>) -> Result<SessionState> {
     if info.state == SessionState::Exited {
         return Ok(SessionState::Exited);
     }
+    // The watchdog must not report this exit as a crash.
+    crate::watchdog::owner::notify_stop(request.home, request.id);
     let signal = if request.force {
         libc::SIGKILL
     } else {
