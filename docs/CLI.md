@@ -105,7 +105,19 @@ latch attention prefs get
 latch attention prefs set [--mute-category C] [--unmute-category C] [--stall on|off] [--stall-after SECONDS] [--file PATH|-]
 latch attention watch-session SESSION --agent claude|codex   # or --off
 latch attention clear (--history | --all) [--yes]
+latch attention destinations list | show ID | pause ID | resume ID | revoke ID
+latch attention destinations add --kind mcp [--observe] [--manage] (--all-sessions | --session SESSION...)
+latch mcp --destination ID                # MCP server on stdio for an assistant
 ```
+
+`destinations add --kind mcp` creates the record an MCP client acts as and
+prints its bearer token once. `latch mcp` and the loopback MCP endpoint
+(`attention.mcp_http_port`) are described in
+[Attention for assistants](INTEGRATIONS.md#attention-for-assistants-mcp).
+Under `--json`, `add` prints `latch.attention.destination-created/1`
+(`destination`, `token`), `list` prints `latch.attention.destinations/1` and
+`show`, `pause`, `resume` and `revoke` print `latch.attention.destination/1`;
+each `destination` is valid against `attention-destination.schema.json`.
 
 `list` prints one row per incident (reason, how long it has waited, what to\ndo), then warnings for missing coverage, full capacity or a missing owner:
 
@@ -144,7 +156,8 @@ snapshot". `--timeout` ends the watch after that many seconds.
 Exit status is 0 on success, 2 for a usage error (`usage`,
 `confirmation_required`) and 1 for anything else. Error codes include
 `not_found`, `already_resolved`, `invalid_request`, `invalid_cursor`,
-`store_error`, `watchdog_off` and `owner_unavailable`.
+`store_error`, `watchdog_off`, `owner_unavailable`, `destination_not_found` and
+`destination_revoked`.
 
 ### Where the commands read
 

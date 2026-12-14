@@ -25,8 +25,8 @@ use tokio::task::JoinHandle;
 
 use super::service::{Service, ServiceError};
 use crate::attention::contract::{
-    AttentionCategory, AttentionNoteCode, AttentionPreferences, AttentionStatus, AttentionUrgency,
-    AttentionWatchAgent,
+    AttentionActorKind, AttentionCategory, AttentionDestinationState, AttentionNoteCode,
+    AttentionPreferences, AttentionStatus, AttentionUrgency, AttentionWatchAgent,
 };
 use crate::attention::ListFilter;
 use crate::cli::json::AttentionClearScope;
@@ -120,6 +120,9 @@ pub enum Request {
         /// Who; the terminal's person when absent.
         #[serde(default)]
         actor_ref: Option<String>,
+        /// A person (the default) or an agent such as an MCP client.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor_kind: Option<AttentionActorKind>,
     },
     /// The stored preferences.
     Prefs,
@@ -150,6 +153,28 @@ pub enum Request {
     },
     /// Bounds and use.
     Stats,
+    /// Every destination record.
+    Destinations,
+    /// Creates an MCP client destination and mints its bearer token.
+    #[serde(rename_all = "camelCase")]
+    AddMcpDestination {
+        /// `observeIncidents`.
+        observe: bool,
+        /// `manageIncidents`.
+        manage: bool,
+        /// Every session, present and future.
+        all_sessions: bool,
+        /// Only these sessions.
+        #[serde(default)]
+        sessions: Vec<String>,
+    },
+    /// Pauses, resumes or revokes a destination.
+    SetDestinationState {
+        /// Destination id.
+        id: String,
+        /// The new state.
+        state: AttentionDestinationState,
+    },
 }
 
 /// A failed request, as it crosses the socket.
@@ -197,9 +222,10 @@ pub fn execute(service: &Service, request: &Request) -> Result<Value, ServiceErr
             id,
             note,
             actor_ref,
+            actor_kind,
         } => json(service.acknowledge(
             id,
-            crate::attention::contract::AttentionActorKind::Person,
+            actor_kind.unwrap_or(AttentionActorKind::Person),
             actor_ref.as_deref().unwrap_or(super::service::LOCAL_ACTOR),
             *note,
         )?),
@@ -209,6 +235,16 @@ pub fn execute(service: &Service, request: &Request) -> Result<Value, ServiceErr
         Request::Watch { session, agent } => json(service.watch_session(session, *agent)?),
         Request::Clear { scope } => json(service.clear(*scope)?),
         Request::Stats => json(service.stats()),
+        Request::Destinations => json(service.destinations()),
+        Request::AddMcpDestination {
+            observe,
+            manage,
+            all_sessions,
+            sessions,
+        } => json(service.add_mcp_destination(*observe, *manage, *all_sessions, sessions)?),
+        Request::SetDestinationState { id, state } => {
+            json(service.set_destination_state(id, *state)?)
+        }
     })
 }
 

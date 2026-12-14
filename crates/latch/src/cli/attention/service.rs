@@ -50,6 +50,12 @@ pub enum ServiceError {
     /// The store could not be written.
     #[error("attention store: {0}")]
     Store(String),
+    /// No destination has that id.
+    #[error("no destination {0}")]
+    NoDestination(String),
+    /// The destination was revoked; a revoked destination never changes again.
+    #[error("destination {0} is revoked")]
+    DestinationRevoked(String),
 }
 
 impl ServiceError {
@@ -61,6 +67,8 @@ impl ServiceError {
             Self::Invalid(_) => "invalid_request",
             Self::InvalidCursor => "invalid_cursor",
             Self::Store(_) => "store_error",
+            Self::NoDestination(_) => "destination_not_found",
+            Self::DestinationRevoked(_) => "destination_revoked",
         }
     }
 }
@@ -71,9 +79,11 @@ impl From<EngineError> for ServiceError {
             EngineError::NotOpen(id) => Self::NotFound(id),
             EngineError::Invalid(what) => Self::Invalid(what.to_owned()),
             EngineError::InvalidCursor => Self::InvalidCursor,
-            EngineError::TooManyDestinations | EngineError::NoDestination(_) => {
-                Self::Invalid("destination".to_owned())
-            }
+            EngineError::TooManyDestinations => Self::Invalid(format!(
+                "destination: at most {} destinations",
+                crate::attention::MAX_DESTINATIONS
+            )),
+            EngineError::NoDestination(id) => Self::NoDestination(id),
             EngineError::Store(message) => Self::Store(message),
         }
     }
