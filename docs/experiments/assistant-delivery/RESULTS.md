@@ -23,7 +23,7 @@ send (or state change) to the observation.
 |---|---|---|---|---|---|---|---|
 | **Push — MCP Events via Secure MCP Tunnel** (runs 1–3) | confirmed 9/9 (HTTP 200, empty body) | confirmed 3/3 | confirmed 3/3 | confirmed 3/3 for `opened` | confirmed 3/3 (`resolved` cleared it; duplicate `eventId` produced nothing) | tunnel down: confirmed (run 2); phone offline: confirmed, delivered on reconnect (run 3); Mac asleep: not tested; dot idle: confirmed (every run started from an idle dot) | transport 666 ms (421–1,069 ms, n=9); chat, turn and phone < ~5 s |
 | **Email** to the dot's address, sent by the owner from their ChatGPT address | confirmed (owner's mail client) | confirmed (reply in the dot's ChatGPT chat, not by email) | confirmed | not tested (ChatGPT focused on the Mac) | not tested | not tested | ~30 s send → reply (n=1) |
-| **Scheduled check** — dot recurring task calls `get_attention_incident` | confirmed (`tools/call` through the tunnel at 18:03:56.931 and 18:09:11.489) | confirmed | confirmed (message only when the check found the incident open) | confirmed | not tested beyond one open→resolved cycle | not tested (with the tunnel down the tool call would fail) | ~5 min state change → notification (n=1), bounded by the interval |
+| **Scheduled check** — dot recurring task calls `get_attention_incident` | confirmed: 4/4 scheduled `tools/call` through the tunnel (18:03:56.9, 18:09:11.5, 18:15:12.4, 18:19:11.1 — 0 to 76 s after each 5-minute slot) | confirmed | confirmed (messaged only for the check that found the incident open; the resolved checks before and after stayed silent) | confirmed | confirmed for one open→resolved cycle | not tested (with the tunnel down the tool call would fail) | ~5 min state change → notification (n=1), bounded by the interval |
 
 ### Per-run detail, push route
 
@@ -64,7 +64,7 @@ The dot never called the read tool when handling a pushed event or the email.
   while it sleeps, and events whose subscription expires while it sleeps are lost
   (no replay: `cursor: null`).
 - **Scheduler floor:** the dot refused a 1-minute schedule: "Five minutes is the
-  shortest interval the scheduler allows." Check 2 fired ~15 s after its slot.
+  shortest interval the scheduler allows." Checks fired 0–76 s after their slots (n=4), so worst-case scheduled latency is about 6 minutes.
 - **Limits hit:** none. Documented limits that apply: event body ≤ 256 KiB; tunnel 600
   requests/min, 120 s request deadline, 10 MiB envelope, 1,000 pending requests.
 - **Not tested:** subscription refresh before `refreshBefore` (24 h granted here),
