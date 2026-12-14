@@ -813,6 +813,16 @@ fn shell_output_alone_never_marks_a_session_as_an_agent() {
         .find(|path| Path::new(path).exists())
         .expect("cat");
     fs::copy(cat, bin.join("claude")).unwrap();
+    // macOS kills a copied system binary on launch (SIGKILL, launch
+    // constraints); an ad-hoc signature makes the copy an ordinary program.
+    #[cfg(target_os = "macos")]
+    assert_success(
+        &Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(bin.join("claude"))
+            .output()
+            .expect("codesign"),
+    );
     let agent = harness.create(
         &[
             "/bin/bash",

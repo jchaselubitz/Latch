@@ -44,14 +44,13 @@ use super::clock::{rfc3339, Clock};
 use super::config::{EngineConfig, WatchdogMode};
 use super::contract::{
     AttentionActorKind, AttentionCapacity, AttentionCategory, AttentionCoverage, AttentionCursor,
-    AttentionHealth,
     AttentionDestination, AttentionEvent, AttentionEventType, AttentionEventsPage,
-    AttentionEventsResponse, AttentionGapReason, AttentionGapSnapshot, AttentionHistory,
-    AttentionIncident, AttentionKind, AttentionList, AttentionNoteCode, AttentionObservation,
-    AttentionPreferences, AttentionResolution, AttentionSessionCoverage, AttentionSource,
-    AttentionStatus, AttentionSuggestedAction, AttentionSummaryCode, AttentionUrgency,
-    ATTENTION_HISTORY_SCHEMA, ATTENTION_LIST_SCHEMA, ATTENTION_PREFERENCES_SCHEMA,
-    ATTENTION_SCHEMA_VERSION, ATTENTION_SNAPSHOT_SCHEMA,
+    AttentionEventsResponse, AttentionGapReason, AttentionGapSnapshot, AttentionHealth,
+    AttentionHistory, AttentionIncident, AttentionKind, AttentionList, AttentionNoteCode,
+    AttentionObservation, AttentionPreferences, AttentionResolution, AttentionSessionCoverage,
+    AttentionSource, AttentionStatus, AttentionSuggestedAction, AttentionSummaryCode,
+    AttentionUrgency, ATTENTION_HISTORY_SCHEMA, ATTENTION_LIST_SCHEMA,
+    ATTENTION_PREFERENCES_SCHEMA, ATTENTION_SCHEMA_VERSION, ATTENTION_SNAPSHOT_SCHEMA,
 };
 use super::store::{
     parse_cursor, valid_destination_id, Draft, IncidentMeta, LoadReport, OpenIncident, PruneReport,
