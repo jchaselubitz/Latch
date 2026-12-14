@@ -60,6 +60,27 @@ if [ -d packages/client ] &&
     report '@latch/client exposes a retired v1 conversation API'
 fi
 
+# --- The attention cursor is the one documented event cursor ------------------
+#
+# Conversation clients take server-first state and keep no cursor
+# (docs/ARCHITECTURE_RULES.md). The attention incident journal is the single
+# documented exception (docs/DECISION_ATTENTION_INBOX.md, "Event cursors, for
+# attention only"): `<storeEpoch>:<seq>`, read through `/v2/attention/events`,
+# `latch attention watch` and the generated attention types. It must not leak
+# into the conversation code, and the conversation sources must not grow a
+# cursor of their own under a similar name.
+if [ -d crates/latch/src/conversation ] &&
+    grep -rInE 'AttentionCursor|attention/events|events_after|crate::attention' \
+        crates/latch/src/conversation 2>/dev/null; then
+    report 'conversation code uses the attention cursor; it is for the attention journal only'
+fi
+
+if [ -d packages/client/src ] &&
+    grep -rInE 'AttentionCursor|attention/events' packages/client/src \
+        --include='*.ts' --exclude='generated-attention.ts' --exclude='*.test.ts' 2>/dev/null; then
+    report '@latch/client uses the attention cursor outside the generated attention types'
+fi
+
 # --- Remote Link proxy owns authority headers --------------------------------
 #
 # The Remote Link proxy must parse the controller request and serialize a fresh

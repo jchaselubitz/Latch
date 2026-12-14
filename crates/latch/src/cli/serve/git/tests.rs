@@ -916,6 +916,7 @@ fn session(
         connector: phase.map(|_| "claude".to_owned()),
         source: None,
         agent_phase: phase.map(str::to_owned),
+        attention: None,
     }
 }
 

@@ -15,7 +15,11 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use latch::attention::contract::{
+    AttentionCategory, AttentionNoteCode, AttentionStatus, AttentionUrgency, AttentionWatchAgent,
+};
 use latch::cli::attach::{self, AttachOptions, RetryPolicy};
+use latch::cli::attention::{self as attention_cli, PrefsChange};
 use latch::cli::create::{self, CreateOptions, ManifestOptions};
 use latch::cli::json::{CreateError, CreateErrorReport, CreateReport, CreatedSession};
 use latch::cli::manage::{
@@ -313,6 +317,21 @@ enum Command {
         #[command(subcommand)]
         command: Option<ServeCommand>,
     },
+    /// Read and manage the attention inbox: blockers a session cannot report
+    /// itself, such as a directory-trust prompt.
+    ///
+    /// The watchdog that finds them runs in `latch serve` or, when no gateway
+    /// is running, in a background owner that `latch` starts while sessions
+    /// run. `attention.watchdog = "off"` in `~/.latch/config.toml` turns all of
+    /// it off. Every subcommand takes `--json`; its output carries a `schema`
+    /// name and `protocolVersion`.
+    Attention {
+        /// Emit machine-readable JSON.
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: AttentionCommand,
+    },
     /// Configure Mac-held commit-message provider (Gemini or OpenRouter), key and model.
     CommitMessage {
         #[command(subcommand)]
@@ -361,6 +380,147 @@ enum Command {
     /// holds the Conversation Hub. Internal only.
     #[command(hide = true, name = "__watchdog-owner")]
     WatchdogOwner,
+}
+
+#[derive(Subcommand)]
+enum AttentionCommand {
+    /// List open incidents with their reason, how long they have waited and
+    /// what to do, plus coverage and capacity warnings.
+    List {
+        /// `open` (the default) or `resolved`.
+        #[arg(long, value_parser = parse_code::<AttentionStatus>)]
+        status: Option<AttentionStatus>,
+        /// Only this category; repeat for several (needs_input, sign_in_required,
+        /// connection_problem, rate_limited, agent_stopped, possibly_stalled).
+        #[arg(long = "category", value_parser = parse_code::<AttentionCategory>)]
+        categories: Vec<AttentionCategory>,
+        /// Only this urgency; repeat for several (action_required, waiting, advisory).
+        #[arg(long = "urgency", value_parser = parse_code::<AttentionUrgency>)]
+        urgencies: Vec<AttentionUrgency>,
+        /// Only this session (id or name); repeat for several.
+        #[arg(long = "session")]
+        sessions: Vec<String>,
+    },
+    /// Show one incident, open or resolved.
+    Show {
+        /// Incident id (`inc_...`).
+        id: String,
+    },
+    /// List resolved incidents, newest first.
+    History {
+        /// Page token from the previous answer's `nextPage`.
+        #[arg(long)]
+        page: Option<String>,
+        /// Incidents per page.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Record that you are looking at an incident. It stays open: an
+    /// acknowledgement resolves nothing and approves nothing.
+    Ack {
+        /// Incident id.
+        id: String,
+        /// investigating, will_handle, waiting_on_someone or deferred.
+        #[arg(long, value_parser = parse_code::<AttentionNoteCode>)]
+        note: Option<AttentionNoteCode>,
+    },
+    /// Follow the journal. With `--json`, prints one JSON object per line:
+    /// each event as it happens, and when `--after` is too old or from
+    /// another store epoch, a `gap: true` record that carries a snapshot of
+    /// the open incidents, after which it carries on from the snapshot.
+    Watch {
+        /// Resume after this cursor (an `asOf` or an event's `cursor`).
+        /// Without it, watching starts now.
+        #[arg(long)]
+        after: Option<String>,
+        /// Stop after this many seconds. Without it, watches until interrupted.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+    },
+    /// Stop notifying about one session. Its incidents stay open and listed.
+    Mute {
+        /// Session id or name.
+        session: String,
+    },
+    /// Notify about one session again.
+    Unmute {
+        /// Session id or name.
+        session: String,
+    },
+    /// Read or change the notification preferences.
+    Prefs {
+        #[command(subcommand)]
+        command: AttentionPrefsCommand,
+    },
+    /// Make the watchdog read one session as a given agent's (for an agent
+    /// started inside a shell), or go back to automatic detection.
+    WatchSession {
+        /// Session id or name.
+        session: String,
+        /// Read the session as `claude` or `codex`.
+        #[arg(long, value_parser = parse_code::<AttentionWatchAgent>, required_unless_present = "off", conflicts_with = "off")]
+        agent: Option<AttentionWatchAgent>,
+        /// Remove the explicit setting: back to automatic detection.
+        #[arg(long)]
+        off: bool,
+    },
+    /// Delete recorded incidents. One of `--history` or `--all` is required.
+    ///
+    /// `--history` removes resolved incidents and their events and keeps open
+    /// ones. `--all` also removes open incidents, outboxes and destination
+    /// cursors and starts a new store epoch; a blocker that is still present
+    /// appears again as a new incident, and every watcher resyncs from a
+    /// snapshot. Asks first, unless `--yes`; `--json` needs `--yes`.
+    Clear {
+        /// Remove resolved incidents and their events.
+        #[arg(long, conflicts_with = "all")]
+        history: bool,
+        /// Remove everything, open incidents included.
+        #[arg(long)]
+        all: bool,
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AttentionPrefsCommand {
+    /// Print the preferences.
+    Get,
+    /// Change the preferences.
+    Set {
+        /// Stop notifying about a category; repeat for several.
+        #[arg(long = "mute-category", value_parser = parse_code::<AttentionCategory>)]
+        mute_categories: Vec<AttentionCategory>,
+        /// Notify about a category again; repeat for several.
+        #[arg(long = "unmute-category", value_parser = parse_code::<AttentionCategory>)]
+        unmute_categories: Vec<AttentionCategory>,
+        /// Turn the possibly-stalled advisory `on` or `off`.
+        #[arg(long, value_parser = parse_on_off)]
+        stall: Option<bool>,
+        /// Seconds without progress before the advisory (at least 60).
+        #[arg(long, value_name = "SECONDS")]
+        stall_after: Option<u64>,
+        /// Replace every preference with this `latch.attention.preferences/1`
+        /// document (a path, or `-` for stdin).
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["mute_categories", "unmute_categories", "stall", "stall_after"])]
+        file: Option<String>,
+    },
+}
+
+fn parse_on_off(value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("must be on or off".to_owned()),
+    }
+}
+
+/// Parses a contract code (`needs_input`, `claude`, ...) by its wire spelling.
+fn parse_code<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, String> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned()))
+        .map_err(|_| format!("unknown value `{value}`"))
 }
 
 #[derive(Subcommand)]
@@ -499,7 +659,68 @@ fn parse_remote_permission(value: &str) -> Result<DevicePermission, String> {
     }
 }
 
+/// When a command checks that something is watching the running sessions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnerCheck {
+    /// Not at all: the command is the owner, an internal entry point, or
+    /// starts the owner itself.
+    Never,
+    /// First, because the command may run for hours (`attach`).
+    Before,
+    /// Last, because the command takes the gateway lock itself
+    /// (`latch attention`) or may change `attention.watchdog` (`config`).
+    After,
+}
+
+/// Owner decision, 2026-12-14: every command a user runs checks that a
+/// gateway owner holds the lock while sessions run, which covers a gateway
+/// that crashed or was killed.
+fn owner_check_for(command: &Option<Command>) -> OwnerCheck {
+    match command {
+        // `create`, `shell`, `run` and bare `latch` start the owner after
+        // they create the session.
+        None | Some(Command::Shell { .. } | Command::Run { .. } | Command::Create { .. }) => {
+            OwnerCheck::Never
+        }
+        // The owners, and the entry points sessions and agents call.
+        Some(
+            Command::Serve { .. }
+            | Command::WatchdogOwner
+            | Command::Launch { .. }
+            | Command::ConversationHook { .. }
+            | Command::ConversationBridge { .. }
+            | Command::CodexConversationHook
+            | Command::CodexSession { .. }
+            | Command::CursorConversationHook,
+        ) => OwnerCheck::Never,
+        // `attention` runs its own check after it has let go of the lock.
+        Some(Command::Attention { .. }) => OwnerCheck::Never,
+        Some(Command::Resume { .. } | Command::Config { .. }) => OwnerCheck::After,
+        Some(_) => OwnerCheck::Before,
+    }
+}
+
+/// Starts the headless owner when sessions run and no process holds the
+/// gateway lock. Never fails the command.
+fn check_owner() {
+    if let Ok(home) = LatchHome::from_env() {
+        latch::watchdog::owner::ensure_owner_for_command(&home);
+    }
+}
+
 fn dispatch(command: Option<Command>) -> Result<()> {
+    let when = owner_check_for(&command);
+    if when == OwnerCheck::Before {
+        check_owner();
+    }
+    let result = run_command(command);
+    if when == OwnerCheck::After && result.is_ok() {
+        check_owner();
+    }
+    result
+}
+
+fn run_command(command: Option<Command>) -> Result<()> {
     match command {
         // Bare `latch` is the adoption path: a terminal profile points at this
         // binary, so the no-argument case must be the useful one.
@@ -901,6 +1122,79 @@ fn dispatch(command: Option<Command>) -> Result<()> {
                     exit_with_parent,
                 }),
             }
+        }
+        Some(Command::Attention { json, command }) => {
+            let home = LatchHome::from_env()?;
+            let action = match command {
+                AttentionCommand::List {
+                    status,
+                    categories,
+                    urgencies,
+                    sessions,
+                } => attention_cli::Action::List {
+                    status,
+                    categories,
+                    urgencies,
+                    sessions,
+                },
+                AttentionCommand::Show { id } => attention_cli::Action::Show { id },
+                AttentionCommand::History { page, limit } => {
+                    attention_cli::Action::History { page, limit }
+                }
+                AttentionCommand::Ack { id, note } => attention_cli::Action::Ack { id, note },
+                AttentionCommand::Watch { after, timeout } => attention_cli::Action::Watch {
+                    after,
+                    timeout: timeout.map(Duration::from_secs),
+                },
+                AttentionCommand::Mute { session } => attention_cli::Action::Mute {
+                    session,
+                    muted: true,
+                },
+                AttentionCommand::Unmute { session } => attention_cli::Action::Mute {
+                    session,
+                    muted: false,
+                },
+                AttentionCommand::Prefs {
+                    command: AttentionPrefsCommand::Get,
+                } => attention_cli::Action::PrefsGet,
+                AttentionCommand::Prefs {
+                    command:
+                        AttentionPrefsCommand::Set {
+                            mute_categories,
+                            unmute_categories,
+                            stall,
+                            stall_after,
+                            file,
+                        },
+                } => attention_cli::Action::PrefsSet(PrefsChange {
+                    mute_categories,
+                    unmute_categories,
+                    stall,
+                    stall_after,
+                    file,
+                }),
+                AttentionCommand::WatchSession {
+                    session,
+                    agent,
+                    off: _,
+                } => attention_cli::Action::WatchSession { session, agent },
+                AttentionCommand::Clear { history, all, yes } => attention_cli::Action::Clear {
+                    scope: match (history, all) {
+                        (true, _) => Some(latch::cli::json::AttentionClearScope::History),
+                        (_, true) => Some(latch::cli::json::AttentionClearScope::All),
+                        _ => None,
+                    },
+                    yes,
+                },
+            };
+            let code = attention_cli::main(&home, json, action);
+            // After the command has let go of the gateway lock it may have
+            // taken, so the owner it starts can take the lock itself.
+            latch::watchdog::owner::ensure_owner_for_command(&home);
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
         }
         Some(Command::CommitMessage { command }) => {
             use latch::cli::commit_message::{configure, Action};

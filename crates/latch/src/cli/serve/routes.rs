@@ -100,6 +100,16 @@ pub(crate) enum RouteId {
     GitPushPreview,
     GitPush,
     GitPushReconcile,
+    AttentionList,
+    AttentionHistory,
+    AttentionEvents,
+    AttentionPreferences,
+    AttentionIncident,
+    AttentionAcknowledge,
+    AttentionSetPreferences,
+    AttentionMuteSession,
+    AttentionWatchSession,
+    AttentionClear,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -463,6 +473,84 @@ pub(crate) const ROUTES: &[RouteSpec] = &[
         pattern: "/v2/git/push/reconcile",
         method: "POST",
         required_grant: Grant::Control,
+        streamed_body_limit: None,
+    },
+    // The shared attention inbox. Reading incidents, their history and the
+    // journal is observing; the answers hold codes and session ids only,
+    // never screen text. An acknowledgement only records that someone is
+    // looking (it never resolves or approves anything), so it sits at
+    // interact. Preferences, per-session settings and clearing change what
+    // the owner is notified about or delete records, so they sit at control.
+    // The static paths come before `{id}` so the table reads as the router
+    // matches.
+    RouteSpec {
+        id: RouteId::AttentionList,
+        pattern: "/v2/attention",
+        method: "GET",
+        required_grant: Grant::Observe,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionHistory,
+        pattern: "/v2/attention/history",
+        method: "GET",
+        required_grant: Grant::Observe,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionEvents,
+        pattern: "/v2/attention/events",
+        method: "GET",
+        required_grant: Grant::Observe,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionPreferences,
+        pattern: "/v2/attention/preferences",
+        method: "GET",
+        required_grant: Grant::Observe,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionSetPreferences,
+        pattern: "/v2/attention/preferences",
+        method: "PUT",
+        required_grant: Grant::Control,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionClear,
+        pattern: "/v2/attention/clear",
+        method: "POST",
+        required_grant: Grant::Control,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionMuteSession,
+        pattern: "/v2/attention/sessions/{session}/mute",
+        method: "PUT",
+        required_grant: Grant::Control,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionWatchSession,
+        pattern: "/v2/attention/sessions/{session}/watch",
+        method: "PUT",
+        required_grant: Grant::Control,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionIncident,
+        pattern: "/v2/attention/{id}",
+        method: "GET",
+        required_grant: Grant::Observe,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionAcknowledge,
+        pattern: "/v2/attention/{id}/acknowledge",
+        method: "POST",
+        required_grant: Grant::Interact,
         streamed_body_limit: None,
     },
 ];

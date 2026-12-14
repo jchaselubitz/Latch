@@ -589,3 +589,27 @@ fn listen(
 pub(crate) fn creation_socket(home: &LatchHome) -> PathBuf {
     super::owner::watchdog_dir(home).join("owner.sock")
 }
+
+/// Whether any session under `home` is running, probed passively and cheaply:
+/// a latchd kernel record, no retained exit, and a `Stat` answered as
+/// running. Looks at no more than `limit` sessions and stops at the first
+/// running one.
+pub(crate) fn any_session_running(home: &LatchHome, limit: usize) -> bool {
+    let Ok(ids) = home.session_ids() else {
+        return false;
+    };
+    ids.iter().take(limit).any(|id| {
+        let paths = home.session(id);
+        let Ok(Some(record)) = latchd::paths::KernelRecord::read(paths.dir()) else {
+            return false;
+        };
+        if record.kernel != latchd::paths::KERNEL_NAME
+            || matches!(crate::engine::retained_exit(&paths), Ok(Some(_)))
+        {
+            return false;
+        }
+        PassiveKernel::new(&record.socket, REQUEST_TIMEOUT)
+            .stat()
+            .is_ok_and(|stat| stat.state == latchd::protocol::State::Running)
+    })
+}

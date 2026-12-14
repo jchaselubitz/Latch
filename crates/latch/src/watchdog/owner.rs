@@ -9,6 +9,14 @@
 //! [`EMPTY_EXIT_AFTER`], and yields at once when `latch serve` starts and
 //! needs the lock.
 //!
+//! Two owner decisions of 2026-12-14 keep a watcher alive when its owner goes
+//! away. [`hand_off`]: when `latch serve` shuts down cleanly with sessions
+//! still running, it starts the headless owner as its last act, after the
+//! lock it held is released, so watching continues. [`ensure_owner_for_command`]:
+//! every user-run `latch` command checks, cheaply, that someone holds the
+//! lock while sessions run, which covers a gateway that crashed or was
+//! killed. Neither starts anything from inside an owner.
+//!
 //! `latch` reports every new session to the owner with one datagram on an
 //! owner-only Unix socket, so watching starts at creation instead of at the
 //! next scan.
@@ -51,6 +59,28 @@ const DISPLACE_WITHIN: Duration = Duration::from_secs(5);
 const CONTEND_WITHIN: Duration = Duration::from_secs(1);
 /// The headless owner's log is restarted beyond this size.
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
+/// How long a starting headless owner keeps trying for the lock. It covers a
+/// concurrent probe by a `latch attention` command, and the gateway that
+/// started it still letting go of the lock as it exits ([`hand_off`]).
+const LOCK_WAIT: Duration = Duration::from_secs(3);
+/// A headless owner was started this recently: another command does not
+/// start a second one while the first is still taking the lock.
+const SPAWN_DEBOUNCE: Duration = Duration::from_secs(3);
+/// Sessions a command probes at most when it asks whether any is running.
+const PROBE_LIMIT: usize = 256;
+
+/// Set in a process that is a gateway owner (`latch serve`, the headless
+/// owner). Such a process never starts another owner.
+static IS_OWNER_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Marks this process as a gateway owner: from here on it starts no owner.
+pub fn mark_owner_process() {
+    IS_OWNER_PROCESS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn is_owner_process() -> bool {
+    IS_OWNER_PROCESS.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// `~/.latch/watchdog`: the owner socket, the headless marker and its log.
 pub(crate) fn watchdog_dir(home: &LatchHome) -> PathBuf {
@@ -75,7 +105,7 @@ pub fn enabled(home: &LatchHome) -> bool {
     crate::attention::WatchdogMode::read(home).records()
 }
 
-fn ensure_dir(home: &LatchHome) -> std::io::Result<PathBuf> {
+pub(crate) fn ensure_dir(home: &LatchHome) -> std::io::Result<PathBuf> {
     let dir = watchdog_dir(home);
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(DIR_MODE))?;
@@ -141,14 +171,96 @@ pub fn owner_running(home: &LatchHome) -> bool {
 /// Decision D1: makes sure a gateway owner runs the watchdog, starting a
 /// headless one when none holds the lock. Never fails creation: an owner
 /// that cannot start leaves the session unwatched, as before.
+///
+/// For a caller that has just created a session; it does not ask whether
+/// any session runs.
 pub fn ensure_owner(home: &LatchHome) {
-    if !enabled(home) || owner_running(home) {
+    if is_owner_process() || !enabled(home) || owner_running(home) {
+        return;
+    }
+    // Not debounced: a session was just created, and an owner that lost the
+    // lock to one already starting gives up on its own.
+    let Ok(latch) = std::env::current_exe() else {
+        return;
+    };
+    stamp_spawn(home);
+    let _ = spawn_headless(home, &latch);
+}
+
+/// Owner decision, 2026-12-14: every user-run `latch` command calls this.
+/// When sessions are running and nobody holds the gateway lock (a gateway
+/// that crashed or was killed), it starts the headless owner.
+///
+/// It stays cheap. The order is the cheapest check first: the mode in
+/// `config.toml`, then one `flock` probe, and only when no owner runs, a
+/// look for a running session that stops at the first one. With an owner
+/// running, or the watchdog off, it reads one small file and returns.
+/// Never starts an owner from inside an owner.
+pub fn ensure_owner_for_command(home: &LatchHome) {
+    if is_owner_process() || !enabled(home) || owner_running(home) {
+        return;
+    }
+    if !any_session_running(home) {
+        return;
+    }
+    spawn_debounced(home);
+}
+
+/// Owner decision, 2026-12-14: called by `latch serve` as its last act when
+/// it shuts down cleanly. With the watchdog on and sessions still running it
+/// starts the headless owner so watching continues.
+///
+/// Lock ordering: the caller must have dropped every Hub clone first (the
+/// gateway lock is released when the last one goes), so this does not ask
+/// whether an owner runs. It does not matter if the lock is still held for a
+/// moment: the new owner retries it for [`LOCK_WAIT`], and the caller exits
+/// at once. A `latch serve` that starts right after finds the headless
+/// owner holding the lock and takes it over as it always has
+/// ([`acquire_hub`]).
+pub fn hand_off(home: &LatchHome) {
+    if !enabled(home) || !any_session_running(home) {
         return;
     }
     let Ok(latch) = std::env::current_exe() else {
         return;
     };
+    // Commands that run while this owner is still starting must not start a
+    // second one.
+    stamp_spawn(home);
     let _ = spawn_headless(home, &latch);
+}
+
+/// Records that a headless owner was just started.
+fn stamp_spawn(home: &LatchHome) {
+    if let Ok(dir) = ensure_dir(home) {
+        let stamp = dir.join("headless.spawned");
+        let _ = fs::write(&stamp, b"");
+        let _ = fs::set_permissions(&stamp, fs::Permissions::from_mode(FILE_MODE));
+    }
+}
+
+fn spawn_debounced(home: &LatchHome) {
+    let Ok(latch) = std::env::current_exe() else {
+        return;
+    };
+    let stamp = watchdog_dir(home).join("headless.spawned");
+    let recent = fs::metadata(&stamp)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < SPAWN_DEBOUNCE);
+    if recent {
+        return;
+    }
+    stamp_spawn(home);
+    let _ = spawn_headless(home, &latch);
+}
+
+/// Whether any session of `home` is running, found without starting
+/// anything: a kernel record, no retained exit, and a `Stat` the daemon
+/// answers as running. Stops at the first one.
+pub(crate) fn any_session_running(home: &LatchHome) -> bool {
+    super::runtime::any_session_running(home, PROBE_LIMIT)
 }
 
 fn spawn_headless(home: &LatchHome, latch: &Path) -> std::io::Result<()> {
@@ -239,6 +351,8 @@ pub(crate) fn acquire_hub(
 /// first, so the runtime's own shutdown is never mistaken for blockers
 /// clearing.
 pub struct OwnerWatchdog {
+    /// Answers `latch attention` commands on the owner's local socket.
+    ipc: Option<crate::cli::attention::ipc::Listener>,
     attention: Option<crate::attention::Running>,
     runtime: Option<Runtime>,
 }
@@ -256,12 +370,22 @@ impl OwnerWatchdog {
             .map(crate::attention::Running::attention)
     }
 
+    /// The operations every attention surface shares: the engine, and the
+    /// runtime its per-session settings reach. `None` when the engine did
+    /// not start.
+    pub fn service(&self) -> Option<crate::cli::attention::service::Service> {
+        let runtime = self.runtime.as_ref().map(Runtime::handle);
+        self.attention()
+            .map(|attention| crate::cli::attention::service::Service::new(attention, runtime))
+    }
+
     /// Stops the engine, then the runtime.
     pub fn stop(mut self) {
         self.shutdown();
     }
 
     fn shutdown(&mut self) {
+        self.ipc = None;
         if let Some(attention) = self.attention.take() {
             attention.stop();
         }
@@ -325,10 +449,23 @@ pub(crate) fn start_in_owner(
             None
         }
     };
-    Ok(Some(OwnerWatchdog {
+    let mut watchdog = OwnerWatchdog {
+        ipc: None,
         attention,
         runtime: Some(runtime),
-    }))
+    };
+    if let Some(service) = watchdog.service() {
+        match crate::cli::attention::ipc::serve(home, service) {
+            Ok(listener) => watchdog.ipc = Some(listener),
+            Err(error) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "latch attention: local socket not started: {error}"
+                );
+            }
+        }
+    }
+    Ok(Some(watchdog))
 }
 
 /// Runs the headless owner until no session has run for
@@ -337,21 +474,31 @@ pub fn run_headless(home: LatchHome) -> anyhow::Result<()> {
     if !enabled(&home) {
         return Ok(());
     }
+    mark_owner_process();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .context("cannot start the watchdog owner runtime")?;
     runtime.block_on(async move {
-        let connector_home = home.clone();
-        let Ok(hub) = ConversationHub::with_connector_factory(
-            home.root().to_owned(),
-            Arc::new(move |id| {
-                crate::conversation::connector_for_session(connector_home.clone(), id)
-            }),
-        ) else {
-            // Another owner holds the lock: it watches already.
-            return Ok(());
+        // The lock may still be held for a moment by whoever started this
+        // owner as it leaves (`hand_off`), or by a command probing it.
+        let waited = Instant::now();
+        let hub = loop {
+            let connector_home = home.clone();
+            match ConversationHub::with_connector_factory(
+                home.root().to_owned(),
+                Arc::new(move |id| {
+                    crate::conversation::connector_for_session(connector_home.clone(), id)
+                }),
+            ) {
+                Ok(hub) => break hub,
+                Err(_) if waited.elapsed() < LOCK_WAIT => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                // Another owner holds the lock: it watches already.
+                Err(_) => return Ok(()),
+            }
         };
         ensure_dir(&home)?;
         let pid = std::process::id().to_string();

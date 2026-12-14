@@ -62,6 +62,29 @@ otherwise have no owner unless Desktop runs with Remote Access on.
   incident engine and the headless owner off and writes nothing; `shadow`
   (the default) records incidents without notifying; `on` also offers each
   incident's first alertable moment to notifiers.
+- **Owner decision 2026-12-14: hand off on shutdown.** When `latch serve`
+  shuts down cleanly (signal or parent loss) while sessions are running and
+  the watchdog is not `off`, it starts the headless owner as its last act.
+  Lock ordering: `serve()` drops the Conversation Hub (and with it the gateway
+  lock) when the async runtime shuts down, waits for that to finish
+  (`shutdown_timeout`), and only then calls `watchdog::owner::hand_off`. The
+  new `latch __watchdog-owner` therefore starts after the lock is released,
+  and in any case retries the lock for up to 3 s (`LOCK_WAIT`), so it never
+  loses to a process that is still letting go. A serve restarting at once
+  finds that owner holding the lock and takes it over exactly as before
+  (marker pid equals lock-file pid, `SIGTERM`, within 5 s). No hand-off
+  happens with no running session or with `attention.watchdog = "off"`.
+- **Owner decision 2026-12-14: owner check on every command.** Every
+  user-run `latch` command calls `watchdog::owner::ensure_owner_for_command`
+  (before it, or after it for `resume` and `config`, which may change what the
+  check sees). It returns at once in an owner process (`latch serve`, the
+  headless owner), when the watchdog is `off`, or when a process holds the
+  lock (one non-blocking `flock` probe, no delay for `latch list`). Only
+  then does it ask whether any session is running (one `Stat` per session,
+  at most 256) and start the headless owner, debounced by 3 s
+  (`watchdog/headless.spawned`) so a burst of commands starts one. `__`
+  internal commands and `latch serve` never run the check; `latch attention`
+  runs it after it released the lock itself.
 
 ## latchd foreground field (D2, accepted)
 

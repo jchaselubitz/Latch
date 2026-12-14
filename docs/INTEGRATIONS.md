@@ -427,6 +427,58 @@ Conversation Hub own ordering, pending requests, and action durability. Do not
 parse Codex or Claude transcripts, synthesize a second event stream, or send
 terminal input to imitate conversation actions.
 
+### Attention incidents
+
+When a session needs a person (a trust or permission prompt, a sign-in, a rate
+limit, a dropped connection, a stopped agent, a possible stall) the watchdog
+records an incident. Check `features.attention` in `GET /v2/capabilities`
+(major version `1`; absent when the watchdog is off) and the optional
+`attention` object on `GET /v2/sessions` rows (the most urgent open incident of
+that session). The contract is `schemas/attention/v1/`; the grants follow the
+rest of the gateway.
+
+| Route | Grant | Answer |
+| --- | --- | --- |
+| `GET /v2/attention` (`status`, `category`, `urgency`, `sessionRef`: comma-separated) | Observe | `attention-list` (`latch.attention.list/1`) |
+| `GET /v2/attention/{id}` | Observe | `attention-incident` (the bare incident) |
+| `GET /v2/attention/history` (`page`, `limit`) | Observe | `attention-history` |
+| `GET /v2/attention/events` (`after`, `limit`, `wait`) | Observe | `attention-snapshot` schema: events after the cursor, or `gap: true` with a snapshot |
+| `GET /v2/attention/preferences` | Observe | `attention-preferences` |
+| `POST /v2/attention/{id}/acknowledge` (`{"note"?}`) | Interact | the incident; never resolves it |
+| `PUT /v2/attention/preferences` | Control | the stored preferences |
+| `PUT /v2/attention/sessions/{session}/mute` (`{"muted": bool}`) | Control | the stored preferences |
+| `PUT /v2/attention/sessions/{session}/watch` (`{"agent": "claude"\|"codex"\|null}`) | Control | the stored preferences |
+| `POST /v2/attention/clear` (`{"scope": "history"\|"all"}`) | Control | `latch.attention.clear/1` counts |
+
+A device with a lower grant gets `403` and no body of the resource; a revoked
+device is refused at the Remote Link proxy and an open event stream is closed
+within a second. The routes answer `503 attention_unavailable` when the
+watchdog is off.
+
+Events are read by cursor (`<storeEpoch>:<seq>`, opaque). Take `asOf` from a
+list or `cursor` from an event, and ask for `events?after=<cursor>`. With
+`wait=<seconds>` (at most 30) the request is a long poll that answers when an
+event arrives, a gap is detected or the time is up. When the cursor is from
+another epoch or older than retention the answer is `gap: true`,
+`gapReason` (`epoch_changed` or `cursor_expired`) and a `snapshot` of the open
+incidents: replace what you hold with it. This cursor is the one documented
+exception to the rule that clients keep none; conversation clients still take
+server-first state. The same reads exist offline as `latch attention` (see
+[the CLI](CLI.md#attention-inbox)).
+
+**What the store keeps.** Incidents and their journal live under
+`~/.latch/attention/` (directory `0700`, files `0600`), written only by the
+gateway owner. Open incidents are capped at 200; resolved history keeps 500
+incidents or 30 days; the journal keeps 5,000 events or 30 days (an event an
+active destination has not been sent is kept up to the hard caps). Records hold
+codes and ids only: no screen text, directory, command or transcript content.
+Remove it with `latch attention clear --history` (resolved incidents and their
+events; open incidents stay) or `latch attention clear --all` (everything,
+under a new store epoch; a blocker still on screen appears again as a new
+incident). Both work with or without a running owner and, through a gateway,
+need Control. Deleting `~/.latch/attention/` by hand while an owner runs is not
+supported.
+
 ## Overlord-specific notes
 
 For Overlord, set `display.source.kind` to `overlord` and use the Overlord run

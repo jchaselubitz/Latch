@@ -1,8 +1,8 @@
 # Decision: the attention inbox keeps a derived local incident log
 
 **Status:** decided. The contracts and the store with its incident engine
-are implemented (`crates/latch/src/attention/`); no route or command exists
-yet.
+are implemented (`crates/latch/src/attention/`). The gateway routes and
+`latch attention` (objective coo:1513.0y72) read and manage it.
 **Date:** 2026-12-14
 **Mission:** coo:1513.yz0n
 **Scope:** `schemas/attention/v1/`, the future `~/.latch/attention/` store and

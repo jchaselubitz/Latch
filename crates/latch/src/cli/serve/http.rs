@@ -14,6 +14,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 use tokio::net::TcpListener;
 
+mod attention;
 mod authority;
 mod commit_message;
 mod git;
@@ -35,6 +36,7 @@ use super::terminal::{self, ResumeRegistry, TerminalConnect, TerminalQuery};
 use super::ServeOptions;
 use crate::cli::agent_models;
 use crate::cli::attach::SessionLookupError;
+use crate::cli::attention::service::Service;
 use crate::cli::create::{self, RemoteSessionError, RemoteSessionRequest};
 use crate::cli::json::{CapabilitiesReport, CreateReport, CreatedSession};
 use crate::cli::manage::{self, InspectOptions, ListOptions, StopRequest};
@@ -62,6 +64,10 @@ struct AppState {
     shared_cursors: super::shared_files::Cursors,
     /// Gateway-owned attention producer for watched sessions.
     attention: AttentionWatcher,
+    /// The incident engine's shared operations. `None` when the watchdog is
+    /// off or its store could not be opened: the attention routes then
+    /// answer 503 and the capability is not advertised.
+    incidents: Option<Service>,
 }
 
 /// Opaque device identity the loopback proxy proved for this request, or
@@ -132,11 +138,13 @@ pub async fn run(options: ServeOptions) -> anyhow::Result<()> {
     let attention = AttentionWatcher::new(options.home.clone(), conversation_hub.clone());
     tokio::spawn(attention.clone().run());
     // Lives as long as the gateway: the runtime stops when this is dropped.
-    let _watchdog = crate::watchdog::owner::start_in_owner(&options.home, &conversation_hub)
+    let watchdog = crate::watchdog::owner::start_in_owner(&options.home, &conversation_hub)
         .unwrap_or_else(|error| {
             eprintln!("latch watchdog: not started: {error}");
             None
         });
+    let incidents = watchdog.as_ref().and_then(|watchdog| watchdog.service());
+    let _watchdog = watchdog;
     let state = AppState {
         drafts: commit_message::Drafts::default(),
         home: options.home,
@@ -148,6 +156,7 @@ pub async fn run(options: ServeOptions) -> anyhow::Result<()> {
         worktrees: super::git::WorktreeReferences::default(),
         shared_cursors: super::shared_files::Cursors::default(),
         attention,
+        incidents,
     };
     let app = router(state);
 
@@ -213,6 +222,32 @@ pub(crate) fn test_router(
         worktrees: super::git::WorktreeReferences::default(),
         shared_cursors: super::shared_files::Cursors::default(),
         attention,
+        incidents: None,
+    })
+}
+
+/// [`test_router`] with an incident engine behind the attention routes.
+#[cfg(test)]
+pub(crate) fn test_router_with_attention(
+    home: LatchHome,
+    token_file: std::path::PathBuf,
+    conversation_hub: ConversationHub,
+    latch_bin: std::path::PathBuf,
+    incidents: Service,
+) -> Router {
+    let attention = AttentionWatcher::new(home.clone(), conversation_hub.clone());
+    router(AppState {
+        drafts: commit_message::Drafts::default(),
+        home,
+        token_file,
+        latch_bin,
+        gateway_instance_id: "gw-test".to_owned(),
+        conversation_hub,
+        terminal_resumes: ResumeRegistry::default(),
+        worktrees: super::git::WorktreeReferences::default(),
+        shared_cursors: super::shared_files::Cursors::default(),
+        attention,
+        incidents: Some(incidents),
     })
 }
 
@@ -265,6 +300,18 @@ fn register(router: Router<AppState>, spec: RouteSpec) -> Router<AppState> {
         RouteId::GitPushPreview => router.route(spec.pattern, get(git::git_push_preview)),
         RouteId::GitPush => router.route(spec.pattern, post(git::git_push)),
         RouteId::GitPushReconcile => router.route(spec.pattern, post(git::git_push_reconcile)),
+        RouteId::AttentionList => router.route(spec.pattern, get(attention::list)),
+        RouteId::AttentionHistory => router.route(spec.pattern, get(attention::history)),
+        RouteId::AttentionEvents => router.route(spec.pattern, get(attention::events)),
+        RouteId::AttentionPreferences => router.route(spec.pattern, get(attention::preferences)),
+        RouteId::AttentionIncident => router.route(spec.pattern, get(attention::incident)),
+        RouteId::AttentionAcknowledge => router.route(spec.pattern, post(attention::acknowledge)),
+        RouteId::AttentionSetPreferences => {
+            router.route(spec.pattern, put(attention::set_preferences))
+        }
+        RouteId::AttentionMuteSession => router.route(spec.pattern, put(attention::mute_session)),
+        RouteId::AttentionWatchSession => router.route(spec.pattern, put(attention::watch_session)),
+        RouteId::AttentionClear => router.route(spec.pattern, post(attention::clear)),
     }
 }
 
@@ -392,8 +439,12 @@ async fn gateway_capabilities(State(state): State<AppState>) -> Response {
             attachment_max_bytes: Some(ATTACHMENT_MAX_BYTES),
             session_provenance: Some(true),
             conversation_state_only_snapshot: Some(true),
-            // Not served yet: the contract exists ahead of the routes.
-            attention: None,
+            // Present exactly when the routes answer: with the watchdog off
+            // there is no store to read.
+            attention: state
+                .incidents
+                .as_ref()
+                .map(|_| u32::from(crate::attention::contract::ATTENTION_SCHEMA_VERSION)),
             session_instructions: Some(SessionInstructionsSupport {
                 agents: create::INSTRUCTION_AGENTS
                     .iter()
@@ -444,6 +495,13 @@ async fn session_report(state: &AppState) -> Result<crate::cli::json::ListReport
             .conversation_hub
             .phase(&id)
             .map(|phase| phase_wire(phase).to_owned());
+    }
+    // The most urgent open incident per session, when attention is served.
+    if let Some(incidents) = &state.incidents {
+        let mut summaries = incidents.session_summaries();
+        for session in &mut report.sessions {
+            session.attention = summaries.remove(&session.id);
+        }
     }
     Ok(report)
 }
@@ -1134,5 +1192,7 @@ fn internal(what: &str) -> ApiError {
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{what} failed"))
 }
 
+#[cfg(test)]
+mod attention_tests;
 #[cfg(test)]
 mod tests;

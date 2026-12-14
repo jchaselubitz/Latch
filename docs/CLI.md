@@ -80,10 +80,102 @@ latch doctor --json
 
 `latch capabilities --json` reports the product version, protocol version,
 and flags such as `create`, `openViewer`, `localAttach`, and `selfUpdate`,
-plus `extensions` such as `agent-launch` and `create-request-id` (`latch create
---request-id`, which starts at most one session per id).
+plus `extensions` such as `agent-launch`, `create-request-id` (`latch create
+--request-id`, which starts at most one session per id) and `attention` (the
+`latch attention` commands).
 An integration should check it before relying on a feature. The session
 creation document and integration flow are in [Integrations](INTEGRATIONS.md).
+
+## Attention inbox
+
+`latch attention` reads and manages the incidents the session watchdog records
+when an agent is blocked and nobody has been told: a trust prompt, a
+permission request, a sign-in, a rate limit, a dropped connection, a stopped
+agent, or a session that may be stalled. Every command takes `--json`.
+
+```bash
+latch attention list                      # open incidents, most urgent first
+latch attention show INCIDENT             # one incident, open or resolved
+latch attention history [--page TOKEN] [--limit N]
+latch attention ack INCIDENT [--note investigating|will_handle|waiting_on_someone|deferred]
+latch attention watch [--after CURSOR] [--timeout SECONDS]
+latch attention mute SESSION              # stop notifying about one session
+latch attention unmute SESSION
+latch attention prefs get
+latch attention prefs set [--mute-category C] [--unmute-category C] [--stall on|off] [--stall-after SECONDS] [--file PATH|-]
+latch attention watch-session SESSION --agent claude|codex   # or --off
+latch attention clear (--history | --all) [--yes]
+```
+
+`list` prints one row per incident (reason, how long it has waited, what to\ndo), then warnings for missing coverage, full capacity or a missing owner:
+
+```text
+Waiting for directory trust · 3 min · Open terminal
+warning: no watchdog owner is running; these are the incidents as last recorded
+```
+
+An acknowledgement, a mute and a preference change never resolve an incident
+and never answer the agent. A muted session's incidents stay open and listed;
+only notifications stop. `watch-session --off` removes the explicit setting, so
+the session goes back to automatic detection.
+
+### JSON documents and exit codes
+
+`list`, `history`, `prefs get|set`, `mute`, `unmute` and `watch-session` print
+the `schemas/attention/v1` documents themselves (`latch.attention.list/1`,
+`.history/1`, `.preferences/1`), each with `schema` and `protocolVersion`.
+Three documents are CLI-only and are defined in `crates/latch/src/cli/json.rs`:
+
+| Schema | Printed by |
+| --- | --- |
+| `latch.attention.incident/1` | `show`, `ack`: `{schema, protocolVersion, incident}`, the incident valid against `attention-incident.schema.json` |
+| `latch.attention.clear/1` | `clear`: `scope`, `removed` (`openIncidents`, `resolvedIncidents`, `events`, `outboxCursors`), `openRemaining`, `epochChanged`, `asOf` |
+| `latch.attention.error/1` | any failure under `--json`: `{schema, protocolVersion, error: {code, message}}` |
+
+`watch --json` prints one JSON object per line: each journal event
+(`latch.attention.event/1`, with its `cursor`) as it happens. A `cursor` from
+the last line, or `asOf` from `list`, resumes with `--after`. Without `--after`
+watching starts now. When the cursor is from another store epoch or older than
+retention, `watch` prints one `latch.attention.snapshot/1` document with
+`gap: true`, a `gapReason`, and a `snapshot` of the open incidents, then
+carries on from that snapshot. Treat it as "forget what you hold and take this
+snapshot". `--timeout` ends the watch after that many seconds.
+
+Exit status is 0 on success, 2 for a usage error (`usage`,
+`confirmation_required`) and 1 for anything else. Error codes include
+`not_found`, `already_resolved`, `invalid_request`, `invalid_cursor`,
+`store_error`, `watchdog_off` and `owner_unavailable`.
+
+### Where the commands read
+
+While an owner runs (`latch serve`, Latch Desktop's gateway, or the headless
+owner) the command asks it over `~/.latch/watchdog/attention.sock` (owner-only,
+same user). With no owner it takes the gateway lock for the length of the
+command, reads or clears the store, and lets go; `watch` reopens the store each
+poll without holding the lock between polls. With `attention.watchdog = "off"`
+the commands fail with `watchdog_off` and write nothing.
+
+### Clearing
+
+`clear` needs exactly one flag; with neither it prints usage and changes
+nothing.
+
+- `--history` removes resolved incidents and their journal events. Open
+  incidents stay. Readers holding an older cursor get a gap and a snapshot.
+- `--all` also removes open incidents, outboxes and destination cursors and
+  starts a new store epoch, so every watcher resyncs from a snapshot. Mute
+  settings and other preferences stay. **A blocker that is still on screen
+  appears again as a new incident** (new id), because the watchdog sees it
+  still there.
+
+It asks for confirmation on a terminal. Without a terminal, or with `--json`,
+it refuses unless `--yes` is given. The report counts what was removed. Through
+a gateway the same operation is `POST /v2/attention/clear` and needs Control
+access; a device with less gets `403`.
+
+Integrations should use `watch --json` or the gateway routes in
+[Integrations](INTEGRATIONS.md) rather than reading files under
+`~/.latch/attention/`.
 
 ## Repair and update
 
