@@ -164,10 +164,13 @@ final class EmulatorFixtureTests: XCTestCase {
         .deletingLastPathComponent()   // <repo root>
         .appendingPathComponent("fixtures/vt")
 
+    /// The recorded streams. The `wd-` directories beside them are the
+    /// watchdog's screen rules corpus, synthetic screens that measure the Mac's
+    /// rules and not an emulator.
     static func fixtureNames() throws -> [String] {
         try FileManager.default
             .contentsOfDirectory(atPath: fixtureRoot.path)
-            .filter { !$0.hasPrefix(".") }
+            .filter { !$0.hasPrefix(".") && !$0.hasPrefix("wd-") }
             .sorted()
     }
 

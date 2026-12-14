@@ -128,6 +128,29 @@ public final class AppModel {
     /// Why the last linked session could not be opened, for the view to say.
     public internal(set) var requestedSessionError: String?
 
+    /// The open incidents across the Mac's sessions, in inbox order.
+    public internal(set) var attentionIncidents: [AttentionIncident] = []
+
+    /// Whether the incidents have been read on this pairing.
+    public internal(set) var attentionLoaded = false
+
+    /// The incidents are from before the current interruption.
+    public internal(set) var attentionStale = false
+
+    public internal(set) var attentionError: String?
+
+    public internal(set) var attentionPreferences: AttentionPreferences?
+
+    /// Sessions the Mac could not watch because it reached its limit.
+    public internal(set) var attentionUnwatchedCount = 0
+
+    /// What to say about the alert or inbox row last opened.
+    public internal(set) var attentionNotice: AttentionNotice?
+
+    /// The session an alert or inbox row opened. Its screen never takes the
+    /// terminal on its own.
+    public internal(set) var quietSessionID: String?
+
     /// Sessions this phone has asked the Mac to stop and has not yet heard
     /// back about. A stop can take several seconds — the Mac waits out its own
     /// grace period before escalating — so the rows have to be able to say
@@ -217,6 +240,17 @@ public final class AppModel {
 
     var coordinatorObservation: Task<Void, Never>?
 
+    /// Journal position of the incidents held, for the next wait for news.
+    var attentionCursor: AttentionCursor?
+    /// Orders overlapping inbox reads, so an older answer is dropped.
+    var attentionReadGeneration = 0
+    var attentionWatch: Task<Void, Never>?
+    var attentionOpenToken = 0
+    var pendingAttentionOpen: PendingAttentionOpen?
+    /// Where delivered alerts are read and removed. Nil leaves them alone.
+    let deliveredAlerts: (any DeliveredAlertCenter)?
+    let watchesAttention: Bool
+
     var pairedDevice: PairedDeviceRecord? {
         didSet {
             guard let previous = oldValue, previous.isActive, previous.permission == .control else { return }
@@ -285,12 +319,16 @@ public final class AppModel {
         notificationKeys: NotificationKeyStore? = nil,
         coldOpen: ColdOpenRecorder? = nil,
         loadsSavedChatCatalog: Bool = true,
+        deliveredAlerts: (any DeliveredAlertCenter)? = nil,
+        watchesAttention: Bool = true,
         conversationStorage: @escaping @MainActor (PairedDeviceRecord, String) -> any ConversationStoreStorage = { _, _ in
             FileConversationStoreStorage()
         }
     ) {
         self.coldOpen = coldOpen ?? ColdOpenRecorder()
         self.notificationKeys = notificationKeys
+        self.deliveredAlerts = deliveredAlerts
+        self.watchesAttention = watchesAttention
         self.pathReporter = pathReporter
         self.terminalUnlock = terminalUnlock ?? TerminalUnlock()
         self.terminalConnector = terminalConnector

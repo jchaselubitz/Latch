@@ -147,6 +147,33 @@ final class AttentionPayloadTests: XCTestCase {
         XCTAssertNil(AttentionNotification.incidentID(in: [AttentionNotification.sessionIDKey: "ses_1"]))
     }
 
+    /// The extension's whole path for each payload version: find the sealed
+    /// fields, open them with this phone's key, and take the routing ids.
+    func testSealedIncidentAlertsOfBothVersionsReachTheirSessionAndIncident() throws {
+        let recipient = Curve25519.KeyAgreement.PrivateKey()
+        for version in [1, 2] {
+            let plaintext = Data(#"{"v":\#(version),"s":"ses_1","n":"n","k":"approval","i":"inc_1","c":"needs_input","x":9999999999}"#.utf8)
+            var sender = try HPKE.Sender(
+                recipientKey: recipient.publicKey,
+                ciphersuite: .Curve25519_SHA256_ChachaPoly,
+                info: AttentionPayload.info
+            )
+            let sealed = try sender.seal(plaintext, authenticating: Data(event.utf8))
+            let userInfo: [AnyHashable: Any] = [
+                "latch": ["e": event, "c": (sender.encapsulatedKey + sealed).lowercaseHex]
+            ]
+
+            let fields = try XCTUnwrap(AttentionNotification.sealedFields(in: userInfo))
+            let payload = try AttentionPayload.open(sealedHex: fields.sealed, eventID: fields.eventID, privateKey: recipient)
+            let notification = AttentionNotification(payload)
+
+            XCTAssertEqual(notification.sessionID, "ses_1", "version \(version)")
+            XCTAssertEqual(notification.incidentID, "inc_1", "version \(version)")
+            XCTAssertEqual(notification.body, "Needs your input", "version \(version)")
+            XCTAssertFalse(payload.isExpired(now: 1_800_000_000))
+        }
+    }
+
     func testKeyIsCreatedOnceAndReused() {
         final class Box: @unchecked Sendable { var data: Data? }
         let box = Box()

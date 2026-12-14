@@ -20,6 +20,10 @@ extension AppModel {
         sessionsError = nil
         highlightedSessionID = nil
         stoppingSessionIDs = []
+        clearAttention()
+        pendingAttentionOpen = nil
+        attentionNotice = nil
+        quietSessionID = nil
         conversationStores.values.forEach { $0.stop() }
         conversationStores = [:]
         detachAllTerminals()
@@ -32,7 +36,12 @@ extension AppModel {
     /// the owner's snapshots drive discovery and every later state.
     public func connectPairedDevice(_ record: PairedDeviceRecord?) async {
         guard let record, record.isActive else {
+            // An alert may have launched an app that is no longer paired.
+            let unopened = pendingAttentionOpen
             if pairedDevice != nil || hasPairedLink { unlink() }
+            if let unopened {
+                attentionNotice = AttentionNotice(kind: .accessRevoked, sessionID: unopened.sessionID)
+            }
             return
         }
         // Keep the paired identity even if the current network route cannot

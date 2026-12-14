@@ -235,6 +235,87 @@ public actor LatchGateway {
         return try await request(method: "POST", path: "/v2/sessions/\(sessionID)/stop")
     }
 
+    // MARK: Attention
+
+    /// The open incidents, with the journal position they were read at.
+    public func attentionList() async throws -> AttentionList {
+        try await request(method: "GET", path: "/v2/attention", queryItems: [
+            URLQueryItem(name: "status", value: "open")
+        ])
+    }
+
+    /// One incident, open or resolved.
+    public func attentionIncident(id: String) async throws -> AttentionIncident {
+        try await get(path: "/v2/attention/\(try Self.incidentPathComponent(id))")
+    }
+
+    /// Journal events after `cursor`, or a gap with a snapshot. The Mac holds
+    /// the request up to `waitSeconds` when there is nothing yet.
+    public func attentionEvents(
+        after cursor: AttentionCursor,
+        waitSeconds: Int = 0
+    ) async throws -> AttentionEventsResponse {
+        try await request(
+            method: "GET",
+            path: "/v2/attention/events",
+            queryItems: [
+                URLQueryItem(name: "after", value: cursor),
+                URLQueryItem(name: "wait", value: String(waitSeconds))
+            ],
+            timeout: TimeInterval(waitSeconds + 20)
+        )
+    }
+
+    public func attentionPreferences() async throws -> AttentionPreferences {
+        try await get(path: "/v2/attention/preferences")
+    }
+
+    /// Records that the person on this phone is looking. It resolves and
+    /// approves nothing.
+    public func acknowledgeAttention(incidentID: String) async throws -> AttentionIncident {
+        try await request(
+            method: "POST",
+            path: "/v2/attention/\(try Self.incidentPathComponent(incidentID))/acknowledge"
+        )
+    }
+
+    public func setAttentionMute(sessionID: String, muted: Bool) async throws -> AttentionPreferences {
+        guard SessionDeepLink.isValidSessionID(sessionID) else {
+            throw LatchError.refused("That session cannot be muted.")
+        }
+        return try await request(
+            method: "PUT",
+            path: "/v2/attention/sessions/\(sessionID)/mute",
+            body: try JSONEncoder().encode(["muted": muted])
+        )
+    }
+
+    /// Switches one category's alerts. The route replaces the whole document,
+    /// so it is read and written back as plain strings: a value a newer Mac
+    /// added survives the round trip.
+    public func setAttentionCategory(_ category: AttentionCategory, muted: Bool) async throws -> AttentionPreferences {
+        guard category != .unknown else { throw LatchError.refused("That category cannot be changed here.") }
+        var document: AttentionPreferencesDocument = try await get(path: "/v2/attention/preferences")
+        document.mutedCategories.removeAll { $0 == category.rawValue }
+        if muted { document.mutedCategories.append(category.rawValue) }
+        return try await request(
+            method: "PUT",
+            path: "/v2/attention/preferences",
+            body: try JSONEncoder().encode(document)
+        )
+    }
+
+    /// Whether `value` is an incident id the contract could have produced.
+    /// It arrives from a notification, and goes into a path.
+    static func isIncidentID(_ value: String) -> Bool {
+        value.range(of: #"^inc_[A-Za-z0-9_]{1,80}$"#, options: .regularExpression) != nil
+    }
+
+    private static func incidentPathComponent(_ id: String) throws -> String {
+        guard isIncidentID(id) else { throw LatchError.refused("That is not an incident.") }
+        return id
+    }
+
     // MARK: Git (read-only)
 
     public func sharedRoots() async throws -> SharedRoots {
@@ -859,6 +940,26 @@ public actor LatchGateway {
             reason: reason.isEmpty ? "request failed" : reason
         )
     }
+}
+
+/// The preferences as written back to the Mac.
+struct AttentionPreferencesDocument: Codable {
+    struct Stall: Codable {
+        var enabled: Bool
+        var afterSeconds: Int
+    }
+
+    struct Watch: Codable {
+        var sessionRef: String
+        var agent: String
+    }
+
+    var schema: String
+    var protocolVersion: Int
+    var mutedCategories: [String]
+    var mutedSessions: [String]
+    var stall: Stall
+    var explicitWatches: [Watch]
 }
 
 /// The answer of a route that answers with no body (`204 No Content`).

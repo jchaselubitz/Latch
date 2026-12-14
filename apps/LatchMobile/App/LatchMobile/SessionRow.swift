@@ -14,6 +14,8 @@ struct SessionRow: View {
     var isStopping = false
     /// True when this row's session is the one open in the other column.
     var isCurrent = false
+    /// The session's open incident as one line. It replaces the phase badge.
+    var attentionLine: String?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -29,6 +31,12 @@ struct SessionRow: View {
                 Text(headline.primary)
                     .font(.body)
                     .lineLimit(2)
+                if let attentionLine, !isStopping {
+                    Text(attentionLine)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                }
                 // The status leads the line beneath the title rather than
                 // trailing beside it: there a long title squeezed the badge
                 // against the edge until it wrapped. Here the title has the
@@ -56,7 +64,7 @@ struct SessionRow: View {
     }
 
     private var hasStatus: Bool {
-        isStopping || session.agentActivity != nil
+        isStopping || (attentionLine == nil && session.agentActivity != nil)
     }
 
     @ViewBuilder
@@ -65,7 +73,7 @@ struct SessionRow: View {
             Text("Stopping…")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-        } else if let activity = session.agentActivity {
+        } else if attentionLine == nil, let activity = session.agentActivity {
             AgentActivityBadge(activity: activity)
         }
     }
@@ -91,6 +99,7 @@ struct SessionRow: View {
 
     private var accessibilityState: String {
         if isStopping { return "Stopping" }
+        if let attentionLine { return attentionLine }
         if let activity = session.agentActivity { return activity.label }
         return session.connector == .none ? "Shell, \(session.state)" : session.state
     }

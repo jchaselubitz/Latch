@@ -46,6 +46,7 @@ struct SettingsView: View {
                 // show nothing here.
                 DictationSettingsSection()
                 newSessionSection
+                AttentionSettingsSection()
                 remoteAccessSection
 
                 switch model.linkState {

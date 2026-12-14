@@ -47,6 +47,9 @@ public struct SessionSummary: Decodable, Equatable, Identifiable, Sendable {
     /// (`working`, `awaiting_input`, `idle`, ...). Nil for a shell, a stopped
     /// session, a session the Hub is not observing, or an older Mac.
     public let agentPhase: String?
+    /// The session's most urgent open incident. Nil when there is none, or
+    /// the Mac does not record incidents.
+    public let attention: AttentionSessionSummary?
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -61,6 +64,7 @@ public struct SessionSummary: Decodable, Equatable, Identifiable, Sendable {
         case source
         case connector
         case agentPhase = "agent_phase"
+        case attention
     }
 
     public init(
@@ -75,7 +79,8 @@ public struct SessionSummary: Decodable, Equatable, Identifiable, Sendable {
         idleMs: Int? = nil,
         connector: SessionConnector = .unknown,
         agentPhase: String? = nil,
-        source: SessionSource? = nil
+        source: SessionSource? = nil,
+        attention: AttentionSessionSummary? = nil
     ) {
         self.id = id
         self.name = name
@@ -89,6 +94,7 @@ public struct SessionSummary: Decodable, Equatable, Identifiable, Sendable {
         self.source = source
         self.connector = connector
         self.agentPhase = agentPhase
+        self.attention = attention
     }
 
     // Written out rather than synthesized because `connector` has three
@@ -108,6 +114,8 @@ public struct SessionSummary: Decodable, Equatable, Identifiable, Sendable {
         idleMs = try container.decodeIfPresent(Int.self, forKey: .idleMs)
         source = try container.decodeIfPresent(SessionSource.self, forKey: .source)
         agentPhase = try container.decodeIfPresent(String.self, forKey: .agentPhase)
+        // A summary this build cannot read must not cost the whole list.
+        attention = try? container.decodeIfPresent(AttentionSessionSummary.self, forKey: .attention)
         if !container.contains(.connector) {
             connector = .unknown
         } else if try container.decodeNil(forKey: .connector) {
