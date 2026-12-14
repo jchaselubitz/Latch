@@ -49,7 +49,26 @@ returned once and only their digests are stored.
 | `POST /private/v1/relay/redemptions` | relay | Redeem once and begin the room lease. |
 | `POST /v1/relay-leases/:id/renew` | device | Issue a signed lease-extension claim. |
 | `PUT/DELETE /v1/push-registrations` | controller | Register or remove the phone's opaque APNs token. |
-| `POST /v1/attention` | host | Ask for one attention alert to a paired phone, deduplicated by opaque event id, optionally carrying an opaque `sealed` blob forwarded (never stored) for the phone's notification extension, and an opaque `incidentId` (`inc_…`) used only as the APNs collapse id (never stored or logged). No migration. |
+| `POST /v1/attention-credentials` | host device token | Mint the host's alert-only forwarding credential (`afc_…`), returned once; replaces any previous one, so calling it again is rotation. Only a digest is stored (`0008_attention_forwarding_credentials.sql`). |
+| `DELETE /v1/attention-credentials/current` | host device token | Revoke the host's forwarding credential. Idempotent. |
+| `POST /v1/attention` | host device token or forwarding credential | Ask for one attention alert to a paired phone, deduplicated by opaque event id, optionally carrying an opaque `sealed` blob forwarded (never stored) for the phone's notification extension, and an opaque `incidentId` (`inc_…`) used only as the APNs collapse id (never stored or logged). No migration. |
+
+### Forwarding credential
+
+A host mints one alert-only forwarding credential for its headless
+attention forwarder (the `latch` CLI's headless owner, which runs while the
+Desktop app is closed; decision record
+[`docs/DECISION_HEADLESS_ATTENTION_FORWARDER.md`](../../docs/DECISION_HEADLESS_ATTENTION_FORWARDER.md),
+option B). It is accepted by `POST /v1/attention` only; every other route
+answers it exactly as it answers no credential (401, or the public answer on
+the health, account-claim and enrollment-claim routes). A test enumerates
+the router so a new route cannot miss this. It spends the host's own
+`RATE_LIMIT_PER_MINUTE` budget and `ATTENTION_RATE_PER_HOST` budget, shared
+with the host device token. Revoking the host (owner, operator, or the host
+itself) or rotating the host key deletes it, and it is also bound to the
+host key generation it was minted under. Neither the token nor its id is
+logged; the audit log records `attention_credential.mint` and
+`attention_credential.revoke` against the host.
 
 Enrollment also uses an independent 256-bit QR-only secret. That secret is
 mixed into the Noise prologue by the endpoints and is never sent here.
@@ -85,6 +104,8 @@ control plane and relay at one replica for this release, disable app sleeping
 or scale-to-zero, and preserve the `Authorization` header on WebSocket upgrade.
 Migrations apply at boot in filename order. `0005_remote_link.sql` and
 `0006_push_attention.sql` add the Remote Link and attention state;
+`0008_attention_forwarding_credentials.sql` adds the forwarding
+credential table (forward-only; it changes no existing row);
 `0007_retire_ice_signaling.sql` is the coordinated-cutover migration: it
 drops the retired `turn_credentials`, `rendezvous_offers`, `presence`,
 `relay_tickets`, and `pairing_requests` tables and revokes every pairing and

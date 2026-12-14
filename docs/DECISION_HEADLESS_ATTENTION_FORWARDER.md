@@ -1,11 +1,13 @@
 # Decision: phone push without the Desktop app (headless attention forwarder)
 
-**Date:** 2026-12-14 · **Mission:** coo:1513 · **Objective:** W8b (coo:1513.69rs)
+**Date:** 2026-12-14 · **Mission:** coo:1513 · **Objectives:** W8b
+(coo:1513.69rs), W8c (coo:1513.mbew)
 
-**Status:** crate boundary, single-forwarder lease, not-enrolled behaviour,
-sleep and the Linux credential source are **decided and implemented**.
-Credential access on macOS is **Proposed — awaiting owner decision**; its
-backend is a marked placeholder that sends nothing.
+**Status:** crate boundary, single-forwarder lease, not-enrolled behaviour
+and sleep are **decided and implemented** (W8b). Credential access is
+**decided: option B, by the owner on 2026-12-14**. The control-plane routes
+and the headless reader are **implemented** (W8c); Desktop minting and
+writing the file is **not built yet** (W8d, contract in section 1a).
 
 ## Why
 
@@ -20,7 +22,7 @@ producer itself ran only inside `latch serve`. Decision D5 (revised) put a
 Rust forwarder for the headless owner in scope
 ([`DECISION_SESSION_WATCHDOG.md`](DECISION_SESSION_WATCHDOG.md)).
 
-## 1. Credential access — Proposed, awaiting owner decision
+## 1. Credential access — decided: option B (owner, 2026-12-14)
 
 The control plane authenticates `POST /v1/attention` with the **host device
 token**. On macOS Desktop keeps it, with the account token, in the login
@@ -31,65 +33,184 @@ reading that item from it shows a Keychain prompt. The forwarder must never
 prompt, and the host token must not be copied to a plain file, an
 environment variable or a log.
 
-### Options
+**Decision (owner, 2026-12-14): option B.** The headless `latch` process
+sends phone alerts with a separate, alert-only **forwarding credential**.
+Desktop asks the control plane to mint it, authenticated with Desktop's own
+host device token, and writes it to an owner-only file under
+`~/.latch/remote-access/`. The headless owner reads that file. It never
+reads Desktop's Keychain item and never holds the full host token.
+
+### Options considered
 
 | | Option | What it takes | Security | Verdict |
 | --- | --- | --- | --- | --- |
-| A | **Shared Keychain access group.** Desktop writes the item into the data-protection keychain with an access group both Desktop and `latch` are entitled to. | `keychain-access-groups` is a restricted entitlement on macOS: it must be backed by a provisioning profile, which a bare command-line executable cannot embed. `latch` would have to ship inside an app-bundle wrapper, and release signing (`scripts/release-cli.sh`, updater verification) would change. | The CLI holds the **full** host token: relay admissions, pairing changes, key rotation. | Possible, heavy, widest credential. |
-| A′ | **Legacy keychain ACL.** Desktop adds the `latch` binary's designated requirement to the item's trusted-application list. | Deprecated `SecAccess`/`SecTrustedApplication` APIs; a requirement mismatch after an update brings the prompt back. | Full host token, as A. | Not recommended. |
-| B | **Narrow forwarding credential (recommended).** The control plane mints a credential that authorizes only `POST /v1/attention` for one host. Desktop mints it with its device token and writes it to an owner-only file the headless owner reads. | Control-plane change (below); Desktop mints, rotates and deletes it; the Rust backend reads the file. | A leaked file lets someone send content-free pushes to phones already paired with that host, within the existing per-host budget and event-id dedupe. It cannot admit relays, change pairings or read anything. Revocable on its own. | **Recommended.** |
-| C | **Desktop keeps a background agent.** A Desktop-signed LaunchAgent runs the Swift forwarder when the Desktop window is closed. | A new always-on process and install/uninstall work; nothing for Linux. | No new credential. | Possible; does not help Linux. |
+| A | **Shared Keychain access group.** Desktop writes the item into the data-protection keychain with an access group both Desktop and `latch` are entitled to. | `keychain-access-groups` is a restricted entitlement on macOS: it must be backed by a provisioning profile, which a bare command-line executable cannot embed. `latch` would have to ship inside an app-bundle wrapper, and release signing (`scripts/release-cli.sh`, updater verification) would change. | The CLI holds the **full** host token: relay admissions, pairing changes, key rotation. | Not chosen. |
+| A′ | **Legacy keychain ACL.** Desktop adds the `latch` binary's designated requirement to the item's trusted-application list. | Deprecated `SecAccess`/`SecTrustedApplication` APIs; a requirement mismatch after an update brings the prompt back. | Full host token, as A. | Not chosen. |
+| B | **Narrow forwarding credential.** The control plane mints a credential that authorizes only `POST /v1/attention` for one host. Desktop mints it with its device token and writes it to an owner-only file the headless owner reads. | Control-plane routes and storage; Desktop mints, rotates and deletes it; the Rust backend reads the file. | A leaked file lets someone send content-free pushes to phones already paired with that host, within the existing per-host budget and event-id dedupe. It cannot admit relays, change pairings or read anything. Revocable on its own. | **Chosen.** |
+| C | **Desktop keeps a background agent.** A Desktop-signed LaunchAgent runs the Swift forwarder when the Desktop window is closed. | A new always-on process and install/uninstall work; nothing for Linux. | No new credential. | Not chosen. |
 | D | Copy the host token to an owner-only file. | — | Full token on disk. | Rejected (owner rule). |
 
-### Recommendation: B
+Why B: it is the only option that gives the headless owner **less** than
+full host authority; it needs no Keychain prompt and no code-signing change,
+so it works for a bare CLI binary and survives updates; Linux uses the same
+credential; and pairing, enrollment and relay authority stay with Desktop.
 
-1. It is the only option that gives the headless owner **less** than full host
-   authority, which is what the objective asks for ("must permit only
-   `POST /v1/attention`-style notification").
-2. No Keychain prompt and no code-signing change: it works for a bare CLI
-   binary and survives updates.
-3. Linux can use the same credential, so the headless owner on a Linux host
-   would not need the full token either.
-4. It keeps the owner rule that pairing, enrollment and relay authority stay
-   with Desktop.
+### Control plane (implemented, W8c)
 
-What B needs (none of it built; it waits on this decision):
+`services/control-plane`, migration `0008_attention_forwarding_credentials.sql`
+(forward-only; one new table, no existing row changed).
 
-- **Control plane** (`services/control-plane`): a forwarding credential per
-  host — `POST /v1/attention-credentials` (host device token; returns the
-  token once, replaces any previous one), `DELETE /v1/attention-credentials/current`,
-  stored as a hash, revoked with the host device. `POST /v1/attention`
-  accepts it as well as the device token; every other route answers 401 to
-  it. A test proves the credential cannot call any other endpoint. This is a
-  credential-contract change: announce it on the Overlord board for `latch`
-  before and after.
-- **Desktop**: mint after enrollment and on start of Remote Access, write
-  `~/.latch/remote-access/attention-forwarder.credential` (`{address, token}`,
-  `0600` in the `0700` directory, written atomically), and revoke and delete it
-  when Remote Access is turned off or the enrollment is forgotten.
-- **Rust**: a `CredentialSource` that reads that file with the owner and mode
-  checks `HostCredentialsFile` already applies
-  (`crates/latch/src/cli/serve/attention/forward/credential.rs`,
-  `MacOwnerDecisionPending` documents the steps).
+- One credential per host, token `afc_<32 hex>.<64 hex>`. Only its SHA-256
+  digest (domain-separated, kind `attention-forwarder`) is stored, with the
+  host key generation it was minted under.
+- `POST /v1/attention` accepts the host device token **or** the forwarding
+  credential. Every other route answers the forwarding credential exactly as
+  it answers no credential: 401 on every authenticated route; the public
+  health, account-claim and enrollment-claim routes give their anonymous
+  answer. The test enumerates the router's routes, so a route added later
+  cannot be missed.
+- It spends the host's own budgets: `RATE_LIMIT_PER_MINUTE` (per device) and
+  `ATTENTION_RATE_PER_HOST`, shared with the host device token.
+- Invalidated by: minting again (rotation), `DELETE
+  /v1/attention-credentials/current`, revoking the host (by the account, the
+  operator recovery route, or the host itself), and rotating the host key
+  (the row is deleted, and a row bound to an older key generation never
+  resolves).
+- Logs: the request log stays method, path, status and duration; the token
+  and its id are never logged or stored in the audit log. Audit actions:
+  `attention_credential.mint`, `attention_credential.revoke`, and the
+  existing `attention.notify`. Nothing new about content: the attention
+  request body and the APNs payload are unchanged.
+- Announce this credential-contract change on the Overlord board for `latch`
+  when it is deployed.
 
-**Question for the owner:** May the headless owner forward with a narrow
-forwarding credential that Desktop provisions (B), which needs the control-plane
-change above? Or do you prefer A (full host token through a shared Keychain
-access group, with `latch` shipped in an app-bundle wrapper) or C (a
-Desktop-signed background agent)?
+### Headless reader (implemented, W8c)
 
-### What runs until then
+`crates/latch/src/cli/serve/attention/forward/credential.rs`:
+`ForwardingCredentialFile` is the headless owner's only credential source,
+on macOS and Linux (`platform_source`).
 
-- **macOS:** `MacOwnerDecisionPending` reports the credential as unavailable.
-  The headless owner forwards nothing; `latch attention list` (mode `on`) says
-  "phone alerts are not being sent: the headless owner cannot use this
-  computer's control-plane credential yet; open Latch Desktop to forward
-  alerts". Desktop forwards exactly as before whenever it runs.
-- **Linux:** `HostCredentialsFile` reads `remote-access/host-credentials.json`,
-  the file [`PLAN_LINUX_REMOTE_HOST.md`](PLAN_LINUX_REMOTE_HOST.md) D3 defines
-  for the Linux host service (`0600` in `0700`, owner checked, refused
-  otherwise). Nothing in W8b writes it; until the Linux host's `setup` exists
-  the forwarder reports "not enrolled".
+- Path `~/.latch/remote-access/attention-forwarder.credential`
+  (`$LATCH_HOME/remote-access/…`).
+- Refused (state `credential_invalid`, "the stored control-plane credential
+  is unreadable or not owner-only") unless it is a regular file, not a
+  symlink, owned by the current user with mode exactly `0600`, in a
+  directory owned by the current user with mode exactly `0700`, at most
+  8 KiB, `version` 1, an `https://` address (or `http://` to loopback only),
+  and a token of the forwarding credential's shape. A host device token
+  (`dev_…`) placed there is refused, so the headless owner cannot send with
+  the full token even by mistake.
+- Missing file: "not enrolled". Nothing is sent, entries wait in the spool
+  and expire on their own, and `latch attention list` (mode `on`) keeps the
+  existing warning "this host has no control-plane enrollment the headless
+  owner can use".
+- 401: the credential was revoked. The pass stops, entries are kept, the
+  state is `credential_rejected` ("the control plane refused the headless
+  owner's forwarding credential (revoked); nothing is sent until Latch
+  Desktop replaces it"), logged once. The refused value is kept in memory
+  only; while the file still yields it, nothing is sent, however long the
+  forwarder waits. A different credential (Desktop minted a new one) is used
+  on the next pass. A restarted headless owner has no memory of the refusal:
+  it sends once more, gets 401, and stops again.
+- The file is read before every pass (every 2 s); nothing is written,
+  logged or put in the status file.
+- **Linux.** `HostCredentialsFile` (`remote-access/host-credentials.json`,
+  [`PLAN_LINUX_REMOTE_HOST.md`](PLAN_LINUX_REMOTE_HOST.md) D3, unchanged)
+  holds the full host token, so the headless owner no longer reads it. It
+  stays for the Linux host service's own in-process forwarder. The Linux
+  host's `setup` must mint the forwarding credential and write this file
+  with the same contract as Desktop, so the headless owner forwards on
+  Linux too. Until that `setup` exists the Linux headless owner reports
+  "not enrolled", as before.
+
+## 1a. Contract for Desktop (W8d)
+
+Everything Desktop needs to provision the headless owner. Desktop keeps the
+host device token in its Keychain item as today; it is only ever sent to the
+control plane.
+
+**Mint or rotate**
+
+```
+POST {address}/v1/attention-credentials
+Authorization: Bearer <host device token>
+Content-Type: application/json
+
+{}
+```
+
+- `201 Created`:
+  ```json
+  {
+    "version": 1,
+    "credentialId": "afc_0123456789abcdef0123456789abcdef",
+    "hostDeviceId": "dev_…",
+    "scope": "attention",
+    "createdAt": "2026-12-14T12:00:00.000Z",
+    "token": "afc_0123456789abcdef0123456789abcdef.<64 lowercase hex>"
+  }
+  ```
+  `token` is returned once and never again. Any previous credential for
+  this host stops working when this call succeeds.
+- The body must be empty or `{}`; any field is `400 invalid_request`.
+- `401 unauthorized`: the host device token is invalid or the host was
+  revoked; handle as Desktop already handles a stale host enrollment.
+- `403 forbidden`: the caller is not a host device.
+- `429 rate_limited`: the host's per-device budget is spent; retry later.
+
+**Revoke**
+
+```
+DELETE {address}/v1/attention-credentials/current
+Authorization: Bearer <host device token>
+```
+
+- `200 OK` `{"revoked": true}`, or `{"revoked": false}` when there was none.
+  Idempotent. `401` and `403` as above.
+
+**File**
+
+- Path: `~/.latch/remote-access/attention-forwarder.credential` (inside the
+  Latch home Desktop already uses).
+- Format: UTF-8 JSON, one object, exactly:
+  ```json
+  {"version":1,"address":"https://latch-production-7e52.up.railway.app","token":"afc_….…"}
+  ```
+  `address` is the same control-plane base URL as the enrollment's
+  `address` (`https://`; no query, fragment or user info). Extra fields are
+  ignored by the reader; do not add any.
+- Modes: the file `0600`, the directory `0700`, both owned by the user.
+  Write atomically: create a temporary file in the same directory with mode
+  `0600`, write, fsync, then `rename` over the final name. Never a symlink.
+  If the directory is not `0700`, set it to `0700` first (Latch creates it
+  that way).
+- Never log or display the token. Never write the host device token or the
+  account token to this or any other file.
+
+**When**
+
+| Event | Desktop does |
+| --- | --- |
+| Host enrollment completes (or Desktop starts with Remote Access on and the file is missing or unreadable) | Mint, then write the file. |
+| Remote Access is turned on | Mint, then write the file. |
+| The Mac host key is rotated | Mint after the rotation succeeds (rotation deleted the old one at the control plane), then replace the file. |
+| The headless owner reports `credential_rejected` (`latch attention list` warning, or `remote-access/runtime/attention-forwarder-status.json` state `credential_rejected`) while Desktop runs | Mint, then replace the file. |
+| Remote Access is turned off | Revoke, then delete the file. Delete the file even if the revoke fails (offline); revoking the host later invalidates it anyway. |
+| The enrollment is forgotten, or the host is revoked or unpaired | Revoke (when the host token still works), then delete the file. |
+| Suspected leak | Mint (rotation), then replace the file; or revoke and delete. |
+
+Desktop does not need to rotate on a schedule. Its own forwarding is
+unchanged: while it runs it holds the single-forwarder lease (section 3)
+and sends with its host device token as today.
+
+### What runs until W8d ships
+
+- **macOS:** nothing writes the file yet, so the headless owner reports
+  "not enrolled" and forwards nothing; `latch attention list` (mode `on`)
+  says "phone alerts are not being sent: this host has no control-plane
+  enrollment the headless owner can use". Desktop forwards exactly as before
+  whenever it runs.
+- **Linux:** the same, until the Linux host's `setup` writes the file.
 
 ## 2. Crate boundary — decided
 
@@ -146,8 +267,8 @@ The forwarder sends nothing and never prompts. Entries stay in the spool
 and expire on their own (10 minutes). The forwarder writes a content-free
 status (`attention-forwarder-status.json`: state, pid, time), and in mode
 `on`, `latch attention list` prints one warning naming the reason: Remote
-Access off, not enrolled, credential unavailable or invalid, credential
-refused, control plane unreachable, or no forwarder running. The attention
+Access off, not enrolled, credential invalid (not owner-only), credential
+refused (revoked), control plane unreachable, or no forwarder running. The attention
 schema (`schemas/attention/v1/`) is unchanged: it has no push field, so the
 reason is shown in the CLI text, not in the incident coverage rows.
 
@@ -160,8 +281,9 @@ reason is shown in the CLI text, not in the incident coverage rows.
   forwarder waits 5 s before its next pass so a running Desktop renews its
   lease first.
 - 2xx acknowledges. 400, 403, 404 and other 4xx are permanent: acknowledged,
-  never retried (as Desktop). 401 means the credential was refused: entries
-  are kept and the forwarder backs off. 408, 429, 5xx and transport failures
+  never retried (as Desktop). 401 means the credential was revoked: entries
+  are kept and the forwarder sends nothing more until the credential changes
+  (section 1, W8c). 408, 429, 5xx and transport failures
   keep the entry and back off: 4 s, doubling, at most 5 minutes. A pass stops
   at the first failure.
 - Logs hold the first 8 hex characters of opaque event ids and status codes
@@ -189,6 +311,8 @@ approval) entries. Desktop already sends these whenever it runs.
 ## What W14 must verify on a Mac and a phone
 
 Desktop quit, a session blocked at a trust prompt, one sealed push on a
-physical phone (needs the credential decision above implemented); Desktop
-started mid-run taking over with no duplicate; sleep and wake with a pending
-alert.
+physical phone sent by the headless owner with the forwarding credential
+(needs W8d and the control-plane deployment); Desktop started mid-run taking
+over with no duplicate; sleep and wake with a pending alert; turning Remote
+Access off deletes the file and the headless owner reports "not enrolled";
+a revoked credential stops the headless owner until Desktop replaces it.

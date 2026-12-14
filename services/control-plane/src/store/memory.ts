@@ -10,6 +10,7 @@
 import type {
   Account,
   AccessEvent,
+  AttentionCredential,
   Device,
   Pairing,
   Permission,
@@ -48,6 +49,8 @@ export class MemoryStore implements Store {
   #relayRevocations = new Map<string, RelayRevocation>();
   #pushRegistrations = new Map<string, PushRegistration>();
   #attentionEvents = new Map<string, string>();
+  /** Keyed by host device id: at most one forwarding credential per host. */
+  #attentionCredentials = new Map<string, AttentionCredential>();
 
   /**
    * Full internal state, used by the privacy tests to assert that no
@@ -68,6 +71,7 @@ export class MemoryStore implements Store {
       relayRevocations: [...this.#relayRevocations.values()],
       pushRegistrations: [...this.#pushRegistrations.values()],
       attentionEvents: [...this.#attentionEvents.entries()],
+      attentionCredentials: [...this.#attentionCredentials.values()],
     };
   }
 
@@ -189,6 +193,7 @@ export class MemoryStore implements Store {
       keyGeneration: device.keyGeneration + 1,
     };
     this.#devices.set(deviceId, updated);
+    this.#attentionCredentials.delete(deviceId);
     return updated;
   }
 
@@ -217,6 +222,7 @@ export class MemoryStore implements Store {
       }
     }
     this.#pushRegistrations.delete(deviceId);
+    this.#attentionCredentials.delete(deviceId);
     return updated;
   }
 
@@ -301,6 +307,26 @@ export class MemoryStore implements Store {
     if (this.#attentionEvents.has(key)) return false;
     this.#attentionEvents.set(key, `${clientDeviceId}\u0000${createdAt}`);
     return true;
+  }
+
+  async replaceAttentionCredential(credential: AttentionCredential): Promise<void> {
+    this.#attentionCredentials.set(credential.hostDeviceId, credential);
+  }
+
+  async hostByAttentionCredential(credentialId: string, tokenDigest: string): Promise<Device | null> {
+    const credential = [...this.#attentionCredentials.values()].find((entry) => entry.id === credentialId);
+    if (!credential || !digestsMatch(credential.tokenDigest, tokenDigest)) {
+      return null;
+    }
+    const host = this.#devices.get(credential.hostDeviceId);
+    if (!host || host.revokedAt !== null || host.role !== 'host' || host.keyGeneration !== credential.keyGeneration) {
+      return null;
+    }
+    return host;
+  }
+
+  async deleteAttentionCredential(hostDeviceId: string): Promise<boolean> {
+    return this.#attentionCredentials.delete(hostDeviceId);
   }
 
   async createRemoteEnrollment(input: CreateRemoteEnrollmentInput): Promise<RemoteEnrollment> {

@@ -1,19 +1,21 @@
 //! Where the headless forwarder gets the credential it sends to the control
 //! plane with.
 //!
-//! See `docs/DECISION_HEADLESS_ATTENTION_FORWARDER.md`. The forwarder only
-//! ever asks a [`CredentialSource`]; it never reads Desktop's Keychain item,
-//! never prompts, and never writes a credential anywhere.
+//! See `docs/DECISION_HEADLESS_ATTENTION_FORWARDER.md` (option B, decided by
+//! the owner on 2026-12-14). The forwarder only ever asks a
+//! [`CredentialSource`]; it never reads Desktop's Keychain item, never
+//! prompts, never holds the full host device token, and never writes a
+//! credential anywhere.
 //!
-//! - Linux (and every non-macOS build): [`HostCredentialsFile`] reads the
-//!   owner-only `remote-access/host-credentials.json` that
-//!   `docs/PLAN_LINUX_REMOTE_HOST.md` (decision D3) defines for the Linux host
-//!   service. Nothing in this crate writes that file; until the Linux host's
-//!   `setup` exists, the forwarder reports the host as not enrolled.
-//! - macOS: [`MacOwnerDecisionPending`]. How the headless owner obtains a
-//!   credential on macOS is an open owner decision (the decision record's
-//!   "Credential access" section). Until it is answered this backend reports
-//!   the credential as unavailable, and the forwarder sends nothing.
+//! - The headless owner, on macOS and Linux: [`ForwardingCredentialFile`]
+//!   reads `remote-access/attention-forwarder.credential`, the alert-only
+//!   forwarding credential that Desktop (or, on Linux, the host service's
+//!   `setup`) mints with its host device token and writes there. The control
+//!   plane accepts it on `POST /v1/attention` only.
+//! - The Linux host service, which is itself the host and holds the full
+//!   token, may drive a forwarder in-process with [`HostCredentialsFile`]
+//!   (`docs/PLAN_LINUX_REMOTE_HOST.md`, decision D3). The headless owner
+//!   never uses it.
 
 use std::fmt;
 use std::fs;
@@ -71,19 +73,24 @@ impl ForwardingCredential {
         }
         Ok(Self { base_url, token })
     }
+
+    /// Whether `other` is the same credential (address and token). The
+    /// forwarder uses it to recognise a credential the control plane already
+    /// refused, without keeping anything but the refused value in memory.
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.base_url == other.base_url && self.token.as_str() == other.token.as_str()
+    }
 }
 
 /// Why no credential could be used. Every variant is content-free and is
 /// shown to the owner as a coverage reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredentialProblem {
-    /// This host has no control-plane enrollment the forwarder can use.
+    /// No credential file: this host has not enrolled a forwarder (Desktop
+    /// never minted one, or deleted it when Remote Access was turned off).
     NotEnrolled,
-    /// A backend exists in principle but is not available in this build:
-    /// the macOS owner decision is pending.
-    Unavailable,
-    /// The stored credential exists but cannot be trusted (wrong owner or
-    /// mode) or parsed.
+    /// The stored credential exists but cannot be trusted (wrong owner,
+    /// mode or directory mode, not a regular file) or parsed.
     Malformed,
 }
 
@@ -95,49 +102,115 @@ pub trait CredentialSource: Send + Sync {
     fn load(&self) -> Result<ForwardingCredential, CredentialProblem>;
 }
 
-/// The backend for this platform.
+/// The headless owner's backend, on every platform: the alert-only
+/// forwarding credential file.
 pub fn platform_source(home: &LatchHome) -> Box<dyn CredentialSource> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = home;
-        Box::new(MacOwnerDecisionPending)
+    Box::new(ForwardingCredentialFile::new(home))
+}
+
+/// Name of the forwarding credential file inside `remote-access/`.
+pub const FORWARDING_CREDENTIAL_FILE: &str = "attention-forwarder.credential";
+
+/// Largest credential file the reader accepts.
+const MAX_CREDENTIAL_FILE: u64 = 8 * 1024;
+
+/// The alert-only forwarding credential file:
+/// `~/.latch/remote-access/attention-forwarder.credential`, JSON
+/// `{"version":1,"address":"https://…","token":"afc_….…"}`. Desktop writes it
+/// atomically with mode `0600` in the `0700` directory; this reader only
+/// reads it. Refused unless it is a regular file (not a symlink) owned by the
+/// expected user with mode exactly `0600`, in a directory owned by that user
+/// with mode exactly `0700`, and its token has the forwarding
+/// credential's shape (`afc_<32 hex>.<64 hex>`): a host device token placed
+/// there is refused, so the headless owner can never send with one.
+#[derive(Clone, Debug)]
+pub struct ForwardingCredentialFile {
+    path: PathBuf,
+    owner: u32,
+}
+
+#[derive(Deserialize)]
+struct StoredForwardingCredential {
+    version: u32,
+    address: String,
+    token: String,
+}
+
+impl ForwardingCredentialFile {
+    /// The file in `home`, expected to be owned by the effective user.
+    pub fn new(home: &LatchHome) -> Self {
+        // SAFETY: geteuid has no preconditions.
+        let owner = unsafe { libc::geteuid() };
+        Self {
+            path: home.remote_access_dir().join(FORWARDING_CREDENTIAL_FILE),
+            owner,
+        }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Box::new(HostCredentialsFile::new(home))
+
+    /// Expects the file and its directory to be owned by `uid` instead of
+    /// the effective user (tests: proves a file owned by someone else is
+    /// refused, whatever user runs the test).
+    pub fn with_expected_owner(mut self, uid: u32) -> Self {
+        self.owner = uid;
+        self
+    }
+
+    /// The file's path.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 }
 
-/// macOS: unimplemented until the owner chooses how the headless owner may
-/// obtain a credential. It deliberately does not touch the Keychain item
-/// Desktop writes (`co.cooperativ.latch.control-plane` /
-/// `host-enrollment`): reading it from this differently signed binary would
-/// show a Keychain prompt.
-///
-/// To finish it once the owner has answered (recommended option B in the
-/// decision record):
-/// 1. Control plane: add a forwarding credential that authorizes only
-///    `POST /v1/attention` for its host, minted and revoked by the host with
-///    its device token.
-/// 2. Desktop: mint it after enrollment, store it in
-///    `~/.latch/remote-access/attention-forwarder.credential` (`0600` in the
-///    `0700` directory, written atomically), and revoke and delete it when
-///    Remote Access is turned off or the enrollment is forgotten.
-/// 3. Here: read that file exactly as [`HostCredentialsFile`] reads its own
-///    (owner and mode checked, nothing written, nothing logged).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MacOwnerDecisionPending;
+/// Whether `token` has the forwarding credential's shape.
+fn forwarding_token(token: &str) -> bool {
+    let Some(rest) = token.strip_prefix("afc_") else {
+        return false;
+    };
+    let Some((id, secret)) = rest.split_once('.') else {
+        return false;
+    };
+    let hex = |value: &str, len: usize| {
+        value.len() == len
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
+    hex(id, 32) && hex(secret, 64)
+}
 
-impl CredentialSource for MacOwnerDecisionPending {
+impl CredentialSource for ForwardingCredentialFile {
     fn load(&self) -> Result<ForwardingCredential, CredentialProblem> {
-        Err(CredentialProblem::Unavailable)
+        let metadata = match fs::symlink_metadata(&self.path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CredentialProblem::NotEnrolled)
+            }
+            Err(_) => return Err(CredentialProblem::Malformed),
+        };
+        if !private_file(&self.path, &metadata, self.owner)
+            || !exact_modes(&self.path, &metadata)
+            || metadata.len() > MAX_CREDENTIAL_FILE
+        {
+            return Err(CredentialProblem::Malformed);
+        }
+        let bytes = Zeroizing::new(fs::read(&self.path).map_err(|_| CredentialProblem::Malformed)?);
+        let stored: StoredForwardingCredential =
+            serde_json::from_slice(&bytes).map_err(|_| CredentialProblem::Malformed)?;
+        let token = Zeroizing::new(stored.token);
+        if stored.version != 1 || !forwarding_token(&token) {
+            return Err(CredentialProblem::Malformed);
+        }
+        ForwardingCredential::new(&stored.address, token)
     }
 }
 
 /// The Linux host service's credential file (`PLAN_LINUX_REMOTE_HOST.md`,
 /// D3): `remote-access/host-credentials.json`, the shape of Desktop's
 /// `HostEnrollment`. Read only; refused unless it is a regular file owned by
-/// this user with mode `0600` in a directory with mode `0700`.
+/// this user with mode `0600` in a directory with mode `0700`. It holds the
+/// full host device token, so only the host service itself may use it for
+/// an in-process forwarder; the headless owner uses
+/// [`ForwardingCredentialFile`].
 #[derive(Clone, Debug)]
 pub struct HostCredentialsFile {
     path: PathBuf,
@@ -171,7 +244,9 @@ impl CredentialSource for HostCredentialsFile {
             }
             Err(_) => return Err(CredentialProblem::Malformed),
         };
-        if !private_file(&self.path, &metadata) {
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        if !private_file(&self.path, &metadata, uid) {
             return Err(CredentialProblem::Malformed);
         }
         let bytes = Zeroizing::new(fs::read(&self.path).map_err(|_| CredentialProblem::Malformed)?);
@@ -181,9 +256,19 @@ impl CredentialSource for HostCredentialsFile {
     }
 }
 
-fn private_file(path: &Path, metadata: &fs::Metadata) -> bool {
-    // SAFETY: geteuid has no preconditions.
-    let uid = unsafe { libc::geteuid() };
+/// The forwarding credential's modes exactly: the file `0600`, its
+/// directory `0700` (no set-id or sticky bits either).
+fn exact_modes(path: &Path, metadata: &fs::Metadata) -> bool {
+    let directory = path
+        .parent()
+        .and_then(|parent| fs::metadata(parent).ok())
+        .is_some_and(|parent| parent.permissions().mode() & 0o7777 == 0o700);
+    metadata.permissions().mode() & 0o7777 == 0o600 && directory
+}
+
+/// A regular file owned by `uid` with no group or other bits, in a
+/// directory owned by `uid` with none either.
+fn private_file(path: &Path, metadata: &fs::Metadata, uid: u32) -> bool {
     let parent_private = path
         .parent()
         .and_then(|parent| fs::metadata(parent).ok())

@@ -1074,15 +1074,15 @@ impl FakeControlPlane {
 /// W8b end to end: Desktop closed, only the headless owner `latch create`
 /// starts. A session blocked at a trust prompt opens an incident, the owner
 /// spools one alert for the paired phone and its own forwarder sends exactly
-/// one sealed request to a fake control plane. Linux credential backend (the
-/// `host-credentials.json` of PLAN_LINUX_REMOTE_HOST D3); the macOS backend
-/// waits on the owner's decision.
-#[cfg(not(target_os = "macos"))]
+/// one sealed request to a fake control plane, with the alert-only
+/// forwarding credential Desktop writes to
+/// `remote-access/attention-forwarder.credential` (W8c, option B; the same
+/// backend on macOS and Linux).
 #[test]
 fn a_blocked_session_with_only_the_headless_owner_sends_exactly_one_sealed_push() {
     use latch::cli::remote_access;
     use std::os::unix::fs::OpenOptionsExt;
-    const TOKEN: &str = "w8b_e2e_host_token_0123456789";
+    const TOKEN: &str = "afc_0123456789abcdef0123456789abcdef.0011223344556677889900aabbccddeeff0011223344556677889900aabbccdd";
     let _serial = serial();
     let harness = Harness::new(true);
     fs::write(
@@ -1106,7 +1106,9 @@ fn a_blocked_session_with_only_the_headless_owner_sends_exactly_one_sealed_push(
         .clone();
     remote_access::set_notification_key(&home, &device, &"22".repeat(32)).unwrap();
     let plane = FakeControlPlane::start();
-    let credentials = harness.home.join("remote-access/host-credentials.json");
+    let credentials = harness
+        .home
+        .join("remote-access/attention-forwarder.credential");
     fs::set_permissions(
         credentials.parent().unwrap(),
         fs::Permissions::from_mode(0o700),
@@ -1121,11 +1123,9 @@ fn a_blocked_session_with_only_the_headless_owner_sends_exactly_one_sealed_push(
     std::io::Write::write_all(
         &mut file,
         json!({
+            "version": 1,
             "address": format!("http://{}", plane.address),
-            "accountToken": "unused",
-            "deviceID": "dev_host",
-            "deviceToken": TOKEN,
-            "publicKey": "unused",
+            "token": TOKEN,
         })
         .to_string()
         .as_bytes(),
@@ -1167,6 +1167,7 @@ fn a_blocked_session_with_only_the_headless_owner_sends_exactly_one_sealed_push(
     let log = fs::read_to_string(harness.home.join("watchdog/headless.log")).unwrap();
     assert!(log.contains("forwarder forwarding"), "{log}");
     assert!(!log.contains(TOKEN) && !log.contains(TRUST_TEXT));
+    assert!(!log.contains("afc_"), "{log}");
     harness.stop(&id);
 }
 

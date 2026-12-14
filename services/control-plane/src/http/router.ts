@@ -92,6 +92,15 @@ export class Router {
     return this.add('DELETE', pattern, handler);
   }
 
+  /**
+   * Every registered route as `{ method, pattern }`, in registration order.
+   * Tests enumerate it so a route added later cannot be missed by a
+   * per-route authorization check.
+   */
+  routes(): Array<{ method: string; pattern: string }> {
+    return this.#routes.map((route) => ({ method: route.method, pattern: `/${route.segments.join('/')}` }));
+  }
+
   match(method: string, path: string): { handler: Handler; params: Record<string, string> } | null {
     const parts = path.split('/').filter((segment) => segment.length > 0);
     let pathExists = false;
