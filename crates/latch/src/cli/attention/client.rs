@@ -97,7 +97,9 @@ impl Link {
         match self {
             Self::Owner { path } => {
                 let wait = match request {
-                    Request::Events { wait_ms, .. } => Duration::from_millis(*wait_ms),
+                    Request::Events { wait_ms, .. } | Request::StreamRead { wait_ms, .. } => {
+                        Duration::from_millis(*wait_ms)
+                    }
                     _ => Duration::ZERO,
                 };
                 ipc::call(path, request, wait + Duration::from_secs(30)).map_err(failure)
