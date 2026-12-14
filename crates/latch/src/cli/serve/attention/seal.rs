@@ -9,6 +9,17 @@
 //! ciphertext. The `info` string pins the purpose and version; the event id
 //! is the associated data, so a sealed payload cannot be replayed under a
 //! different event.
+//!
+//! An incident alert adds the "version 2" keys of
+//! `docs/DECISION_ATTENTION_INBOX.md`: `i` (incident id), `c` (category
+//! code) and `x` (expiry, Unix seconds). The phones shipped today refuse a
+//! `v` other than 1 and a `k` other than `approval` or `completion`, and
+//! ignore keys they do not know. So the version byte stays
+//! [`PAYLOAD_VERSION`] and an incident alert says `"k": "approval"`: a shipped
+//! phone opens the blob and shows its generic "needs your input" wording,
+//! and a phone that knows the new keys words the alert from the category
+//! and drops it after the expiry. The `info` string is unchanged for the
+//! same reason.
 
 use anyhow::{anyhow, Result};
 use hpke::aead::ChaCha20Poly1305;
@@ -18,9 +29,20 @@ use hpke::{Deserializable, OpModeS, Serializable};
 use serde::Serialize;
 
 use super::AttentionKind;
+use crate::attention::contract::AttentionCategory;
 
 /// HPKE `info`: purpose and payload version. The phone must use the same.
 pub const INFO: &[u8] = b"latch-attention/v1";
+
+/// The `v` every payload carries, incident alerts included. Changing it
+/// leaves every phone that only knows version 1 with the generic alert, so
+/// it moves only once the owner decides that those phones are gone.
+pub const PAYLOAD_VERSION: u8 = 1;
+
+/// Longest sealed payload a phone accepts, as hex characters
+/// (`AttentionPayload.maxSealedHexLength`); the control plane allows the
+/// same.
+pub const MAX_SEALED_HEX: usize = 2048;
 
 /// Longest name or title carried, in characters. Keeps the sealed payload
 /// well inside APNs' 4 KiB limit whatever a session was called.
@@ -50,19 +72,32 @@ pub struct Payload {
     /// none are, so the alert says the agent finished working.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub b: Option<u32>,
+    /// Incident id (`inc_…`) of an incident alert.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub i: Option<String>,
+    /// Incident category code of an incident alert. Sealed: the control
+    /// plane never sees it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub c: Option<&'static str>,
+    /// Unix seconds after which the phone drops the alert unshown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<u64>,
 }
 
 impl Payload {
-    /// Builds the version-1 payload, bounding the labels.
+    /// Builds the payload, bounding the labels.
     pub fn new(session: &str, name: &str, title: Option<&str>, kind: AttentionKind) -> Self {
         Self {
-            v: 1,
+            v: PAYLOAD_VERSION,
             s: session.to_owned(),
             n: truncate(name),
             t: title.map(truncate).filter(|value| !value.is_empty()),
             r: None,
             a: None,
             b: None,
+            i: None,
+            c: None,
+            x: None,
             k: match kind {
                 AttentionKind::Approval => "approval",
                 AttentionKind::Completion => "completion",
@@ -82,10 +117,43 @@ impl Payload {
         self.b = count.filter(|count| *count > 0);
         self
     }
+    /// Names the incident an alert is about, its category, and when the
+    /// alert goes stale.
+    pub fn with_incident(
+        mut self,
+        incident_id: &str,
+        category: AttentionCategory,
+        expires_at: u64,
+    ) -> Self {
+        self.i = Some(incident_id.chars().take(MAX_LABEL_CHARS).collect());
+        self.c = category_code(category);
+        self.x = Some(expires_at);
+        self
+    }
 }
 
+/// The contract spelling of a category, or `None` for one this build does
+/// not know (the phone then says "needs attention").
+pub fn category_code(category: AttentionCategory) -> Option<&'static str> {
+    Some(match category {
+        AttentionCategory::NeedsInput => "needs_input",
+        AttentionCategory::SignInRequired => "sign_in_required",
+        AttentionCategory::ConnectionProblem => "connection_problem",
+        AttentionCategory::RateLimited => "rate_limited",
+        AttentionCategory::AgentStopped => "agent_stopped",
+        AttentionCategory::PossiblyStalled => "possibly_stalled",
+        AttentionCategory::Unknown => return None,
+    })
+}
+
+/// Bounds a label. Control characters are dropped: JSON spells each as six
+/// bytes, which would break the size bound the phone relies on.
 fn truncate(value: &str) -> String {
-    value.chars().take(MAX_LABEL_CHARS).collect()
+    value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(MAX_LABEL_CHARS)
+        .collect()
 }
 
 /// Seals `payload` to `recipient` (an X25519 public key) for `event_id`.
@@ -111,6 +179,8 @@ pub fn seal(recipient: &[u8; 32], event_id: &str, payload: &Payload) -> Result<S
 mod tests {
     use super::*;
     use hpke::{Kem as _, OpModeR};
+
+    use super::interop;
 
     fn open(
         secret: &<X25519HkdfSha256 as hpke::Kem>::PrivateKey,
@@ -181,6 +251,113 @@ mod tests {
         assert!(wrong_event.is_err());
     }
 
+    /// What the phone shipped before incident alerts accepts, mirrored from
+    /// `AttentionPayload.init(from:)` in `apps/LatchMobile`: `v` must be 1,
+    /// `k` must be `approval` or `completion`, `s` and `n` are required,
+    /// and keys it does not know are ignored.
+    #[derive(serde::Deserialize, Debug)]
+    struct ShippedPhonePayload {
+        v: i64,
+        s: String,
+        n: String,
+        #[allow(dead_code)]
+        t: Option<String>,
+        k: String,
+    }
+
+    fn shipped_phone_opens(plaintext: &[u8]) -> Option<ShippedPhonePayload> {
+        let payload: ShippedPhonePayload = serde_json::from_slice(plaintext).ok()?;
+        (payload.v == 1 && (payload.k == "approval" || payload.k == "completion"))
+            .then_some(payload)
+    }
+
+    fn incident_payload() -> Payload {
+        Payload::new(
+            "ses_1",
+            "auth-refactor",
+            Some("Refactor auth"),
+            AttentionKind::Approval,
+        )
+        .with_incident(
+            "inc_0123456789abcdef0123456789abcdef",
+            AttentionCategory::SignInRequired,
+            1_800_000_600,
+        )
+    }
+
+    #[test]
+    fn an_incident_alert_carries_its_id_category_and_expiry_sealed() {
+        let (secret, public) = X25519HkdfSha256::gen_keypair();
+        let key: [u8; 32] = public.to_bytes().as_slice().try_into().unwrap();
+        let event = "0123456789abcdef0123456789abcdef";
+        let wire = seal(&key, event, &incident_payload()).unwrap();
+        let opened = open(&secret, event, &wire);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&opened).unwrap(),
+            serde_json::json!({
+                "v": 1, "s": "ses_1", "n": "auth-refactor", "t": "Refactor auth",
+                "k": "approval", "i": "inc_0123456789abcdef0123456789abcdef",
+                "c": "sign_in_required", "x": 1_800_000_600u64,
+            })
+        );
+        // Nothing about the incident is readable on the wire.
+        for forbidden in ["sign_in", "inc_", "ses_1", "auth-refactor", "Refactor"] {
+            assert!(!wire.contains(forbidden), "{forbidden} in the clear");
+        }
+    }
+
+    /// A phone that only knows version 1 still opens an incident alert: it
+    /// reads the session and shows its generic approval wording.
+    #[test]
+    fn a_version_1_phone_opens_an_incident_alert() {
+        let (secret, public) = X25519HkdfSha256::gen_keypair();
+        let key: [u8; 32] = public.to_bytes().as_slice().try_into().unwrap();
+        let event = "0123456789abcdef0123456789abcdef";
+        let wire = seal(&key, event, &incident_payload()).unwrap();
+        let opened = open(&secret, event, &wire);
+        let payload = shipped_phone_opens(&opened).expect("a v1 phone refuses the incident alert");
+        assert_eq!(payload.s, "ses_1");
+        assert_eq!(payload.n, "auth-refactor");
+        assert_eq!(payload.k, "approval");
+        // The shared vector, which the phone's tests open too.
+        let unhex = |value: &str| -> Vec<u8> {
+            (0..value.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let secret =
+            <X25519HkdfSha256 as hpke::Kem>::PrivateKey::from_bytes(&unhex(interop::SECRET))
+                .unwrap();
+        let opened = open(&secret, interop::EVENT, interop::INCIDENT_WIRE);
+        assert!(shipped_phone_opens(&opened).is_some());
+    }
+
+    #[test]
+    fn the_largest_incident_alert_fits_the_phone_limit() {
+        let (_, public) = X25519HkdfSha256::gen_keypair();
+        let key: [u8; 32] = public.to_bytes().as_slice().try_into().unwrap();
+        // Four-byte characters and control characters in every label.
+        let label = "\u{1F600}\u{0007}".repeat(400);
+        let payload = Payload::new(
+            &format!("ses_{}", "a".repeat(64)),
+            &label,
+            Some(&label),
+            AttentionKind::Approval,
+        )
+        .with_incident(
+            &format!("inc_{}", "f".repeat(80)),
+            AttentionCategory::ConnectionProblem,
+            u64::MAX,
+        );
+        let wire = seal(&key, "0123456789abcdef0123456789abcdef", &payload).unwrap();
+        assert!(
+            wire.len() <= MAX_SEALED_HEX,
+            "{} hex characters",
+            wire.len()
+        );
+    }
+
     #[test]
     fn labels_are_bounded() {
         let long = "x".repeat(500);
@@ -200,6 +377,9 @@ pub(crate) mod interop {
     pub const SECRET: &str = "896615161d5c4dab6be99bb69b180f22c86eb0ac1b8912e958ed5dd08813573b";
     /// Event id used as associated data.
     pub const EVENT: &str = "0123456789abcdef0123456789abcdef";
+    /// Sealed incident alert, same key and event:
+    /// `{"v":1,"s":"ses_vector","n":"auth-refactor","t":"Refactor auth","k":"approval","i":"inc_0123456789abcdef0123456789abcdef","c":"needs_input","x":1800000600}`.
+    pub const INCIDENT_WIRE: &str = "7239545aa568996c8c6a364f1e08c4cbec8b54bd576a8c8e94627c49a6820a1aaa7e72e5ec7f798561fdaf69b6fed18abce1de05c74e5bd7d71823145beb5435115da3735c1b8fd2abe67f86cda6ce6c9b5901e45853cb31c2e2645943898abaf0914184d00a03d91c0cfaafab2258b127cddbfda95bd980aaa1da2bb7604ddf933dc8d9a3bf29670be33e1ffe07dcceb144798cd043dba64a5faddde0603071d0c86fd2a5265daefb94623eb412dfda7626761e780755bc41491979df5a95c4004504ca09bb2dd788ac38";
     /// Sealed `{"v":1,"s":"ses_vector","n":"auth-refactor","t":"Refactor auth","k":"approval"}`.
     pub const WIRE: &str = "5395375bbdd01f8bf21bdef04680cbec79f3a2f8b3c110e5d0b3186636666c448553f9cf22c79b1b6ab25b15835e5f5256bacc499ec9f868201ccbdceea3c8f61a11422f256646f245c9acb01acb68787147a91ac93d9058e19acb2071a7acdbf93308d752a83beea3bea4abd7f8d548e758c16f473d3176e61a7541985ac6";
 

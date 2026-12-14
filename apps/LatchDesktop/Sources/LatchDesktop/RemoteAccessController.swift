@@ -383,7 +383,8 @@ final class RemoteAccessController: ObservableObject {
             },
             notify: { clientID, event in
                 _ = try await controlPlane.notifyAttention(
-                    clientDeviceID: clientID, eventID: event.eventID, sealed: event.sealed
+                    clientDeviceID: clientID, eventID: event.eventID, sealed: event.sealed,
+                    incidentID: event.incidentID
                 )
             }
         )

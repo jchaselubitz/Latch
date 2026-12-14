@@ -19,6 +19,27 @@
 //! Nothing here reads harness transcripts or takes a terminal surface. The
 //! only signal is the Hub-normalized `ConversationState` phase and pending
 //! request.
+//!
+//! ## Two producers, chosen by `attention.watchdog`
+//!
+//! - `off` and `shadow`: the legacy producer above spools every approval and
+//!   completion transition, exactly as before the watchdog existed.
+//! - `on`, with the incident engine running: phone alerts that something is
+//!   blocked come from incidents instead ([`AttentionWatcher::drive_incidents`]).
+//!   Each alert the engine offers (once per incident, when it first becomes
+//!   alertable and is not muted) becomes one spool entry per paired device
+//!   that may observe. Its event id is derived from the device, the
+//!   incident id and the revision that made it alertable, and is recorded
+//!   like a legacy one, so a redraw, a reconnect or a gateway restart can
+//!   never spool a second alert for the same incident. The legacy producer
+//!   keeps spooling completions only (decision D3).
+//!
+//! Stale alerts are dropped at every step: before an entry is written the
+//! incident must still be open and unmuted and the device still allowed;
+//! when an incident resolves its undelivered entries are removed; and
+//! [`pending_events`], which every forwarder pass reads, rechecks expiry,
+//! the device's grant and the incident's current state, and removes what
+//! no longer holds.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -31,6 +52,11 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
+use crate::attention::contract::{
+    AttentionEventType, AttentionIncident, AttentionStatus, AttentionUrgency,
+};
+use crate::attention::{AttentionAlert, WatchdogMode};
+use crate::cli::attention::service::Service;
 use crate::cli::remote_access::{self, DevicePermission};
 use crate::conversation::{
     ConversationHub, ConversationId, ConversationItemKind, ConversationPhase, MutationEffect,
@@ -51,6 +77,10 @@ pub const MAX_DEDUPE_RECORDS: usize = 256;
 pub const SPOOL_TTL: Duration = Duration::from_secs(10 * 60);
 /// How often watched sessions are examined for transitions.
 pub const TICK: Duration = Duration::from_secs(2);
+/// How long an incident alert stays worth showing. Past it the phone drops
+/// the alert and forwarders skip the entry; it matches the control plane's
+/// APNs expiry.
+pub const INCIDENT_ALERT_TTL: Duration = Duration::from_secs(10 * 60);
 /// Running agent sessions watched automatically, most recently active first.
 pub const MAX_AUTO_WATCHED_SESSIONS: usize = 32;
 /// How often the session list behind automatic watches is re-read. Listing
@@ -93,6 +123,16 @@ pub struct AttentionEvent {
     /// between the Mac and the phone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<String>,
+    /// The incident an incident alert is about (`inc_…`, an opaque digest).
+    /// Forwarders pass it to the control plane as the APNs collapse id, and
+    /// recheck it before every send. Absent on legacy events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident_id: Option<String>,
+    /// Unix seconds after which the entry is stale: forwarders skip it and
+    /// the phone drops it. Absent on legacy events, which expire with the
+    /// spool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
 /// What a notification can say about a session.
@@ -135,6 +175,9 @@ struct State {
     labels: HashMap<String, SessionLabel>,
     /// Unix seconds of the last session listing, `None` before the first.
     listed_at: Option<u64>,
+    /// Mode `on` with the incident engine running: approvals come from
+    /// incidents, and the legacy producer spools completions only.
+    incident_driven: bool,
 }
 
 /// Owner of watched-session subscriptions and the attention spool.
@@ -163,6 +206,7 @@ impl AttentionWatcher {
                 automatic: Vec::new(),
                 labels: HashMap::new(),
                 listed_at: None,
+                incident_driven: false,
             })),
         }
     }
@@ -367,6 +411,11 @@ impl AttentionWatcher {
                     events.push((AttentionKind::Completion, revision, None));
                 }
             }
+            if state.incident_driven {
+                // Blockers reach the phone as incidents; only completions
+                // stay on this path.
+                events.retain(|(kind, _, _)| *kind == AttentionKind::Completion);
+            }
             let label = state.labels.get(&session).cloned().unwrap_or_default();
             for (kind, event_revision, request) in events {
                 let request_kind = request
@@ -411,6 +460,8 @@ impl AttentionWatcher {
                         created_at: now,
                         session_id: Some(session.clone()),
                         sealed,
+                        incident_id: None,
+                        expires_at: None,
                     };
                     if spool(&self.home, &event).is_ok() {
                         state.persisted.delivered.push_back(event_id);
@@ -471,6 +522,206 @@ impl AttentionWatcher {
             );
         }
     }
+
+    /// Selects the phone-push producer for this gateway. In mode `on` the
+    /// incident engine behind `service` feeds phone alerts and the legacy
+    /// producer keeps completions only; in `shadow` and `off` nothing
+    /// changes. Returns whether incidents now drive push. Call it before
+    /// [`Self::run`] so no legacy approval slips out first.
+    pub fn drive_incidents(&self, service: &Service) -> bool {
+        if service.mode() != WatchdogMode::On {
+            return false;
+        }
+        self.state
+            .lock()
+            .expect("attention poisoned")
+            .incident_driven = true;
+        tokio::spawn(self.clone().run_incidents(service.clone()));
+        true
+    }
+
+    /// Whether incidents drive phone alerts.
+    pub fn incident_driven(&self) -> bool {
+        self.state
+            .lock()
+            .expect("attention poisoned")
+            .incident_driven
+    }
+
+    /// Turns the engine's alerts into spool entries and withdraws entries
+    /// whose incident resolved, until the engine goes away. A receiver that
+    /// falls behind skips what it missed: alerts are best effort, and the
+    /// forwarder's recheck still drops anything stale.
+    pub async fn run_incidents(self, service: Service) {
+        use tokio::sync::broadcast::error::RecvError;
+        let mut alerts = service.attention().subscribe_alerts();
+        let mut events = service.attention().subscribe_events();
+        loop {
+            tokio::select! {
+                alert = alerts.recv() => match alert {
+                    Ok(alert) => {
+                        let watcher = self.clone();
+                        let service = service.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            watcher.spool_alert(&service, &alert, crate::util::unix_secs())
+                        })
+                        .await;
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                },
+                event = events.recv() => match event {
+                    Ok(event) if event.event_type == AttentionEventType::Resolved => {
+                        let home = self.home.clone();
+                        let incident = event.incident_id.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            withdraw_incident(&home, &incident)
+                        })
+                        .await;
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                },
+            }
+        }
+    }
+
+    /// Spools one incident alert: one entry per device allowed to observe,
+    /// after rechecking that the incident is still open, alertable and not
+    /// muted. Returns the entries written.
+    pub fn spool_alert(
+        &self,
+        service: &Service,
+        alert: &AttentionAlert,
+        now: u64,
+    ) -> Vec<AttentionEvent> {
+        if service.mode() != WatchdogMode::On {
+            return Vec::new();
+        }
+        let Ok(incident) = service.incident(&alert.incident_id) else {
+            return Vec::new();
+        };
+        self.spool_incident(&incident, alert.revision, now)
+    }
+
+    fn spool_incident(
+        &self,
+        incident: &AttentionIncident,
+        revision: u64,
+        now: u64,
+    ) -> Vec<AttentionEvent> {
+        if !deliverable(incident) {
+            return Vec::new();
+        }
+        let devices = allowed_devices(&self.home);
+        if devices.is_empty() {
+            return Vec::new();
+        }
+        let session = incident.session_ref.clone();
+        let missing_label = !self
+            .state
+            .lock()
+            .expect("attention poisoned")
+            .labels
+            .contains_key(&session);
+        // An alert can name a session the last listing had not seen yet.
+        let listing = missing_label.then(|| list_agent_sessions(&self.home));
+        let mut state = self.state.lock().expect("attention poisoned");
+        if let Some((_, labels)) = listing {
+            state.labels.extend(labels);
+        }
+        let label = state.labels.get(&session).cloned().unwrap_or_default();
+        let expires_at = now + INCIDENT_ALERT_TTL.as_secs();
+        let mut spooled = Vec::new();
+        for device in &devices {
+            let event_id = incident_event_id(device, &incident.incident_id, revision);
+            if state.persisted.delivered.iter().any(|id| *id == event_id) {
+                continue;
+            }
+            let sealed = remote_access::notification_key(&self.home, device).and_then(|key| {
+                // `approval`, so a phone that only knows version 1 still
+                // opens it (see `seal`).
+                let payload = seal::Payload::new(
+                    &session,
+                    &label.name,
+                    label.title.as_deref(),
+                    AttentionKind::Approval,
+                )
+                .with_incident(
+                    &incident.incident_id,
+                    incident.category,
+                    expires_at,
+                );
+                seal::seal(&key, &event_id, &payload).ok()
+            });
+            let event = AttentionEvent {
+                event_id: event_id.clone(),
+                device_id: device.clone(),
+                kind: AttentionKind::Approval,
+                request_kind: None,
+                created_at: now,
+                session_id: Some(session.clone()),
+                sealed,
+                incident_id: Some(incident.incident_id.clone()),
+                expires_at: Some(expires_at),
+            };
+            if spool(&self.home, &event).is_ok() {
+                state.persisted.delivered.push_back(event_id);
+                while state.persisted.delivered.len() > MAX_DEDUPE_RECORDS {
+                    state.persisted.delivered.pop_front();
+                }
+                spooled.push(event);
+            }
+        }
+        if !spooled.is_empty() {
+            let _ = persist(&self.home, &state.persisted);
+        }
+        spooled
+    }
+}
+
+/// Whether an incident still deserves a phone alert: open, not muted, and
+/// at an alertable urgency (`waiting` is status only).
+fn deliverable(incident: &AttentionIncident) -> bool {
+    incident.status == AttentionStatus::Open
+        && !incident.muted
+        && incident.urgency != AttentionUrgency::Waiting
+}
+
+/// Paired devices that are not revoked and may observe.
+fn allowed_devices(home: &LatchHome) -> Vec<String> {
+    remote_access::list_devices(home)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|device| !device.revoked && device.permission.permits(DevicePermission::Observe))
+        .map(|device| device.device_id)
+        .collect()
+}
+
+/// Event id of one incident alert for one device: a digest of the device,
+/// the incident id and the revision that made it alertable. Redraws,
+/// reconnects and restarts keep all three, so they keep the id.
+fn incident_event_id(device: &str, incident: &str, revision: u64) -> String {
+    let mut digest = sha2::Sha256::new();
+    digest.update(b"latch-attention-incident/v1\0");
+    digest.update(device.as_bytes());
+    digest.update([0]);
+    digest.update(incident.as_bytes());
+    digest.update([0]);
+    digest.update(revision.to_be_bytes());
+    let value = digest.finalize();
+    crate::hex::encode(&value[..16])
+}
+
+/// Removes every undelivered spool entry for `incident`. Returns how many.
+pub fn withdraw_incident(home: &LatchHome, incident: &str) -> usize {
+    let mut removed = 0;
+    for (path, event) in spool_entries(home) {
+        if event.incident_id.as_deref() == Some(incident) && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 fn transition(previous: Observed, current: Observed) -> Option<AttentionKind> {
@@ -602,23 +853,43 @@ fn spool(home: &LatchHome, event: &AttentionEvent) -> Result<()> {
     write_private(&path, &serde_json::to_vec(event)?)
 }
 
-/// Removes spool entries past [`SPOOL_TTL`]; Desktop removes the ones it
-/// forwards.
-fn sweep_spool(home: &LatchHome, now: u64) -> Result<()> {
+/// Every spool entry that parses, with its path. Entries that do not parse
+/// are removed.
+fn spool_entries(home: &LatchHome) -> Vec<(PathBuf, AttentionEvent)> {
     let dir = spool_dir(home);
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(&dir)? {
-        let path = entry?.path();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
         let Ok(bytes) = fs::read(&path) else {
             continue;
         };
-        let Ok(event) = serde_json::from_slice::<AttentionEvent>(&bytes) else {
-            let _ = fs::remove_file(&path);
-            continue;
-        };
-        if now.saturating_sub(event.created_at) > SPOOL_TTL.as_secs() {
+        match serde_json::from_slice::<AttentionEvent>(&bytes) {
+            Ok(event) => found.push((path, event)),
+            Err(_) => {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    found
+}
+
+/// Whether an entry is past its own expiry or the spool's.
+fn expired(event: &AttentionEvent, now: u64) -> bool {
+    now.saturating_sub(event.created_at) > SPOOL_TTL.as_secs()
+        || event.expires_at.is_some_and(|at| now >= at)
+}
+
+/// Removes spool entries past [`SPOOL_TTL`] or their own expiry; Desktop
+/// removes the ones it forwards.
+fn sweep_spool(home: &LatchHome, now: u64) -> Result<()> {
+    for (path, event) in spool_entries(home) {
+        if expired(&event, now) {
             let _ = fs::remove_file(&path);
         }
     }
@@ -639,21 +910,42 @@ pub fn acknowledge(home: &LatchHome, event_id: &str) -> Result<()> {
     }
 }
 
-/// Reads every pending spool entry, oldest first.
+/// Reads every pending spool entry that is still worth sending, oldest
+/// first. Every forwarder pass reads through here, so this is the recheck
+/// before each send and each retry. An incident entry that reached its
+/// expiry, whose device was revoked or lost its observe grant, or whose
+/// incident resolved or was muted since it was spooled is removed instead of
+/// returned. Legacy entries are returned as they always were.
 pub fn pending_events(home: &LatchHome) -> Result<Vec<AttentionEvent>> {
-    let dir = spool_dir(home);
-    if !dir.is_dir() {
-        return Ok(Vec::new());
-    }
+    pending_events_at(home, crate::util::unix_secs())
+}
+
+fn pending_events_at(home: &LatchHome, now: u64) -> Result<Vec<AttentionEvent>> {
+    let entries = spool_entries(home);
+    let mut devices: Option<Vec<String>> = None;
+    let mut open: Option<Option<Vec<AttentionIncident>>> = None;
     let mut events = Vec::new();
-    for entry in fs::read_dir(&dir)? {
-        let path = entry?.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
+    for (path, event) in entries {
+        if let Some(id) = event.incident_id.as_deref() {
+            let devices = devices.get_or_insert_with(|| allowed_devices(home));
+            // Read the store once per pass, and only when an incident entry
+            // is waiting. An unreadable store keeps the entry: its expiry
+            // still bounds how stale it can get.
+            let open = open.get_or_insert_with(|| {
+                crate::attention::store::read_open_incidents(&crate::attention::attention_dir(home))
+                    .ok()
+            });
+            let current = open.as_ref().is_none_or(|open| {
+                open.iter()
+                    .any(|incident| incident.incident_id == id && deliverable(incident))
+            });
+            let stale = event.expires_at.is_none_or(|at| now >= at);
+            if stale || !current || !devices.contains(&event.device_id) {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
         }
-        if let Ok(event) = serde_json::from_slice::<AttentionEvent>(&fs::read(&path)?) {
-            events.push(event);
-        }
+        events.push(event);
     }
     events.sort_by_key(|event| event.created_at);
     Ok(events)
@@ -1109,5 +1401,471 @@ mod tests {
         let file = fs::read(watches_path(&watcher.home)).unwrap();
         let text = String::from_utf8(file).unwrap();
         assert!(!text.contains("prompt"));
+    }
+
+    // ----- incident-driven push (W8) ---------------------------------------
+
+    mod incidents {
+        use super::*;
+        use crate::attention::contract::AttentionObservation;
+        use crate::attention::{attention_dir, Clock, SystemClock};
+        use crate::cli::attention::testing::{clear, observe, permission, service, trust};
+        use crate::watchdog::{WatchChange, WatchEvent};
+        use hpke::{Deserializable, Kem as _, OpModeR, Serializable};
+        use tokio::sync::broadcast;
+
+        type Kem = hpke::kem::X25519HkdfSha256;
+        const SESSION: &str = "ses_w8push";
+        const NAME: &str = "secret-project-name";
+        const TITLE: &str = "Refactor the billing secrets";
+        const NOW: u64 = 1_800_000_000;
+
+        struct Rig {
+            directory: tempfile::TempDir,
+            home: LatchHome,
+            devices: Vec<String>,
+            secret: <Kem as hpke::Kem>::PrivateKey,
+            service: Service,
+            alerts: broadcast::Receiver<AttentionAlert>,
+            watcher: AttentionWatcher,
+            seq: u64,
+        }
+
+        /// A home with two paired devices (the first with a notification
+        /// key), an incident engine in mode `mode` in the home's attention
+        /// directory, and a watcher whose label for the session is known.
+        fn rig(mode: WatchdogMode) -> Rig {
+            let (directory, home, first) = enrolled_home();
+            remote_access::authorize_enrollment(
+                &home,
+                &format!("enr_{}", "3".repeat(32)),
+                &"cd".repeat(32),
+                "Tablet",
+                DevicePermission::Observe,
+                &format!("dev_{}", "4".repeat(32)),
+            )
+            .unwrap();
+            let second = remote_access::list_devices(&home)
+                .unwrap()
+                .into_iter()
+                .find(|device| device.device_id != first)
+                .unwrap()
+                .device_id;
+            let (secret, public) = Kem::gen_keypair();
+            remote_access::set_notification_key(
+                &home,
+                &first,
+                &crate::hex::encode(&public.to_bytes()),
+            )
+            .unwrap();
+            let service = service(&attention_dir(&home), mode);
+            let alerts = service.attention().subscribe_alerts();
+            let hub = ConversationHub::new(directory.path().join("hub")).unwrap();
+            let watcher = AttentionWatcher::new(home.clone(), hub);
+            label(&watcher);
+            Rig {
+                directory,
+                home,
+                devices: vec![first, second],
+                secret,
+                service,
+                alerts,
+                watcher,
+                seq: 0,
+            }
+        }
+
+        fn label(watcher: &AttentionWatcher) {
+            watcher.state.lock().unwrap().labels.insert(
+                SESSION.to_owned(),
+                SessionLabel {
+                    name: NAME.to_owned(),
+                    title: Some(TITLE.to_owned()),
+                },
+            );
+        }
+
+        impl Rig {
+            fn next(&mut self) -> u64 {
+                self.seq += 1;
+                self.seq
+            }
+
+            fn change(&mut self, change: WatchChange) {
+                let event = WatchEvent {
+                    seq: self.next(),
+                    session: SESSION.to_owned(),
+                    at_unix_ms: SystemClock.now_ms(),
+                    change,
+                };
+                self.service.attention().with(|engine| engine.apply(&event));
+            }
+
+            /// Feeds every alert the engine offered to the producer, as
+            /// `run_incidents` does. Returns the entries written.
+            fn pump(&mut self, now: u64) -> Vec<AttentionEvent> {
+                let mut spooled = Vec::new();
+                while let Ok(alert) = self.alerts.try_recv() {
+                    spooled.extend(self.watcher.spool_alert(&self.service, &alert, now));
+                }
+                spooled
+            }
+
+            /// A gateway restart: a new engine on the same store and a new
+            /// watcher on the same home.
+            fn restart(&mut self) {
+                let mode = self.service.mode();
+                self.service = service(&attention_dir(&self.home), mode);
+                self.alerts = self.service.attention().subscribe_alerts();
+                let hub = ConversationHub::new(self.directory.path().join("hub2")).unwrap();
+                self.watcher = AttentionWatcher::new(self.home.clone(), hub);
+                label(&self.watcher);
+            }
+
+            fn open_ids(&self) -> Vec<String> {
+                self.service
+                    .list(&crate::attention::ListFilter::default())
+                    .incidents
+                    .into_iter()
+                    .map(|incident| incident.incident_id)
+                    .collect()
+            }
+        }
+
+        fn unhex(value: &str) -> Vec<u8> {
+            (0..value.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
+                .collect()
+        }
+
+        fn open_sealed(rig: &Rig, event: &AttentionEvent) -> serde_json::Value {
+            let bytes = unhex(event.sealed.as_deref().expect("sealed"));
+            let (encapped, ciphertext) = bytes.split_at(32);
+            let opened =
+                hpke::single_shot_open::<hpke::aead::ChaCha20Poly1305, hpke::kdf::HkdfSha256, Kem>(
+                    &OpModeR::Base,
+                    &rig.secret,
+                    &<Kem as hpke::Kem>::EncappedKey::from_bytes(encapped).unwrap(),
+                    seal::INFO,
+                    ciphertext,
+                    event.event_id.as_bytes(),
+                )
+                .unwrap();
+            serde_json::from_slice(&opened).unwrap()
+        }
+
+        #[test]
+        fn one_incident_is_one_entry_per_device_across_redraw_reconnect_and_restart() {
+            let mut rig = rig(WatchdogMode::On);
+            rig.seq = 1;
+            observe(&rig.service, SESSION, 1, permission("req_1"));
+            let first = rig.pump(NOW);
+            assert_eq!(first.len(), 2, "one entry per allowed device");
+            let incident = rig.open_ids().remove(0);
+            for event in &first {
+                assert_eq!(event.incident_id.as_deref(), Some(incident.as_str()));
+                assert_eq!(event.kind, AttentionKind::Approval);
+                assert_eq!(event.expires_at, Some(NOW + INCIDENT_ALERT_TTL.as_secs()));
+            }
+            assert_ne!(first[0].event_id, first[1].event_id);
+
+            // The same prompt redrawn, then observation lost and regained.
+            let seq = rig.next();
+            observe(&rig.service, SESSION, seq, permission("req_1"));
+            observe(&rig.service, SESSION, seq + 1, trust());
+            rig.seq = seq + 1;
+            rig.change(WatchChange::Observation {
+                observation: AttentionObservation::Unknown,
+            });
+            rig.change(WatchChange::Observation {
+                observation: AttentionObservation::Live,
+            });
+            let seq = rig.next();
+            observe(&rig.service, SESSION, seq, permission("req_1"));
+            assert!(
+                rig.pump(NOW + 1).is_empty(),
+                "a redraw or reconnect re-alerted"
+            );
+            assert_eq!(rig.open_ids(), std::slice::from_ref(&incident));
+
+            // A gateway restart reopens the store and finds the prompt again.
+            rig.restart();
+            let seq = rig.next();
+            observe(&rig.service, SESSION, seq, permission("req_1"));
+            assert!(rig.pump(NOW + 2).is_empty(), "a restart re-alerted");
+            // Even an alert offered twice spools once per device.
+            let alert = AttentionAlert {
+                incident_id: incident.clone(),
+                session_ref: SESSION.to_owned(),
+                category: crate::attention::contract::AttentionCategory::NeedsInput,
+                urgency: AttentionUrgency::ActionRequired,
+                revision: 1,
+                cursor: String::new(),
+            };
+            let replay = rig.watcher.spool_alert(&rig.service, &alert, NOW + 3);
+            assert!(replay.is_empty(), "a replayed alert spooled again");
+            assert_eq!(pending_events_at(&rig.home, NOW + 3).unwrap().len(), 2);
+        }
+
+        #[test]
+        fn a_second_distinct_incident_is_a_second_entry() {
+            let mut rig = rig(WatchdogMode::On);
+            observe(&rig.service, SESSION, 1, permission("req_1"));
+            assert_eq!(rig.pump(NOW).len(), 2);
+            clear(&rig.service, SESSION, 2, &permission("req_1"));
+            observe(&rig.service, SESSION, 3, permission("req_2"));
+            rig.seq = 3;
+            let second = rig.pump(NOW + 1);
+            assert_eq!(second.len(), 2);
+            let ids: std::collections::HashSet<_> = pending_events_at(&rig.home, NOW + 1)
+                .unwrap()
+                .into_iter()
+                .filter_map(|event| event.incident_id)
+                .collect();
+            assert_eq!(ids.len(), 1, "the resolved first incident was withdrawn");
+            assert_eq!(
+                second[0].incident_id.as_ref(),
+                rig.open_ids().first(),
+                "the second entry names the new incident"
+            );
+        }
+
+        #[test]
+        fn an_incident_resolved_before_forwarding_sends_nothing() {
+            let mut rig = rig(WatchdogMode::On);
+            observe(&rig.service, SESSION, 1, permission("req_1"));
+            assert_eq!(rig.pump(NOW).len(), 2);
+            // Resolution with the producer's withdrawal not yet run: the
+            // forwarder's recheck drops the entries.
+            clear(&rig.service, SESSION, 2, &permission("req_1"));
+            assert!(rig.open_ids().is_empty());
+            assert!(pending_events_at(&rig.home, NOW + 1).unwrap().is_empty());
+            assert!(
+                spool_entries(&rig.home).is_empty(),
+                "stale entries stay on disk"
+            );
+
+            // And the producer's withdrawal removes them on its own.
+            observe(&rig.service, SESSION, 3, permission("req_9"));
+            let incident = rig.pump(NOW + 2)[0].incident_id.clone().unwrap();
+            assert_eq!(withdraw_incident(&rig.home, &incident), 2);
+            assert!(spool_entries(&rig.home).is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_running_producer_spools_alerts_and_withdraws_on_resolution() {
+            let rig = rig(WatchdogMode::On);
+            assert!(rig.watcher.drive_incidents(&rig.service));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            observe(&rig.service, SESSION, 1, permission("req_1"));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while spool_entries(&rig.home).len() < 2 && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(spool_entries(&rig.home).len(), 2);
+            clear(&rig.service, SESSION, 2, &permission("req_1"));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !spool_entries(&rig.home).is_empty() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                spool_entries(&rig.home).is_empty(),
+                "resolution left entries behind"
+            );
+        }
+
+        #[test]
+        fn a_revoked_device_gets_nothing() {
+            let mut rig = rig(WatchdogMode::On);
+            remote_access::revoke(&rig.home, &rig.devices[1]).unwrap();
+            observe(&rig.service, SESSION, 1, permission("req_1"));
+            let spooled = rig.pump(NOW);
+            assert_eq!(spooled.len(), 1);
+            assert_eq!(spooled[0].device_id, rig.devices[0]);
+            // Revoked after spooling, before forwarding: the recheck drops it.
+            remote_access::revoke(&rig.home, &rig.devices[0]).unwrap();
+            assert!(pending_events_at(&rig.home, NOW + 1).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_muted_session_alerts_nobody_but_its_incident_is_still_listed() {
+            let mut rig = rig(WatchdogMode::On);
+            rig.service.mute_session(SESSION, true).unwrap();
+            observe(&rig.service, SESSION, 1, permission("req_1"));
+            assert!(rig.pump(NOW).is_empty());
+            assert!(spool_entries(&rig.home).is_empty());
+            assert_eq!(rig.open_ids().len(), 1, "muting hid the incident");
+
+            // Muted after spooling, before forwarding: the recheck drops it.
+            rig.service.mute_session(SESSION, false).unwrap();
+            clear(&rig.service, SESSION, 2, &permission("req_1"));
+            observe(&rig.service, SESSION, 3, permission("req_2"));
+            assert_eq!(rig.pump(NOW + 1).len(), 2);
+            assert_eq!(pending_events_at(&rig.home, NOW + 1).unwrap().len(), 2);
+            rig.service.mute_session(SESSION, true).unwrap();
+            assert!(pending_events_at(&rig.home, NOW + 2).unwrap().is_empty());
+        }
+
+        #[test]
+        fn expired_entries_are_never_returned() {
+            let mut rig = rig(WatchdogMode::On);
+            observe(&rig.service, SESSION, 1, permission("req_1"));
+            assert_eq!(rig.pump(NOW).len(), 2);
+            let at = NOW + INCIDENT_ALERT_TTL.as_secs();
+            assert_eq!(pending_events_at(&rig.home, at - 1).unwrap().len(), 2);
+            assert!(pending_events_at(&rig.home, at).unwrap().is_empty());
+        }
+
+        #[test]
+        fn shadow_mode_spools_no_incident_alert_and_keeps_the_legacy_path() {
+            let mut rig = rig(WatchdogMode::Shadow);
+            assert!(!rig.watcher.drive_incidents(&rig.service));
+            assert!(!rig.watcher.incident_driven());
+            observe(&rig.service, SESSION, 1, permission("req_1"));
+            assert!(rig.pump(NOW).is_empty());
+            assert_eq!(rig.open_ids().len(), 1);
+            // Even an alert handed over by mistake is refused outside `on`.
+            let incident = rig.open_ids().remove(0);
+            let alert = AttentionAlert {
+                incident_id: incident,
+                session_ref: SESSION.to_owned(),
+                category: crate::attention::contract::AttentionCategory::NeedsInput,
+                urgency: AttentionUrgency::ActionRequired,
+                revision: 1,
+                cursor: String::new(),
+            };
+            assert!(rig
+                .watcher
+                .spool_alert(&rig.service, &alert, NOW)
+                .is_empty());
+        }
+
+        /// What leaves the Mac for one incident alert, and everything this
+        /// path wrote to disk, carries no session name, title, category in
+        /// clear text, or terminal content. The sealed payload carries the
+        /// incident keys, and a phone that only knows version 1 opens it.
+        #[test]
+        fn payloads_and_files_hold_no_forbidden_fields() {
+            let mut rig = rig(WatchdogMode::On);
+            observe(&rig.service, SESSION, 1, trust());
+            let spooled = rig.pump(NOW);
+            assert_eq!(spooled.len(), 2);
+            let keyed = spooled
+                .iter()
+                .find(|event| event.device_id == rig.devices[0])
+                .unwrap();
+            assert!(spooled
+                .iter()
+                .find(|event| event.device_id == rig.devices[1])
+                .unwrap()
+                .sealed
+                .is_none());
+
+            let payload = open_sealed(&rig, keyed);
+            assert_eq!(payload["v"], 1);
+            assert_eq!(payload["k"], "approval");
+            assert_eq!(payload["s"], SESSION);
+            assert_eq!(payload["n"], NAME);
+            assert_eq!(payload["t"], TITLE);
+            assert_eq!(payload["c"], "needs_input");
+            assert_eq!(payload["i"], keyed.incident_id.clone().unwrap());
+            assert_eq!(payload["x"], NOW + INCIDENT_ALERT_TTL.as_secs());
+
+            // Exactly what a forwarder sends to the control plane.
+            let wire = serde_json::json!({
+                "eventId": keyed.event_id,
+                "sealed": keyed.sealed,
+                "incidentId": keyed.incident_id,
+            })
+            .to_string();
+            let forbidden = [
+                NAME,
+                TITLE,
+                SESSION,
+                "needs_input",
+                "workspace_trust",
+                "trust",
+                "claude",
+                "permission",
+            ];
+            for word in forbidden {
+                assert!(!wire.contains(word), "{word} leaves the Mac in the clear");
+            }
+            // The spool entry, which Desktop reads, names no category either.
+            let entry = serde_json::to_string(keyed).unwrap();
+            for word in [NAME, TITLE, "needs_input", "workspace_trust", "trust"] {
+                assert!(!entry.contains(word), "{word} in the spool entry");
+            }
+            // Nothing this path wrote anywhere under the home holds a label
+            // or the category in clear text.
+            let mut stack = vec![rig.home.root().to_owned()];
+            while let Some(path) = stack.pop() {
+                if path.is_dir() {
+                    stack.extend(fs::read_dir(&path).unwrap().flatten().map(|e| e.path()));
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+                for word in [NAME, TITLE] {
+                    assert!(!text.contains(word), "{word} written to {}", path.display());
+                }
+                let in_store = path.starts_with(attention_dir(&rig.home));
+                if !in_store {
+                    assert!(
+                        !text.contains("needs_input"),
+                        "category written outside the store to {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+
+        /// Mode `on` keeps completions on the legacy path and moves
+        /// approvals to incidents; `off` and `shadow` keep both legacy.
+        #[test]
+        fn mode_on_keeps_only_completions_on_the_legacy_path() {
+            for driven in [false, true] {
+                let (directory, home, device) = enrolled_home();
+                let hub = ConversationHub::with_connector_factory(
+                    directory.path().join("hub"),
+                    Arc::new(|_| Box::new(IdleConnector) as Box<dyn Connector>),
+                )
+                .unwrap();
+                let id = ConversationId::new("ses_modes");
+                hub.ensure_watched(&id).unwrap();
+                let set = |phase| {
+                    hub.apply_poll(&id, vec![ConnectorMutation::State(state(phase, None))])
+                        .unwrap()
+                };
+                set(ConversationPhase::Working);
+                let watcher = AttentionWatcher::new(home.clone(), hub.clone());
+                watcher.state.lock().unwrap().incident_driven = driven;
+                watcher.watch(id.as_str(), &device);
+                assert!(watcher.tick_at(1_000).unwrap().is_empty());
+                set(ConversationPhase::AwaitingInput);
+                let approvals = watcher.tick_at(1_001).unwrap();
+                set(ConversationPhase::Working);
+                assert!(watcher.tick_at(1_002).unwrap().is_empty());
+                set(ConversationPhase::Idle);
+                let completions = watcher.tick_at(1_003).unwrap();
+                assert_eq!(completions.len(), 1);
+                assert_eq!(completions[0].kind, AttentionKind::Completion);
+                assert_eq!(completions[0].incident_id, None);
+                if driven {
+                    assert!(approvals.is_empty(), "mode on spooled a legacy approval");
+                } else {
+                    assert_eq!(approvals.len(), 1);
+                    assert_eq!(approvals[0].kind, AttentionKind::Approval);
+                    // Today's entry shape, byte for byte: no new keys.
+                    let json = serde_json::to_value(&approvals[0]).unwrap();
+                    let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+                    keys.sort();
+                    assert_eq!(
+                        keys,
+                        ["createdAt", "deviceId", "eventId", "kind", "sessionId"]
+                    );
+                }
+            }
+        }
     }
 }

@@ -219,6 +219,40 @@ final class RemoteLinkLifecycleTests: XCTestCase {
         XCTAssertEqual(outcome, AttentionForwarder.Outcome(forwarded: 0, skipped: 1, retained: 1))
         XCTAssertEqual(recorder.acknowledged, ["2".repeat32])
     }
+
+    func testAttentionForwarderSendsIncidentAlertsUnchangedAndSkipsExpiredOnes() async throws {
+        // The gateway's spool entry for an incident alert, as the CLI prints it.
+        let json = Data("""
+        [{"eventId":"\("3".repeat32)","deviceId":"local-a","kind":"approval","createdAt":10,
+          "sessionId":"ses_1","sealed":"ab12","incidentId":"inc_0a0a","expiresAt":610},
+         {"eventId":"\("4".repeat32)","deviceId":"local-a","kind":"approval","createdAt":1,
+          "sealed":"cd34","incidentId":"inc_0b0b","expiresAt":600},
+         {"eventId":"\("5".repeat32)","deviceId":"local-a","kind":"completion","createdAt":2}]
+        """.utf8)
+        let events = try JSONDecoder().decode([RemoteAttentionEvent].self, from: json)
+        XCTAssertEqual(events[0].incidentID, "inc_0a0a")
+        XCTAssertEqual(events[0].expiresAt, 610)
+        XCTAssertNil(events[2].incidentID)
+
+        final class Recorder: @unchecked Sendable {
+            var acknowledged: [String] = []
+            var notified: [RemoteAttentionEvent] = []
+        }
+        let recorder = Recorder()
+        let forwarder = AttentionForwarder(
+            fetch: { events },
+            acknowledge: { recorder.acknowledged.append($0) },
+            directoryID: { _ in "dev_cloud" },
+            notify: { _, event in recorder.notified.append(event) },
+            now: { 600 }
+        )
+        let outcome = await forwarder.forwardOnce()
+        XCTAssertEqual(outcome, AttentionForwarder.Outcome(forwarded: 2, skipped: 1, retained: 0))
+        XCTAssertEqual(recorder.notified.map(\.eventID), ["3".repeat32, "5".repeat32])
+        XCTAssertEqual(recorder.notified[0], events[0], "an incident alert is forwarded as the gateway wrote it")
+        XCTAssertEqual(recorder.notified[0].incidentID, "inc_0a0a")
+        XCTAssertEqual(recorder.acknowledged.sorted(), ["3".repeat32, "4".repeat32, "5".repeat32].sorted())
+    }
 }
 
 private extension String {

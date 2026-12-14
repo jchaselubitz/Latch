@@ -180,6 +180,24 @@ pub(crate) struct Store {
     bounds: Bounds,
 }
 
+/// The open incidents in the store at `dir`, read from `state.json` without
+/// opening, repairing or locking the store: for readers outside the owner,
+/// such as the phone-push forwarder rechecking an alert before it sends.
+/// No store means nothing is open. A state file that cannot be read or
+/// parsed is an error, so a caller can tell "resolved" from "unknown".
+pub fn read_open_incidents(dir: &Path) -> io::Result<Vec<AttentionIncident>> {
+    let bytes = match fs::read(dir.join(STATE_FILE)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let state = serde_json::from_slice::<StoreState>(&bytes)
+        .ok()
+        .filter(|state| state.format == STATE_FORMAT)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable state"))?;
+    Ok(state.open.into_iter().map(|open| open.incident).collect())
+}
+
 /// Parses `<epoch>:<seq>`.
 pub fn parse_cursor(cursor: &str) -> Option<(&str, u64)> {
     let (epoch, seq) = cursor.rsplit_once(':')?;

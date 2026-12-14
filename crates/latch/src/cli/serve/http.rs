@@ -136,7 +136,6 @@ pub async fn run(options: ServeOptions) -> anyhow::Result<()> {
         )
     })?;
     let attention = AttentionWatcher::new(options.home.clone(), conversation_hub.clone());
-    tokio::spawn(attention.clone().run());
     // Lives as long as the gateway: the runtime stops when this is dropped.
     let watchdog = crate::watchdog::owner::start_in_owner(&options.home, &conversation_hub)
         .unwrap_or_else(|error| {
@@ -144,6 +143,12 @@ pub async fn run(options: ServeOptions) -> anyhow::Result<()> {
             None
         });
     let incidents = watchdog.as_ref().and_then(|watchdog| watchdog.service());
+    // Mode `on` moves blocker alerts to incidents before the legacy producer
+    // starts; `shadow` and `off` keep today's push.
+    if let Some(service) = incidents.as_ref() {
+        attention.drive_incidents(service);
+    }
+    tokio::spawn(attention.clone().run());
     let _watchdog = watchdog;
     let state = AppState {
         drafts: commit_message::Drafts::default(),

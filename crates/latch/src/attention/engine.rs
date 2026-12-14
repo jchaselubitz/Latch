@@ -117,6 +117,9 @@ pub struct AttentionAlert {
     pub category: AttentionCategory,
     /// Its urgency when it became alertable.
     pub urgency: AttentionUrgency,
+    /// Its revision at that moment. With the incident id it names the
+    /// alert, so a notifier can deduplicate it.
+    pub revision: u64,
     /// The journal position of the event that made it alertable.
     pub cursor: AttentionCursor,
 }
@@ -1488,6 +1491,7 @@ impl Engine {
                             session_ref: event.session_ref.clone(),
                             category: event.category,
                             urgency: event.urgency,
+                            revision: event.revision,
                             cursor: event.cursor.clone(),
                         });
                     }
