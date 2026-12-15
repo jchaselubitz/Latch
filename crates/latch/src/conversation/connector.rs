@@ -114,6 +114,9 @@ pub struct ConnectorAction {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApplyResult {
+    /// An owner admitted the supplied itemId and will report its lifecycle via
+    /// QueueUpdate, including handoff failures and source-bound delivery.
+    HostQueued,
     Queued {
         correlation: Option<ConversationItemId>,
     },

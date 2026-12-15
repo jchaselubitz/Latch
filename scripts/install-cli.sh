@@ -4,10 +4,10 @@ set -euo pipefail
 
 repository="jchaselubitz/Latch"
 # The Apple Developer Team ID that signs every Latch release. It is public (it
-# appears in `codesign -dvv` of any shipped binary); the APPLE_TEAM_ID secret in
-# .github/workflows/release-cli.yml is the source of truth for the value. A
-# checksum only proves the archive matches the release it was downloaded
-# with, so this pin is what ties the binaries to the Latch publisher.
+# appears in `codesign -dvv` of any shipped binary). The publish script refuses
+# a CLI archive whose binaries do not match this pin. A checksum only proves
+# the archive matches the release it was downloaded with, so this pin is what
+# ties the binaries to the Latch publisher.
 latch_team_id="X84RPB4674"
 latch_binaries=(latch latch-remote latchd)
 
@@ -36,7 +36,7 @@ verify_payload() {
     done
 }
 
-# CI runs this against freshly built release assets before publishing them.
+# The publish script runs this against the CLI archive before tagging it.
 if [[ "${1:-}" == "--verify-payload" ]]; then
     verify_payload "${2:?usage: install-cli.sh --verify-payload DIRECTORY}"
     exit

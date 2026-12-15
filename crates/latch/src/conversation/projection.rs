@@ -19,6 +19,8 @@ pub enum ProjectionError {
     GenerationMismatch,
     #[error("truncate target does not exist")]
     UnknownTruncateTarget,
+    #[error("queue updates must be resolved by the Hub")]
+    UnresolvedQueueUpdate,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -158,6 +160,12 @@ impl Projection {
         self.state.phase.clone()
     }
     fn validate(&self, mutation: &ConnectorMutation) -> Result<(), ProjectionError> {
+        if matches!(
+            mutation,
+            ConnectorMutation::QueueUpdate { .. } | ConnectorMutation::QueueOwnerLost
+        ) {
+            return Err(ProjectionError::UnresolvedQueueUpdate);
+        }
         if let ConnectorMutation::TruncateAfter(id) | ConnectorMutation::Remove(id) = mutation {
             if !self.ids.contains_key(id) {
                 return Err(ProjectionError::UnknownTruncateTarget);
@@ -169,6 +177,9 @@ impl Projection {
         let before = self.state.pending_request.clone();
         let seed = match mutation {
             ConnectorMutation::Upsert(observed) => Seed::Upserted(self.upsert(observed)),
+            ConnectorMutation::QueueUpdate { .. } | ConnectorMutation::QueueOwnerLost => {
+                unreachable!("checked by validate")
+            }
             ConnectorMutation::TruncateAfter(id) => Seed::Removed(self.truncate_after(&id)),
             ConnectorMutation::Remove(id) => {
                 if let Some(ordinal) = self.ids.remove(&id) {

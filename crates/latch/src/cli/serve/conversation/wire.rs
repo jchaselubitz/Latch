@@ -169,6 +169,14 @@ pub(super) fn wire_item(
                     domain::MessageStatus::Partial => wire::MessageStatus::Partial,
                     domain::MessageStatus::Complete => wire::MessageStatus::Complete,
                     domain::MessageStatus::Failed => wire::MessageStatus::Failed,
+                    domain::MessageStatus::HostQueue(delivery) => match delivery {
+                        domain::QueueDelivery::Held => wire::MessageStatus::Queued,
+                        domain::QueueDelivery::HandoffPending
+                        | domain::QueueDelivery::Uncertain => wire::MessageStatus::Submitted,
+                        domain::QueueDelivery::Delivered { .. } => wire::MessageStatus::Observed,
+                        domain::QueueDelivery::Refused { .. }
+                        | domain::QueueDelivery::Withdrawn => wire::MessageStatus::Failed,
+                    },
                 },
             }
         }
@@ -235,6 +243,26 @@ pub(super) fn wire_item(
         ordinal: item.ordinal.get(),
         created_at: item.created_at.clone(),
         kind,
+        queue_delivery: match &item.kind {
+            domain::ConversationItemKind::Message {
+                status: domain::MessageStatus::HostQueue(delivery),
+                ..
+            } => {
+                let (phase, reason) = match delivery {
+                    domain::QueueDelivery::Held => ("held", None),
+                    domain::QueueDelivery::HandoffPending => ("handoffPending", None),
+                    domain::QueueDelivery::Uncertain => ("uncertain", None),
+                    domain::QueueDelivery::Delivered { .. } => ("delivered", None),
+                    domain::QueueDelivery::Refused { reason } => ("refused", Some(reason.clone())),
+                    domain::QueueDelivery::Withdrawn => unreachable!("withdrawn items are removed"),
+                };
+                Some(wire::QueueDelivery {
+                    phase: phase.into(),
+                    reason,
+                })
+            }
+            _ => None,
+        },
         parent_subagent_id: item
             .parent_subagent_id
             .as_ref()
@@ -272,6 +300,10 @@ pub(super) fn wire_state(
         withdraw_message: state.can_withdraw.then_some(wire::OperationAvailability {
             enabled: true,
             reason: None,
+        }),
+        host_queue_timing: state.host_queue_timing.map(|timing| match timing {
+            domain::HostQueueTiming::AfterTurn => "afterTurn".into(),
+            domain::HostQueueTiming::NextEligibleBatch => "nextEligibleBatch".into(),
         }),
         pending_request: state.pending_request.clone(),
         connector: state.connector.as_ref().map(|c| wire::ConnectorIdentity {

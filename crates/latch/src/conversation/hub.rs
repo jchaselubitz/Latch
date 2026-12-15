@@ -15,7 +15,7 @@ use super::{
     ActionDescriptor, ApplyResult, Connector, ConnectorAction, ConversationCache, ConversationId,
     ConversationItem, ConversationItemId, ConversationPhase, ConversationSnapshot,
     ConversationState, Detection, GatewayLock, GenerationId, MutationEffect, ObservationWake,
-    OperationEpoch, Ordinal, PollBudget, Projection, Revision,
+    OperationEpoch, Ordinal, PollBudget, Projection, QueueDelivery, Revision,
 };
 use crate::cli::serve::routes::Grant;
 
@@ -29,6 +29,9 @@ pub const MAX_CONVERSATION_ITEM_BYTES: usize = 32 * 1024;
 pub const MAX_CONVERSATION_BATCH_BYTES: usize = 256 * 1024;
 pub const MAX_CONVERSATION_SNAPSHOT_BYTES: usize = 512 * 1024;
 pub const MAX_OPERATION_RECORDS: usize = 512;
+/// Live receipts retain their immutable prompt for recovery beyond a bounded
+/// snapshot page. Reserve space for both those receipts and projected rows.
+const MAX_RETAINED_ACTION_BYTES: usize = MAX_CONVERSATION_BATCH_BYTES / 2;
 pub const OPERATION_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 /// The horizon inside which a client may automatically retry an operation id
 /// (`OPERATION_RETENTION_SECONDS` on the wire). A record younger than this
@@ -135,6 +138,8 @@ pub struct OperationRecord {
     pub action: Option<ConnectorAction>,
     #[serde(default)]
     pub reconciled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_delivery: Option<QueueDelivery>,
     /// Opaque device that submitted the operation. Only that device may reuse
     /// the id or read the outcome; a local (non-proxied) client records none.
     #[serde(default)]
@@ -295,7 +300,7 @@ impl ConversationHub {
         let cache = ConversationCache::new(&hub.root, id.as_str());
         let mut connector = connector;
         let restored: Result<Option<(Projection, VecDeque<OperationRecord>)>> = (|| {
-            let Some((snapshot, operations, checkpoint, batches)) = cache.load()? else {
+            let Some((snapshot, records, checkpoint, batches)) = cache.load()? else {
                 return Ok(None);
             };
             connector.restore_checkpoint(&checkpoint)?;
@@ -303,7 +308,8 @@ impl ConversationHub {
                 action.restore_checkpoint(&checkpoint)?;
             }
             let mut projection = Projection::from_snapshot(snapshot);
-            let mut operations = decode_operations(operations);
+            let mut operations = VecDeque::new();
+            restore_operations(&mut operations, records);
             for batch in batches {
                 if let Some(delta) = batch.checkpoint_delta.as_ref() {
                     connector.apply_checkpoint_delta(delta)?;
@@ -314,7 +320,15 @@ impl ConversationHub {
                 for mutation in batch.mutations {
                     projection.apply_stamped(mutation)?;
                 }
-                operations.extend(decode_operations(batch.operation_records));
+                restore_operations(&mut operations, batch.operation_records);
+            }
+            for record in &mut operations {
+                if record.outcome == OperationOutcome::Started {
+                    record.outcome = match &record.queue_delivery {
+                        Some(delivery) => queue_outcome(queue_item_id(record), delivery),
+                        None => OperationOutcome::Ambiguous,
+                    };
+                }
             }
             Ok(Some((projection, operations)))
         })();
@@ -658,24 +672,77 @@ impl ConversationHub {
                 }
                 | OperationOutcome::Queued {
                     correlation: Some(id),
-                } if !record.reconciled => actor.projection.item(id).and_then(|item| {
-                    if let super::ConversationItemKind::Message {
-                        role: super::MessageRole::User,
-                        text,
-                        ..
-                    } = &item.kind
-                    {
-                        Some((record.id.clone(), id.clone(), text.clone()))
-                    } else {
-                        None
-                    }
-                }),
+                } if !record.reconciled && record.queue_delivery.is_none() => {
+                    actor.projection.item(id).and_then(|item| {
+                        if let super::ConversationItemKind::Message {
+                            role: super::MessageRole::User,
+                            text,
+                            // An accepted Steer can refer to an owned queue row.
+                            // Only its owner can confirm which source item belongs to it.
+                            status: super::MessageStatus::Submitted | super::MessageStatus::Queued,
+                        } = &item.kind
+                        {
+                            Some((record.id.clone(), id.clone(), text.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                }
                 _ => None,
             })
             .collect();
         let mut applied = Vec::with_capacity(mutations.len());
         let mut reconciled_records = Vec::new();
         for mut mutation in mutations {
+            if matches!(mutation, super::ConnectorMutation::QueueOwnerLost) {
+                for record in &mut operations {
+                    let delivery = match record.queue_delivery {
+                        Some(QueueDelivery::Held) => QueueDelivery::Refused {
+                            reason: "The Codex host queue closed before sending this message."
+                                .into(),
+                        },
+                        Some(QueueDelivery::HandoffPending) => QueueDelivery::Uncertain,
+                        _ => continue,
+                    };
+                    applied.extend(update_queue(&mut projection, record, delivery)?);
+                    reconciled_records.push(serde_json::to_value(record)?);
+                }
+                continue;
+            }
+            if let super::ConnectorMutation::QueueUpdate { item_id, delivery } = mutation {
+                if let Some(index) = operations.iter().position(|record| {
+                    (record.queue_delivery.is_some()
+                        || (matches!(
+                            record.outcome,
+                            OperationOutcome::Started | OperationOutcome::Ambiguous
+                        ) && record
+                            .action
+                            .as_ref()
+                            .is_some_and(|action| action.id == super::ACTION_SEND_MESSAGE)))
+                        && queue_item_id(record) == item_id
+                }) {
+                    let valid_source = match &delivery {
+                        QueueDelivery::Delivered { source_item_id } => {
+                            !source_item_id.as_str().is_empty()
+                                && !operations.iter().enumerate().any(|(other_index, record)| {
+                                    other_index != index && supplied_source(record, source_item_id)
+                                })
+                        }
+                        _ => true,
+                    };
+                    if valid_source {
+                        let record = &mut operations[index];
+                        let restore_live_row = delivery.is_live()
+                            && record.queue_delivery.as_ref() == Some(&delivery)
+                            && projection.item(&item_id).is_none();
+                        if restore_live_row || delivery.follows(record.queue_delivery.as_ref()) {
+                            applied.extend(update_queue(&mut projection, record, delivery)?);
+                            reconciled_records.push(serde_json::to_value(record)?);
+                        }
+                    }
+                }
+                continue;
+            }
             if let super::ConnectorMutation::Upsert(item) = &mut mutation {
                 if let super::ConversationItemKind::Message {
                     role: super::MessageRole::User,
@@ -683,6 +750,12 @@ impl ConversationHub {
                     status: super::MessageStatus::Observed,
                 } = &item.kind
                 {
+                    if operations
+                        .iter()
+                        .any(|record| supplied_source(record, &item.id))
+                    {
+                        continue;
+                    }
                     if let Some(index) = reconciliation_candidates
                         .iter()
                         .position(|(_, _, submitted_text)| submitted_text == text)
@@ -709,7 +782,7 @@ impl ConversationHub {
                 Err(error) => return Err(error.into()),
             }
         }
-        if !applied.is_empty() || checkpoint_delta.is_some() {
+        if !applied.is_empty() || !reconciled_records.is_empty() || checkpoint_delta.is_some() {
             let batch = super::CacheBatch {
                 mutations: applied
                     .iter()
@@ -842,10 +915,7 @@ impl ConversationHub {
         if action.id == super::ACTION_SEND_MESSAGE {
             // Names the message the way clients will see it, so a later
             // withdrawal or steer can point the connector back at it.
-            action.payload["itemId"] =
-                ConversationItemId::derived("hub", epoch.as_str(), &operation_id)
-                    .as_str()
-                    .into();
+            action.payload["itemId"] = canonical_item_id(&epoch, &operation_id).as_str().into();
         }
         let (connector, checkpoint) = {
             let hub = self.inner.lock().expect("hub poisoned");
@@ -853,6 +923,13 @@ impl ConversationHub {
                 .sessions
                 .get(&id)
                 .ok_or_else(|| anyhow::anyhow!("unknown conversation"))?;
+            if action.id == super::ACTION_STEER_MESSAGE {
+                if let Some(index) = queued_target(&action)
+                    .and_then(|item_id| host_queue_record(&actor.operations, item_id))
+                {
+                    action.payload["text"] = queue_text(&actor.operations[index]).into();
+                }
+            }
             (
                 actor
                     .action_connector
@@ -891,6 +968,7 @@ impl ConversationHub {
         state.send_message.enabled = false;
         state.steer_turn_id = None;
         state.can_withdraw = false;
+        state.host_queue_timing = None;
         state.cancel_turn.enabled = false;
         state.cancel_turn.reason = Some(reason.clone());
         state.send_message.reason = Some(reason);
@@ -920,31 +998,12 @@ impl ConversationHub {
             .sessions
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("unknown conversation"))?;
-        if prune_operations(&mut actor.operations) {
-            // A record inside the client retry horizon had to go to honour the
-            // count bound. Its id could now be replayed as new, so the epoch
-            // moves instead: every queued id is refused and re-based.
-            rotate_operation_epoch(actor)?;
-        }
         let subscriber_record = actor
             .subscribers
             .get(&subscriber)
             .ok_or_else(|| anyhow::anyhow!("unknown subscriber"))?;
         let grant = subscriber_record.grant;
         let device = subscriber_record.device.clone();
-        let payload_digest = Some(action_digest(action));
-        if let Some(old) = actor.operations.iter().find(|r| r.id == operation_id) {
-            if old.device != device || old.payload_digest != payload_digest {
-                return Ok(OperationOutcome::Refused {
-                    reason: "operation id conflict: another device or payload already used this id"
-                        .into(),
-                });
-            }
-            return Ok(match &old.outcome {
-                OperationOutcome::Started => OperationOutcome::Ambiguous,
-                v => v.clone(),
-            });
-        }
         let descriptor = actor
             .actions
             .iter()
@@ -961,6 +1020,19 @@ impl ConversationHub {
         if actor.projection.operation_epoch() != *epoch {
             return Ok(OperationOutcome::Refused {
                 reason: "stale operation epoch; refresh before retrying".into(),
+            });
+        }
+        let payload_digest = Some(action_digest(action));
+        if let Some(old) = actor.operations.iter().find(|r| r.id == operation_id) {
+            if old.device != device || old.payload_digest != payload_digest {
+                return Ok(OperationOutcome::Refused {
+                    reason: "operation id conflict: another device or payload already used this id"
+                        .into(),
+                });
+            }
+            return Ok(match &old.outcome {
+                OperationOutcome::Started => OperationOutcome::Ambiguous,
+                v => v.clone(),
             });
         }
         if !descriptor.enabled {
@@ -988,7 +1060,11 @@ impl ConversationHub {
                     reason: "Queued messages cannot be changed in this session.".into(),
                 });
             }
-            if queued_record(&actor.operations, item_id).is_none() {
+            if queued_record(&actor.operations, item_id).is_none()
+                && !host_queue_record(&actor.operations, item_id).is_some_and(|index| {
+                    actor.operations[index].queue_delivery == Some(QueueDelivery::Held)
+                })
+            {
                 return Ok(OperationOutcome::Refused {
                     reason: "This message is no longer queued.".into(),
                 });
@@ -1049,6 +1125,42 @@ impl ConversationHub {
                 reason: "another conversation action is still in flight".into(),
             });
         }
+        if prune_operations(&mut actor.operations) {
+            // A record inside the client retry horizon had to go to honour the
+            // count bound. Its id could now be replayed as new, so the epoch
+            // moves instead: every queued id is refused and re-based.
+            rotate_operation_epoch(actor)?;
+            return Ok(OperationOutcome::Refused {
+                reason: "stale operation epoch; refresh before retrying".into(),
+            });
+        }
+        if actor.operations.len() >= MAX_OPERATION_RECORDS
+            || (action.id == super::ACTION_SEND_MESSAGE
+                && actor.operations.len() == MAX_OPERATION_RECORDS - 1
+                && actor.operations.iter().all(|record| {
+                    record
+                        .queue_delivery
+                        .as_ref()
+                        .is_some_and(QueueDelivery::is_live)
+                }))
+        {
+            return Ok(OperationOutcome::Refused {
+                reason: "Too many pending conversation operations.".into(),
+            });
+        }
+        if action.id == super::ACTION_SEND_MESSAGE {
+            let mut retained_bytes = serde_json::to_vec(action)?.len();
+            for record in &actor.operations {
+                if let Some(action) = &record.action {
+                    retained_bytes += serde_json::to_vec(action)?.len();
+                }
+            }
+            if retained_bytes > MAX_RETAINED_ACTION_BYTES {
+                return Ok(OperationOutcome::Refused {
+                    reason: "There is too much pending message text. Wait for delivery or remove a queued message.".into(),
+                });
+            }
+        }
         let record = OperationRecord {
             id: operation_id,
             epoch: epoch.clone(),
@@ -1056,15 +1168,16 @@ impl ConversationHub {
             outcome: OperationOutcome::Started,
             action: Some(action.clone()),
             reconciled: false,
+            queue_delivery: None,
             device,
             payload_digest,
         };
-        actor.operations.push_back(record.clone());
         actor.cache.append(&super::CacheBatch {
             mutations: vec![],
             checkpoint_delta: None,
-            operation_records: vec![serde_json::to_value(record)?],
+            operation_records: vec![serde_json::to_value(&record)?],
         })?;
+        actor.operations.push_back(record);
         Ok(OperationOutcome::Started)
     }
     /// Reads the retained outcome of an operation without resubmitting it.
@@ -1101,123 +1214,162 @@ impl ConversationHub {
             .sessions
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("unknown conversation"))?;
+        let host_queued = matches!(result, Ok(ApplyResult::HostQueued));
         let connector_outcome = match result {
+            Ok(ApplyResult::HostQueued | ApplyResult::Queued { correlation: None }) => {
+                OperationOutcome::Queued { correlation: None }
+            }
             Ok(ApplyResult::Queued { correlation }) => OperationOutcome::Queued { correlation },
             Ok(ApplyResult::Accepted { correlation }) => OperationOutcome::Accepted { correlation },
             Ok(ApplyResult::Refused { reason }) => OperationOutcome::Refused { reason },
             Err(_) => OperationOutcome::Ambiguous,
         };
-        let mut published = None;
-        // Withdrawing or steering a queued message settles the send that
-        // queued it. The transcript may have shown the message delivered in
-        // the meantime; then there is nothing left to settle.
-        let mut settled = None;
-        if matches!(
-            connector_outcome,
-            OperationOutcome::Accepted { .. } | OperationOutcome::Queued { .. }
-        ) {
-            settled = actor
-                .operations
-                .iter()
-                .find(|record| record.id == operation_id)
-                .and_then(|record| record.action.as_ref())
-                .and_then(queued_target)
-                .and_then(|item_id| queued_record(&actor.operations, item_id))
-                .map(|index| {
-                    let record = &mut actor.operations[index];
-                    record.reconciled = true;
-                    record.clone()
-                });
+        let Some(index) = actor
+            .operations
+            .iter()
+            .position(|record| record.id == operation_id)
+        else {
+            return Ok(connector_outcome);
+        };
+        if actor.operations[index].outcome != OperationOutcome::Started {
+            return Ok(actor.operations[index].outcome.clone());
         }
-        let outcome =
-            if let Some(record) = actor.operations.iter_mut().find(|r| r.id == operation_id) {
-                let outcome = match connector_outcome {
-                    OperationOutcome::Accepted { correlation: None }
-                    | OperationOutcome::Queued { correlation: None }
-                        if record.action.as_ref().is_some_and(|action| {
-                            matches!(
-                                action.id.as_str(),
-                                super::ACTION_SEND_MESSAGE | super::ACTION_STEER_MESSAGE
-                            )
-                        }) =>
-                    {
-                        // A steered queued message keeps its row.
-                        let item_id = settled.as_ref().and_then(correlation).unwrap_or_else(|| {
-                            ConversationItemId::derived("hub", record.epoch.as_str(), &record.id)
-                        });
-                        let text = record
-                            .action
-                            .as_ref()
-                            .and_then(|action| action.payload.get("text"))
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned();
-                        let change = actor.projection.apply_connector(
-                            super::ConnectorMutation::Upsert(super::ObservedItem {
-                                parent_subagent_id: None,
-                                id: item_id.clone(),
-                                created_at: crate::engine::format_rfc3339(SystemTime::now()),
-                                kind: super::ConversationItemKind::Message {
-                                    role: super::MessageRole::User,
-                                    text,
-                                    status: if matches!(
-                                        connector_outcome,
-                                        OperationOutcome::Queued { .. }
-                                    ) {
-                                        super::MessageStatus::Queued
-                                    } else {
-                                        super::MessageStatus::Submitted
-                                    },
-                                },
-                            }),
-                        )?;
-                        published = Some(change);
-                        if matches!(connector_outcome, OperationOutcome::Queued { .. }) {
-                            OperationOutcome::Queued {
-                                correlation: Some(item_id),
-                            }
+
+        let mut projection = actor.projection.clone();
+        let mut operations = actor.operations.clone();
+        let mut changes = Vec::new();
+        let mut updated = Vec::new();
+        let action = operations[index].action.clone();
+        let target = action.as_ref().and_then(queued_target);
+        let is_send = action
+            .as_ref()
+            .is_some_and(|action| action.id == super::ACTION_SEND_MESSAGE);
+        let is_steer = action
+            .as_ref()
+            .is_some_and(|action| action.id == super::ACTION_STEER_MESSAGE);
+        let is_withdraw = action
+            .as_ref()
+            .is_some_and(|action| action.id == super::ACTION_WITHDRAW_MESSAGE);
+
+        let outcome = if is_send && (host_queued || operations[index].queue_delivery.is_some()) {
+            let record = &mut operations[index];
+            if record.queue_delivery.is_none() {
+                changes.extend(update_queue(&mut projection, record, QueueDelivery::Held)?);
+            }
+            queue_outcome(
+                queue_item_id(record),
+                record.queue_delivery.as_ref().expect("queue admission"),
+            )
+        } else if let Some(target_index) = target.and_then(|id| host_queue_record(&operations, id))
+        {
+            let target = &mut operations[target_index];
+            let mut delivery = target.queue_delivery.clone().expect("host queue record");
+            let changed = match &connector_outcome {
+                OperationOutcome::Accepted { .. } if is_steer => {
+                    delivery.claim(super::QueueClaim::Handoff)
+                }
+                OperationOutcome::Accepted { .. } if is_withdraw => {
+                    delivery.claim(super::QueueClaim::Withdraw)
+                }
+                OperationOutcome::Ambiguous if delivery == QueueDelivery::Held => {
+                    delivery = QueueDelivery::Uncertain;
+                    true
+                }
+                _ => false,
+            };
+            if changed {
+                changes.extend(update_queue(&mut projection, target, delivery)?);
+                updated.push(serde_json::to_value(&*target)?);
+            }
+            if is_steer && matches!(connector_outcome, OperationOutcome::Accepted { .. }) {
+                OperationOutcome::Accepted {
+                    correlation: Some(queue_item_id(target)),
+                }
+            } else {
+                connector_outcome
+            }
+        } else {
+            // Legacy connectors acknowledge a withdrawal or steer by returning
+            // an accepted result. Only this compatibility path uses text to
+            // reconcile the corresponding transcript row.
+            let accepted = matches!(
+                connector_outcome,
+                OperationOutcome::Accepted { .. } | OperationOutcome::Queued { .. }
+            );
+            let mut settled = None;
+            if let Some(target_index) = target
+                .filter(|_| accepted)
+                .and_then(|id| queued_record(&operations, id))
+            {
+                let target = &mut operations[target_index];
+                target.reconciled = true;
+                settled = correlation(target);
+                updated.push(serde_json::to_value(&*target)?);
+            }
+            match connector_outcome {
+                OperationOutcome::Accepted { correlation: None }
+                | OperationOutcome::Queued { correlation: None }
+                    if is_send || is_steer =>
+                {
+                    let item_id = settled.unwrap_or_else(|| queue_item_id(&operations[index]));
+                    let queued = matches!(connector_outcome, OperationOutcome::Queued { .. });
+                    changes.push(projection.apply_connector(message_mutation(
+                        item_id.clone(),
+                        queue_text(&operations[index]).to_owned(),
+                        if queued {
+                            super::MessageStatus::Queued
                         } else {
-                            OperationOutcome::Accepted {
-                                correlation: Some(item_id),
-                            }
+                            super::MessageStatus::Submitted
+                        },
+                        None,
+                    ))?);
+                    if queued {
+                        OperationOutcome::Queued {
+                            correlation: Some(item_id),
+                        }
+                    } else {
+                        OperationOutcome::Accepted {
+                            correlation: Some(item_id),
                         }
                     }
-                    accepted @ OperationOutcome::Accepted { .. }
-                        if record
-                            .action
-                            .as_ref()
-                            .is_some_and(|action| action.id == super::ACTION_WITHDRAW_MESSAGE) =>
-                    {
-                        if let Some(item_id) = settled.as_ref().and_then(correlation) {
-                            published = Some(
-                                actor
-                                    .projection
+                }
+                other => {
+                    if is_withdraw && matches!(other, OperationOutcome::Accepted { .. }) {
+                        if let Some(item_id) = settled {
+                            changes.push(
+                                projection
                                     .apply_connector(super::ConnectorMutation::Remove(item_id))?,
                             );
                         }
-                        accepted
                     }
-                    other => other,
-                };
-                record.outcome = outcome.clone();
-                record.action = None;
-                actor.cache.append(&super::CacheBatch {
-                    mutations: published
-                        .iter()
-                        .map(|change| change.stamped.clone())
-                        .collect(),
-                    checkpoint_delta: None,
-                    operation_records: settled
-                        .iter()
-                        .chain(std::iter::once(&*record))
-                        .map(serde_json::to_value)
-                        .collect::<serde_json::Result<_>>()?,
-                })?;
-                outcome
-            } else {
-                connector_outcome
-            };
-        if let Some(change) = published {
+                    other
+                }
+            }
+        };
+        let record = &mut operations[index];
+        record.outcome = outcome.clone();
+        // Keep the original text for live host work (which may outlast a
+        // bounded snapshot) and ambiguous sends awaiting owner evidence.
+        if !(record
+            .queue_delivery
+            .as_ref()
+            .is_some_and(QueueDelivery::is_live)
+            || is_send && outcome == OperationOutcome::Ambiguous && record.queue_delivery.is_none())
+        {
+            record.action = None;
+        }
+        updated.push(serde_json::to_value(&*record)?);
+        actor.cache.append(&super::CacheBatch {
+            mutations: changes
+                .iter()
+                .map(|change| change.stamped.clone())
+                .collect(),
+            checkpoint_delta: None,
+            operation_records: updated,
+        })?;
+        actor.projection = projection;
+        actor.operations = operations;
+        for change in changes {
             publish(actor, change);
         }
         Ok(outcome)
@@ -1275,12 +1427,129 @@ fn queued_target(action: &ConnectorAction) -> Option<&str> {
 /// The send still waiting behind a queued item, if it has not been delivered.
 fn queued_record(operations: &VecDeque<OperationRecord>, item_id: &str) -> Option<usize> {
     operations.iter().position(|record| {
-        !record.reconciled
+        record.queue_delivery.is_none()
+            && !record.reconciled
             && matches!(
                 &record.outcome,
                 OperationOutcome::Queued { correlation: Some(id) } if id.as_str() == item_id
             )
     })
+}
+
+fn canonical_item_id(epoch: &OperationEpoch, operation_id: &str) -> ConversationItemId {
+    ConversationItemId::derived("hub", epoch.as_str(), operation_id)
+}
+
+fn queue_item_id(record: &OperationRecord) -> ConversationItemId {
+    canonical_item_id(&record.epoch, &record.id)
+}
+
+fn supplied_source(record: &OperationRecord, source: &ConversationItemId) -> bool {
+    matches!(&record.queue_delivery, Some(QueueDelivery::Delivered { source_item_id }) if source_item_id == source)
+}
+
+fn host_queue_record(operations: &VecDeque<OperationRecord>, item_id: &str) -> Option<usize> {
+    operations.iter().position(|record| {
+        record.queue_delivery.is_some() && queue_item_id(record).as_str() == item_id
+    })
+}
+
+fn queue_text(record: &OperationRecord) -> &str {
+    record
+        .action
+        .as_ref()
+        .and_then(|action| action.payload.get("text"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+}
+
+fn queue_outcome(item_id: ConversationItemId, delivery: &QueueDelivery) -> OperationOutcome {
+    match delivery {
+        QueueDelivery::Held => OperationOutcome::Queued {
+            correlation: Some(item_id),
+        },
+        QueueDelivery::HandoffPending | QueueDelivery::Uncertain => OperationOutcome::Ambiguous,
+        QueueDelivery::Delivered { .. } => OperationOutcome::Accepted {
+            correlation: Some(item_id),
+        },
+        QueueDelivery::Refused { reason } => OperationOutcome::Refused {
+            reason: reason.clone(),
+        },
+        QueueDelivery::Withdrawn => OperationOutcome::Refused {
+            reason: "This message was withdrawn.".into(),
+        },
+    }
+}
+
+fn message_mutation(
+    id: ConversationItemId,
+    text: String,
+    status: super::MessageStatus,
+    created_at: Option<String>,
+) -> super::ConnectorMutation {
+    super::ConnectorMutation::Upsert(super::ObservedItem {
+        parent_subagent_id: None,
+        id,
+        created_at: created_at.unwrap_or_else(|| crate::engine::format_rfc3339(SystemTime::now())),
+        kind: super::ConversationItemKind::Message {
+            role: super::MessageRole::User,
+            text,
+            status,
+        },
+    })
+}
+
+/// Resolves authenticated owner evidence into a journalable row transition.
+/// The caller commits the resulting row and receipt in the same cache batch.
+fn update_queue(
+    projection: &mut Projection,
+    record: &mut OperationRecord,
+    delivery: QueueDelivery,
+) -> Result<Vec<super::AppliedMutation>> {
+    let item_id = queue_item_id(record);
+    let mut changes = Vec::new();
+    if let QueueDelivery::Delivered { source_item_id } = &delivery {
+        if source_item_id != &item_id
+            && projection.item(source_item_id).is_some_and(|item| {
+                matches!(
+                    item.kind,
+                    super::ConversationItemKind::Message {
+                        role: super::MessageRole::User,
+                        status: super::MessageStatus::Observed,
+                        ..
+                    }
+                )
+            })
+        {
+            changes.push(
+                projection
+                    .apply_connector(super::ConnectorMutation::Remove(source_item_id.clone()))?,
+            );
+        }
+    }
+    let existing = projection.item(&item_id);
+    if delivery == QueueDelivery::Withdrawn {
+        if existing.is_some() {
+            changes.push(
+                projection.apply_connector(super::ConnectorMutation::Remove(item_id.clone()))?,
+            );
+        }
+    } else {
+        changes.push(projection.apply_connector(message_mutation(
+            item_id.clone(),
+            queue_text(record).to_owned(),
+            super::MessageStatus::HostQueue(delivery.clone()),
+            existing.map(|item| item.created_at.clone()),
+        ))?);
+    }
+    if record.outcome != OperationOutcome::Started {
+        record.outcome = queue_outcome(item_id, &delivery);
+        if !delivery.is_live() {
+            record.action = None;
+        }
+    }
+    record.queue_delivery = Some(delivery);
+    Ok(changes)
 }
 
 fn correlation(record: &OperationRecord) -> Option<ConversationItemId> {
@@ -1460,8 +1729,7 @@ fn compact_if_needed(actor: &mut SessionActor) -> Result<()> {
     }
     Ok(())
 }
-fn decode_operations(values: Vec<serde_json::Value>) -> VecDeque<OperationRecord> {
-    let mut records: VecDeque<OperationRecord> = VecDeque::new();
+fn restore_operations(records: &mut VecDeque<OperationRecord>, values: Vec<serde_json::Value>) {
     for record in values
         .into_iter()
         .filter_map(|value| serde_json::from_value::<OperationRecord>(value).ok())
@@ -1472,12 +1740,6 @@ fn decode_operations(values: Vec<serde_json::Value>) -> VecDeque<OperationRecord
             records.push_back(record);
         }
     }
-    for record in &mut records {
-        if record.outcome == OperationOutcome::Started {
-            record.outcome = OperationOutcome::Ambiguous;
-        }
-    }
-    records
 }
 /// Evicts expired and over-count records. Returns true when the count bound
 /// forced out a record the client may still automatically retry, which the
@@ -1487,16 +1749,21 @@ fn prune_operations(records: &mut VecDeque<OperationRecord>) -> bool {
     let cutoff = now.saturating_sub(OPERATION_RETENTION.as_millis());
     let retry_cutoff = now.saturating_sub(CLIENT_RETRY_HORIZON.as_millis());
     let mut evicted_retryable = false;
-    // `>=` because the caller is about to push one more record.
-    while records.front().map(|r| r.at_ms < cutoff).unwrap_or(false)
-        || records.len() >= MAX_OPERATION_RECORDS
-    {
-        let Some(dropped) = records.pop_front() else {
+    let evictable = |record: &OperationRecord| {
+        record.outcome != OperationOutcome::Started
+            && !record
+                .queue_delivery
+                .as_ref()
+                .is_some_and(QueueDelivery::is_live)
+    };
+    records.retain(|record| record.at_ms >= cutoff || !evictable(record));
+    // Keep room for the next operation without evicting admitted host work.
+    while records.len() >= MAX_OPERATION_RECORDS {
+        let Some(index) = records.iter().position(evictable) else {
             break;
         };
-        if dropped.at_ms >= retry_cutoff {
-            evicted_retryable = true;
-        }
+        let dropped = records.remove(index).expect("selected operation exists");
+        evicted_retryable |= dropped.at_ms >= retry_cutoff;
     }
     evicted_retryable
 }
@@ -2334,6 +2601,435 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn host_delivery_is_source_bound_even_before_receipt_and_after_reconnect() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = ConversationId::new("ses_owned_queue");
+        let hub = ConversationHub::new(temp.path()).unwrap();
+        let state = ConversationState::starting(None);
+        hub.watch(id.clone(), Box::new(FakeConnector), state.clone())
+            .unwrap();
+        let (subscriber, snapshot) = hub.subscribe(&id, Grant::Interact).unwrap();
+        let epoch = snapshot.operation_epoch;
+        let action = ConnectorAction {
+            id: ACTION_SEND_MESSAGE.into(),
+            payload: json!({"text":"same text"}),
+        };
+        let queue = |op: &str| {
+            assert_eq!(
+                hub.begin_action(&id, subscriber, &epoch, op.into(), &action)
+                    .unwrap(),
+                OperationOutcome::Started
+            );
+            canonical_item_id(&epoch, op)
+        };
+        let first = queue("first");
+        assert_eq!(
+            hub.finish_action(&id, "first", Ok(ApplyResult::HostQueued))
+                .unwrap(),
+            OperationOutcome::Queued {
+                correlation: Some(first.clone())
+            }
+        );
+
+        let second = queue("second");
+        let source = ConversationItemId::native("second-provider-row");
+        let delivered = ConnectorMutation::QueueUpdate {
+            item_id: second.clone(),
+            delivery: QueueDelivery::Delivered {
+                source_item_id: source.clone(),
+            },
+        };
+        let terminal = ConversationItemId::native("terminal");
+        hub.apply_poll(
+            &id,
+            vec![
+                message_mutation(
+                    terminal.clone(),
+                    "same text".into(),
+                    MessageStatus::Observed,
+                    None,
+                ),
+                delivered.clone(),
+                delivered.clone(),
+                message_mutation(
+                    source.clone(),
+                    "same text".into(),
+                    MessageStatus::Observed,
+                    None,
+                ),
+            ],
+        )
+        .unwrap();
+        let expected = OperationOutcome::Accepted {
+            correlation: Some(second.clone()),
+        };
+        assert_eq!(
+            hub.finish_action(&id, "second", Ok(ApplyResult::HostQueued))
+                .unwrap(),
+            expected
+        );
+
+        // Replay the uncompacted journal, including Started, observation and receipt.
+        drop(hub);
+        let hub = ConversationHub::new(temp.path()).unwrap();
+        hub.watch(id.clone(), Box::new(FakeConnector), state)
+            .unwrap();
+        let (subscriber, _) = hub.subscribe(&id, Grant::Interact).unwrap();
+        assert_eq!(
+            hub.operation_status(&id, subscriber, "second"),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            hub.begin_action(&id, subscriber, &epoch, "second".into(), &action)
+                .unwrap(),
+            expected
+        );
+        hub.apply_poll(
+            &id,
+            vec![
+                delivered,
+                ConnectorMutation::QueueUpdate {
+                    item_id: first.clone(),
+                    delivery: QueueDelivery::Delivered {
+                        source_item_id: source,
+                    },
+                },
+            ],
+        )
+        .unwrap();
+
+        let items = hub.snapshot(&id, 10).unwrap().items;
+        assert_eq!(
+            items.iter().map(|item| &item.id).collect::<Vec<_>>(),
+            vec![&first, &terminal, &second]
+        );
+        assert!(matches!(
+            items[0].kind,
+            super::super::ConversationItemKind::Message {
+                status: MessageStatus::HostQueue(QueueDelivery::Held),
+                ..
+            }
+        ));
+        assert!(matches!(
+            items[2].kind,
+            super::super::ConversationItemKind::Message {
+                status: MessageStatus::HostQueue(QueueDelivery::Delivered { .. }),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn codex_owner_loss_returns_held_text_and_keeps_claimed_delivery_uncertain() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = ConversationId::new("ses_lost_codex_queue");
+        let hub = ConversationHub::new(temp.path()).unwrap();
+        hub.watch(
+            id.clone(),
+            Box::new(FakeConnector),
+            ConversationState::starting(None),
+        )
+        .unwrap();
+        let (subscriber, snapshot) = hub.subscribe(&id, Grant::Interact).unwrap();
+        let epoch = snapshot.operation_epoch;
+        for operation in ["claimed", "held"] {
+            assert_eq!(
+                hub.begin_action(
+                    &id,
+                    subscriber,
+                    &epoch,
+                    operation.into(),
+                    &ConnectorAction {
+                        id: ACTION_SEND_MESSAGE.into(),
+                        payload: json!({"text":operation}),
+                    },
+                )
+                .unwrap(),
+                OperationOutcome::Started,
+            );
+            hub.finish_action(&id, operation, Ok(ApplyResult::HostQueued))
+                .unwrap();
+        }
+        hub.apply_poll(
+            &id,
+            vec![
+                ConnectorMutation::QueueUpdate {
+                    item_id: canonical_item_id(&epoch, "claimed"),
+                    delivery: QueueDelivery::HandoffPending,
+                },
+                ConnectorMutation::QueueOwnerLost,
+                ConnectorMutation::QueueOwnerLost,
+            ],
+        )
+        .unwrap();
+        let items = hub.snapshot(&id, 10).unwrap().items;
+        assert!(
+            matches!(&items[0].kind, super::super::ConversationItemKind::Message {
+            text, status: MessageStatus::HostQueue(QueueDelivery::Uncertain), ..
+        } if text == "claimed")
+        );
+        assert!(
+            matches!(&items[1].kind, super::super::ConversationItemKind::Message {
+            text, status: MessageStatus::HostQueue(QueueDelivery::Refused { .. }), ..
+        } if text == "held")
+        );
+    }
+
+    #[test]
+    fn accepted_owned_steer_cannot_claim_an_equal_text_provider_row() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = ConversationId::new("ses_owned_steer");
+        let hub = ConversationHub::new(temp.path()).unwrap();
+        let mut state = ConversationState::starting(None);
+        state.can_withdraw = true;
+        state.steer_turn_id = Some("turn".into());
+        hub.watch(id.clone(), Box::new(FakeConnector), state)
+            .unwrap();
+        let (subscriber, snapshot) = hub.subscribe(&id, Grant::Interact).unwrap();
+        let epoch = snapshot.operation_epoch;
+        let text = "identical follow-up";
+        let item = canonical_item_id(&epoch, "send");
+        assert_eq!(
+            hub.begin_action(
+                &id,
+                subscriber,
+                &epoch,
+                "send".into(),
+                &ConnectorAction {
+                    id: ACTION_SEND_MESSAGE.into(),
+                    payload: json!({"text": text}),
+                },
+            )
+            .unwrap(),
+            OperationOutcome::Started,
+        );
+        hub.finish_action(&id, "send", Ok(ApplyResult::HostQueued))
+            .unwrap();
+        assert_eq!(
+            hub.begin_action(
+                &id,
+                subscriber,
+                &epoch,
+                "steer".into(),
+                &ConnectorAction {
+                    id: super::super::ACTION_STEER_MESSAGE.into(),
+                    payload: json!({"queuedItemId": item.as_str(), "expectedTurnId": "turn", "text": text}),
+                },
+            )
+            .unwrap(),
+            OperationOutcome::Started,
+        );
+        hub.finish_action(
+            &id,
+            "steer",
+            Ok(ApplyResult::Accepted { correlation: None }),
+        )
+        .unwrap();
+
+        let source = ConversationItemId::native("equal-text-user-message");
+        hub.apply_poll(
+            &id,
+            vec![
+                ConnectorMutation::QueueUpdate {
+                    item_id: item.clone(),
+                    delivery: QueueDelivery::Uncertain,
+                },
+                message_mutation(source.clone(), text.into(), MessageStatus::Observed, None),
+            ],
+        )
+        .unwrap();
+        let items = hub.snapshot(&id, 10).unwrap().items;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, item);
+        assert!(matches!(
+            items[0].kind,
+            super::super::ConversationItemKind::Message {
+                status: MessageStatus::HostQueue(QueueDelivery::Uncertain),
+                ..
+            }
+        ));
+        assert_eq!(items[1].id, source);
+        assert_eq!(
+            hub.operation_status(&id, subscriber, "steer"),
+            Some(OperationOutcome::Accepted {
+                correlation: Some(item),
+            }),
+        );
+    }
+
+    #[test]
+    fn owner_handoff_blocks_stale_mutations_and_preserves_a_late_refusal() {
+        use super::super::{ACTION_STEER_MESSAGE, ACTION_WITHDRAW_MESSAGE};
+        let temp = tempfile::tempdir().unwrap();
+        let id = ConversationId::new("ses_handoff");
+        let hub = ConversationHub::new(temp.path()).unwrap();
+        let mut state = ConversationState::starting(None);
+        state.can_withdraw = true;
+        state.steer_turn_id = Some("turn".into());
+        hub.watch(id.clone(), Box::new(FakeConnector), state)
+            .unwrap();
+        let (subscriber, snapshot) = hub.subscribe(&id, Grant::Interact).unwrap();
+        let (reader, _) = hub.subscribe(&id, Grant::Observe).unwrap();
+        let epoch = snapshot.operation_epoch;
+        let begin = |subscriber, epoch: &OperationEpoch, op, action: &str, payload| {
+            hub.begin_action(
+                &id,
+                subscriber,
+                epoch,
+                op,
+                &ConnectorAction {
+                    id: action.into(),
+                    payload,
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            begin(
+                subscriber,
+                &epoch,
+                "send".into(),
+                ACTION_SEND_MESSAGE,
+                json!({"text":"keep this text"})
+            ),
+            OperationOutcome::Started
+        );
+        hub.finish_action(&id, "send", Ok(ApplyResult::HostQueued))
+            .unwrap();
+        let item = canonical_item_id(&epoch, "send");
+        let withdraw = json!({"itemId": item.as_str()});
+        let steer = |turn| json!({"queuedItemId": item.as_str(), "expectedTurnId": turn, "text": "keep this text"});
+        assert!(matches!(
+            begin(
+                reader,
+                &epoch,
+                "reader".into(),
+                ACTION_WITHDRAW_MESSAGE,
+                withdraw.clone()
+            ),
+            OperationOutcome::Refused { .. }
+        ));
+        assert!(matches!(
+            begin(
+                subscriber,
+                &OperationEpoch::new("stale"),
+                "epoch".into(),
+                ACTION_WITHDRAW_MESSAGE,
+                withdraw.clone()
+            ),
+            OperationOutcome::Refused { .. }
+        ));
+        assert!(matches!(
+            begin(
+                subscriber,
+                &epoch,
+                "turn".into(),
+                ACTION_STEER_MESSAGE,
+                steer("old-turn")
+            ),
+            OperationOutcome::Refused { .. }
+        ));
+        // A client operation reached the Hub, but the owner had claimed the row
+        // before receiving the request. The owner refuses it without provider I/O.
+        assert_eq!(
+            begin(
+                subscriber,
+                &epoch,
+                "edit".into(),
+                ACTION_WITHDRAW_MESSAGE,
+                withdraw.clone()
+            ),
+            OperationOutcome::Started
+        );
+        let update = |delivery| ConnectorMutation::QueueUpdate {
+            item_id: item.clone(),
+            delivery,
+        };
+        hub.apply_poll(&id, vec![update(QueueDelivery::HandoffPending)])
+            .unwrap();
+        hub.finish_action(
+            &id,
+            "edit",
+            Ok(ApplyResult::Refused {
+                reason: "already claimed".into(),
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            begin(
+                subscriber,
+                &epoch,
+                "delete".into(),
+                ACTION_WITHDRAW_MESSAGE,
+                withdraw
+            ),
+            OperationOutcome::Refused { .. }
+        ));
+        assert!(matches!(
+            begin(
+                subscriber,
+                &epoch,
+                "steer".into(),
+                ACTION_STEER_MESSAGE,
+                steer("turn")
+            ),
+            OperationOutcome::Refused { .. }
+        ));
+        hub.apply_poll(
+            &id,
+            vec![
+                update(QueueDelivery::Uncertain),
+                update(QueueDelivery::Held),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            hub.operation_status(&id, subscriber, "send"),
+            Some(OperationOutcome::Ambiguous)
+        );
+
+        let reason = "provider refused".to_owned();
+        hub.apply_poll(
+            &id,
+            vec![update(QueueDelivery::Refused {
+                reason: reason.clone(),
+            })],
+        )
+        .unwrap();
+        assert_eq!(
+            hub.operation_status(&id, subscriber, "send"),
+            Some(OperationOutcome::Refused {
+                reason: reason.clone()
+            })
+        );
+        let items = hub.snapshot(&id, 10).unwrap().items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, item);
+        assert!(
+            matches!(&items[0].kind, super::super::ConversationItemKind::Message {
+            text, status: MessageStatus::HostQueue(QueueDelivery::Refused { reason: actual }), ..
+        } if text == "keep this text" && actual == &reason)
+        );
+    }
+
+    #[test]
+    fn owner_claim_gives_release_edit_delete_and_steer_one_winner() {
+        use super::super::QueueClaim;
+        for first in [QueueClaim::Handoff, QueueClaim::Withdraw] {
+            let mut delivery = QueueDelivery::Held;
+            assert!(delivery.claim(first));
+            for later in [
+                QueueClaim::Handoff,
+                QueueClaim::Withdraw,
+                QueueClaim::Withdraw,
+                QueueClaim::Handoff,
+            ] {
+                assert!(!delivery.claim(later));
+            }
+        }
     }
 
     struct QueueingConnector(Arc<Mutex<Vec<ConnectorAction>>>);

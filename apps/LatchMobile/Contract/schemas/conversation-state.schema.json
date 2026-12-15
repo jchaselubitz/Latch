@@ -62,6 +62,11 @@
       "description": "Whether a message the host holds as queued can still be withdrawn or steered. Omitted when the host cannot take one back.",
       "$ref": "#/$defs/availability"
     },
+    "hostQueueTiming": {
+      "description": "When this host offers to own a plain-text queue, independently of explicit steering. Absent means no explicit offer. A verified legacy Claude bridge can imply afterTurn. Unknown values do not offer host queueing.",
+      "type": "string",
+      "examples": ["afterTurn", "nextEligibleBatch"]
+    },
     "turnOutcome": {
       "description": "Why the agent closed its newest turn, in its own vocabulary, carried only while no turn is open. Absent or null when the connector has no outcome to report.",
       "enum": [

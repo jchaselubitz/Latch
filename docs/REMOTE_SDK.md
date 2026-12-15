@@ -104,18 +104,47 @@ Claude turns with a live bridge on Claude Code 2.1.333 or later.
 
 ### Queued messages
 
-A message sent while a Claude turn runs gets a `queued` result, and its item has
-status `queued`. While state has `withdrawMessage.enabled`, such a message can
-still be changed:
+Use the advertised `hostQueueTiming` independently of `steerTurnId`. The
+current supported Claude bridge and session-bound private Codex owner offer
+`afterTurn` for plain text; `nextEligibleBatch` is reserved and Claude's
+automatic batch release is disabled. A verified legacy Claude bridge can imply
+`afterTurn` when timing is absent; otherwise absent or unknown timing is not a
+host queue offer. Unsupported sessions use the device queue when offered. Do
+not silently change an offered host Queue into a device Queue after a race.
+
+An admitted host item has a stable ID and a `queued` receipt. While it remains
+held and state has `withdrawMessage.enabled`, an interact client can act:
 
 - `withdraw_message` with `operationId`, `operationEpoch`, and `itemId` takes it
   back. On `accepted` the item is removed. To edit a message, withdraw it and
-  send the new text after the result arrives.
+  send the new text after the result arrives. Resubmission creates a new item
+  at the FIFO tail; deleting simply withdraws it.
 - `steer_message` with `queuedItemId` sends the host's copy into the running
-  turn. The item keeps its ID.
+  turn using `expectedTurnId`. The item keeps its ID. Steer is non-interrupting
+  and does not promise which request consumes it.
 
-Both need the interact grant. The host refuses either one once the message has
-been delivered.
+Release, withdrawal and Steer compete for the item: once claimed for handoff,
+mutations are refused. Render pending, uncertain and definitive refusal states
+without duplicate rows. Recover refused text; never blindly replay an uncertain
+handoff. A queued receipt, provider consumption, and source-confirmed delivery
+are distinct. Claude handoffs and Codex queued Steer can remain checking even
+when the model consumed them; equal text is not proof of identity.
+
+The host FIFO continues through a phone disconnect, and reconnect reads its
+state before draining phone-held messages. The Claude bridge holds text in
+memory; abrupt exit or reload can lose it and leave a stale retained row. After
+Claude Stop, release waits for a new main turn to start and close. A Codex
+owner loss can return held text as refused for recovery; do not assume an
+uncertain handoff is unsent. Device-held text waits for readiness and transport;
+grant loss discards unsent content rather than replaying it on restoration.
+Files require a ready direct send, and slash commands require an idle terminal.
+
+Live acceptance used Claude Code 2.1.347 with bridge v7 and Codex CLI/private
+app-server 0.177.3; Claude Steer requires 2.1.333 or later. An older Codex host
+was tested with device fallback. New clients must negotiate capabilities, not
+infer them from version alone. Reverse-version pairing, abrupt bridge restart,
+production transport and downstream adoption remain unverified. See the
+[acceptance evidence](../planning/HARNESS_MESSAGE_QUEUE_EVIDENCE.md#combined-latch-client-acceptance).
 
 ### State-only initial snapshot
 

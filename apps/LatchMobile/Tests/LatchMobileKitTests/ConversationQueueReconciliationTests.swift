@@ -21,16 +21,19 @@ final class ConversationQueueReconciliationTests: XCTestCase {
         canSend: Bool = true,
         withdraw: OperationAvailability? = OperationAvailability(enabled: true, reason: nil),
         turn: String? = "turn-1",
-        pendingRequest: String? = nil
+        pendingRequest: String? = nil,
+        provider: String = "claude",
+        timing: String? = nil
     ) -> ConversationState {
         var state = ConversationState(
             phase: phase,
             sendMessage: OperationAvailability(enabled: canSend, reason: canSend ? nil : "agent is working"),
             resolveRequest: OperationAvailability(enabled: pendingRequest != nil, reason: nil),
             pendingRequest: pendingRequest,
-            connector: ConnectorIdentity(id: "test", version: "1")
+            connector: ConnectorIdentity(id: provider, version: "1")
         )
         state.withdrawMessage = withdraw
+        state.hostQueueTiming = timing
         state.steerTurnId = phase == "working" ? turn : nil
         state.cancelTurn = OperationAvailability(enabled: phase == "working", reason: nil)
         return state
@@ -138,6 +141,132 @@ final class ConversationQueueReconciliationTests: XCTestCase {
         XCTAssertEqual(store.waitingMessages.map(\.id), ["hub-b"])
         XCTAssertEqual(representations(of: "same", in: store), 2, "one delivered, one waiting")
         XCTAssertEqual(dispatched, ["send:\(first.id)", "send:\(second.id)"])
+    }
+
+    func testOwnedQueueFollowsItsCanonicalRowEvenWhenEqualTerminalTextArrivesFirst() throws {
+        for provider in ["codex", "claude"] {
+            let store = try store(state: state(provider: provider, timing: "afterTurn"))
+            XCTAssertTrue(store.queueOnHost(text: "same"))
+            let operation = try XCTUnwrap(store.operations.first)
+            let id = operation.canonicalQueueItemID
+            upsert(store, [user("native", "same", .observed, ordinal: 1)])
+            XCTAssertEqual(store.operations.map(\.id), [operation.id])
+
+            var row = user(id, "same", .queued, ordinal: 2)
+            row.queueDelivery = QueueDelivery(phase: "held", reason: nil)
+            upsert(store, [row])
+            XCTAssertTrue(store.operations.isEmpty, "canonical row arrived before receipt")
+            XCTAssertEqual(representations(of: "same", in: store), 2)
+            result(store, operation.id, "queued", item: id)
+            XCTAssertEqual(store.waitingMessages.map(\.id), [id])
+
+            row = user(id, "same", .submitted, ordinal: 2)
+            row.queueDelivery = QueueDelivery(phase: "handoffPending", reason: nil)
+            upsert(store, [row])
+            XCTAssertEqual(store.waitingMessages.first?.activity, .handingOff)
+            XCTAssertFalse(store.steerQueuedMessage(id, expectedTurnID: "turn-1"))
+            store.editQueuedMessage(id)
+            store.removeQueuedMessage(id)
+            XCTAssertTrue(store.draft.isEmpty)
+            XCTAssertNil(store.queueChange)
+
+            row.queueDelivery = QueueDelivery(phase: "uncertain", reason: nil)
+            upsert(store, [row])
+            XCTAssertEqual(store.waitingMessages.first?.activity, .checking)
+            XCTAssertEqual(representations(of: "same", in: store), 2)
+
+            row = user(id, "same", .observed, ordinal: 3)
+            row.queueDelivery = QueueDelivery(phase: "delivered", reason: nil)
+            upsert(store, [row])
+            XCTAssertTrue(store.waitingMessages.isEmpty)
+            XCTAssertEqual(representations(of: "same", in: store), 2)
+        }
+    }
+
+    func testOwnedSendReconnectQueriesReceiptAndCanonicalRefusalRecoversOnce() throws {
+        let store = try store(state: state(provider: "codex", timing: "afterTurn"))
+        store.send(text: "follow-up")
+        let operation = try XCTUnwrap(store.operations.first)
+        store.receive(.state(.reconnecting(attempt: 1)))
+        store.receive(.state(.open))
+        XCTAssertEqual(dispatched, ["send:\(operation.id)", "status:\(operation.id)"])
+        result(store, operation.id, "ambiguous")
+
+        let id = operation.canonicalQueueItemID
+        var row = user(id, "follow-up", .failed, ordinal: 1)
+        row.queueDelivery = QueueDelivery(phase: "refused", reason: "The private session ended.")
+        upsert(store, [row])
+        XCTAssertTrue(store.operations.isEmpty)
+        XCTAssertEqual(store.hostQueueRefusals.map(\.id), [id])
+        XCTAssertTrue(store.waitingItemIDs.contains(id))
+        store.draft = "already typed"
+        XCTAssertTrue(store.resolveHostQueueRefusal(id, edit: true))
+        XCTAssertFalse(store.resolveHostQueueRefusal(id, edit: true))
+        XCTAssertEqual(store.draft, "already typed\n\nfollow-up")
+        XCTAssertTrue(store.hostQueueRefusals.isEmpty)
+        XCTAssertEqual(dispatched.count, 2)
+    }
+
+    func testDeviceQueueRemainsOnPhoneWhenHostQueueAppearsDuringWork() throws {
+        let store = try store(state: state(canSend: false, provider: "codex"))
+        XCTAssertTrue(store.queueOnDevice(text: "queued here"))
+        store.receive(.message(.stateChanged(
+            generation: "g", revision: store.revision + 1, state: state(provider: "codex", timing: "afterTurn")
+        )))
+        XCTAssertEqual(store.waitingMessages.map(\.isOnHost), [false])
+        XCTAssertTrue(dispatched.isEmpty)
+        store.receive(.message(.stateChanged(
+            generation: "g", revision: store.revision + 1, state: state(phase: "idle", provider: "codex", timing: "afterTurn")
+        )))
+        XCTAssertTrue(store.waitingMessages.isEmpty)
+        XCTAssertEqual(dispatched.count, 1)
+    }
+
+    func testReopenedSocketWaitsForAuthoritativeHostRowsBeforeFlushingDeviceQueue() throws {
+        let idle = state(phase: "idle", provider: "codex", timing: "afterTurn")
+        let store = try store(state: idle)
+        let socketID = UUID()
+        store.socketID = socketID
+        store.receive(.state(.reconnecting(attempt: 1)), from: socketID)
+        XCTAssertTrue(store.queueOnDevice(text: "on this phone"))
+        store.receive(.state(.reconnecting(attempt: 2)), from: socketID)
+        store.receive(.state(.open), from: socketID)
+        XCTAssertFalse(store.canSendNow)
+        XCTAssertTrue(dispatched.isEmpty)
+
+        var host = user("host", "older", .submitted, ordinal: 1)
+        host.queueDelivery = QueueDelivery(phase: "handoffPending", reason: nil)
+        let snapshot = ConversationSnapshot(
+            generation: "g", revision: 2, operationEpoch: "e", items: [host],
+            state: idle, hasMoreBefore: false, reason: nil
+        )
+        store.receive(.message(.snapshot(snapshot)), from: UUID())
+        XCTAssertTrue(store.awaitingQueueSnapshot, "a superseded socket cannot confirm the baseline")
+        store.receive(.message(.snapshot(snapshot)), from: socketID)
+        XCTAssertEqual(store.waitingMessages.map(\.text), ["older", "on this phone"])
+        XCTAssertTrue(dispatched.isEmpty)
+
+        host.queueDelivery = QueueDelivery(phase: "delivered", reason: nil)
+        upsert(store, [host])
+        XCTAssertEqual(dispatched.count, 1)
+        XCTAssertTrue(store.waitingMessages.isEmpty)
+    }
+
+    func testHandoffWinsAgainstAnEditWithoutChangingTheDraft() throws {
+        let running = state(provider: "claude", timing: "afterTurn")
+        var row = user("one", "host text", .queued, ordinal: 1)
+        row.queueDelivery = QueueDelivery(phase: "held", reason: nil)
+        let store = try store([row], state: running)
+        store.draft = "keep my draft"
+        store.editQueuedMessage(row.id)
+        let edit = try XCTUnwrap(store.queueChange)
+        row.queueDelivery = QueueDelivery(phase: "handoffPending", reason: nil)
+        upsert(store, [row])
+        result(store, edit.id, "refused", reason: "Handoff already started.")
+        XCTAssertEqual(store.draft, "keep my draft")
+        XCTAssertEqual(store.waitingMessages.map(\.activity), [.handingOff])
+        XCTAssertFalse(store.waitingMessages.first?.canChange ?? true)
+        XCTAssertEqual(dispatched, ["withdraw:\(edit.id):one"])
     }
 
     // MARK: - Seeing and changing are separate
@@ -319,5 +448,24 @@ final class ConversationQueueReconciliationTests: XCTestCase {
         XCTAssertEqual(store.draft, "")
         XCTAssertTrue(store.queuedMessages.isEmpty && store.returnedTexts.isEmpty)
         XCTAssertEqual(store.waitingMessages.map(\.id), ["one"], "the host's own record stays readable")
+    }
+
+    func testBusyApprovalAndTransportHoldsKeepEligibleDeviceQueueText() throws {
+        let store = try store(state: state(provider: "codex"))
+        XCTAssertTrue(store.queueOnDevice(text: "Follow up when ready"))
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["Follow up when ready"])
+        store.receive(.message(.stateChanged(
+            generation: "g", revision: 2, state: state(phase: "idle", pendingRequest: "approval", provider: "codex")
+        )))
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["Follow up when ready"])
+        store.receive(.state(.reconnecting(attempt: 1)))
+        let ready = state(phase: "idle", provider: "codex")
+        store.receive(.message(.stateChanged(generation: "g", revision: 3, state: ready)))
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["Follow up when ready"])
+        XCTAssertTrue(dispatched.isEmpty)
+        store.receive(.state(.open))
+        XCTAssertTrue(store.queuedMessages.isEmpty)
+        XCTAssertEqual(store.operations.map(\.text), ["Follow up when ready"])
+        XCTAssertEqual(dispatched.count, 1)
     }
 }

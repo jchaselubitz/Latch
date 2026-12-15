@@ -9,7 +9,9 @@ extension ConversationStore {
     public func start() {
         guard !isStarted else { return }
         isStarted = true
-        let socket = makeSocket()
+        let id = UUID()
+        socketID = id
+        let socket = makeSocket(id: id)
         self.socket = socket
         Task { await socket.start(position: resumePosition) }
     }
@@ -20,6 +22,9 @@ extension ConversationStore {
         isStarted = false
         if let socket { Task { await socket.stop() } }
         socket = nil
+        socketID = nil
+        awaitingQueueSnapshot = false
+        socketState = .stopped
     }
 
     public func reconnect(using gateway: LatchGateway, operationRetentionSeconds: Int) {
@@ -34,24 +39,46 @@ extension ConversationStore {
         ConversationResumePosition(generation: generation, afterRevision: generation == nil ? nil : revision, operationEpoch: operationEpoch)
     }
 
-    private func makeSocket() -> ConversationSocket {
+    private func makeSocket(id: UUID) -> ConversationSocket {
         ConversationSocket(
-            makeConnection: { [gateway, sessionID] position in
-                try await gateway.openConversation(sessionID: sessionID, position: position)
+            makeConnection: { [weak self, gateway, sessionID] position in
+                let needsSnapshot = await self?.awaitingQueueSnapshot == true
+                return try await gateway.openConversation(
+                    sessionID: sessionID, position: needsSnapshot ? ConversationResumePosition() : position
+                )
             },
             eventHandler: { [weak self] event in
-                await self?.receive(event)
+                await self?.receive(event, from: id)
             }
         )
     }
 
-    func receive(_ event: ConversationSocketEvent) {
+    func receive(_ event: ConversationSocketEvent, from id: UUID? = nil) {
+        if let id, id != socketID { return }
         switch event {
         case .state(let socketState):
             self.socketState = socketState
-            if socketState == .open {
+            switch socketState {
+            case .connecting, .reconnecting:
+                // There is no end-of-replay frame. Known queue work needs a
+                // complete baseline before a retained row can change or the
+                // phone can transfer its next message.
+                if id != nil {
+                    awaitingQueueSnapshot = !queuedMessages.isEmpty || !hostQueuedMessages.isEmpty
+                        || queueChange?.isInFlight == true
+                        || (state?.phase == "working" && state?.offeredHostQueueTiming != nil)
+                }
+            case .open:
                 connectionError = nil
-                replayRetainedOperations()
+                if !awaitingQueueSnapshot, !queuedMessages.isEmpty, let socket {
+                    // A device message may have been queued after the
+                    // upgrade request was already sent.
+                    awaitingQueueSnapshot = true
+                    Task { try? await socket.send(.resume(generation: nil, afterRevision: nil)) }
+                }
+                if !awaitingQueueSnapshot { replayRetainedOperations() }
+            case .idle, .stopped:
+                break
             }
         case .failure(let message):
             connectionError = message
@@ -71,8 +98,14 @@ extension ConversationStore {
     private func apply(_ message: ConversationServerMessage) {
         switch message {
         case .snapshot(let snapshot):
+            let confirmsQueue = awaitingQueueSnapshot
+            awaitingQueueSnapshot = false
             resyncRequestedAtRevision = nil
             let epochChanged = operationEpoch != nil && operationEpoch != snapshot.operationEpoch
+            if epochChanged || (generation != nil && generation != snapshot.generation) {
+                queueChange = nil
+                acceptedQueueChanges = [:]
+            }
             generation = snapshot.generation
             revision = snapshot.revision
             operationEpoch = snapshot.operationEpoch
@@ -93,12 +126,14 @@ extension ConversationStore {
             publishImmediately()
             flushPersistence()
             updateSocketPosition()
+            if confirmsQueue && socketState == .open { replayRetainedOperations() }
         case .itemsUpserted(let messageGeneration, let messageRevision, let upserts):
             guard acceptNextMutation(messageGeneration, revision: messageRevision) else { return }
             upsert(upserts)
             revision = messageRevision
             if mergeAcceptedOperations(with: upserts) { persistNow() } else { schedulePersist() }
-            schedulePublish()
+            if upserts.contains(where: { $0.queueDelivery != nil }) { publishImmediately() }
+            else { schedulePublish() }
             updateSocketPosition()
         case .itemsRemoved(let messageGeneration, let messageRevision, let ids):
             guard acceptNextMutation(messageGeneration, revision: messageRevision) else { return }
@@ -141,6 +176,7 @@ extension ConversationStore {
             let oldRenderedEnd = renderedEnd
             let oldCount = transcript.count
             upsert(page)
+            mergeAcceptedOperations(with: page.filter { $0.queueDelivery != nil })
             serverHasMoreBefore = more
             // A history response moves the visible window toward the page.
             // Once full, the old first row remains visible for scroll anchoring.

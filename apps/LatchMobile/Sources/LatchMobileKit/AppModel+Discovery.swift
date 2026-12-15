@@ -93,11 +93,13 @@ extension AppModel {
             becomeInterrupted(.interrupted(.suspended, linkState.cachedCapabilities))
         case .revoked(let reason):
             becomeInterrupted(.revoked(reason))
+            setConversationWriteAccess(false)
             detachAllTerminals()
             clearAttention()
             failPendingAttentionOpen(.accessRevoked)
         case .pairingRequired(let reason):
             becomeInterrupted(.pairingRequired(reason))
+            setConversationWriteAccess(false)
             detachAllTerminals()
             clearAttention()
             failPendingAttentionOpen(.accessRevoked)

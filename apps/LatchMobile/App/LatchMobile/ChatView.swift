@@ -31,6 +31,7 @@ struct ChatView: View {
     @State private var confirmingStop = false
     @State private var explainingStopGrant = false
     @State private var openingRepository = false
+    @State private var intentRefusal: String?
     /// A passage of a reply staged to ask about. Read back only in the
     /// conversation and generation it was staged in, and never kept when
     /// this screen goes; the draft itself lives with the store.
@@ -124,6 +125,14 @@ struct ChatView: View {
             confirming: $confirmingStop,
             explainingGrant: $explainingStopGrant
         )
+        .alert("Action unavailable", isPresented: Binding(
+            get: { intentRefusal != nil },
+            set: { if !$0 { intentRefusal = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(intentRefusal ?? "")
+        }
         .task(id: appModel.linkState.isUsable) {
             guard store == nil else { return }
             store = appModel.conversationStore(for: session)
@@ -146,6 +155,8 @@ struct ChatView: View {
             } else {
                 nil
             }
+            let generation = store.generation
+            let operationEpoch = store.operationEpoch
             ConversationScreen(
                 snapshot: snapshot,
                 draft: Binding(get: { store.draft }, set: { store.draft = $0 }),
@@ -154,7 +165,14 @@ struct ChatView: View {
                     set: { quote.stage($0, in: adapter(store).quoteScope) }
                 ),
                 addFile: { store.addAttachment($0, maximumBytes: appModel.attachmentLimit) },
-                perform: { perform($0, on: store, offeredSubmitMode: offeredSubmitMode) }
+                perform: { intent in
+                    guard self.store === store, store.sessionID == session.id else { return }
+                    guard store.generation == generation, store.operationEpoch == operationEpoch else {
+                        intentRefusal = adapter(store).refusalExplanation(for: intent, conversationChanged: true)
+                        return
+                    }
+                    perform(intent, on: store, offeredSubmitMode: offeredSubmitMode)
+                }
             )
         }
     }
@@ -199,7 +217,10 @@ struct ChatView: View {
         _ intent: ChatIntent, on store: ConversationStore, offeredSubmitMode: ChatSubmitControl.Mode?
     ) {
         guard case .hostAction(let id) = intent else {
-            adapter(store).perform(intent, quote: &quote, offeredSubmitMode: offeredSubmitMode)
+            let adapter = adapter(store)
+            if adapter.perform(intent, quote: &quote, offeredSubmitMode: offeredSubmitMode) == .refused {
+                intentRefusal = adapter.refusalExplanation(for: intent)
+            }
             return
         }
         switch MenuAction(rawValue: id) {

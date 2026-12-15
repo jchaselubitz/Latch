@@ -142,8 +142,8 @@ settings and creates an identity; it does not start the full remote service.
   network and appropriate firewall rules; a remote data center can use relay
   access without phone-to-server mDNS reachability. Test that unavailable LAN
   advertisement does not prevent relay operation.
-- **Linux release payloads.** The current release workflow publishes only
-  Apple Silicon macOS. `release-cli.sh` accepts Darwin targets only, the
+- **Linux release payloads.** Releases are signed on an Apple Silicon Mac and
+  published to GitHub from there. `release-cli.sh` accepts Darwin targets only, the
   installer selects Darwin archives and invokes Apple verification/extraction
   tools, and `update/release.rs::host_target` rejects Linux. Add a coordinated
   `latch`/`latch-remote`/`latchd` Linux payload, manifest/version checks,

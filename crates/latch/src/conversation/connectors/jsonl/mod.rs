@@ -158,9 +158,11 @@ pub struct JsonlConnector {
     tool_running: bool,
     turn_open: bool,
     codex_turn_id: Option<String>,
+    codex_queue_live: bool,
     bridge_turn_id: Option<String>,
     bridge_steers: bool,
     bridge_withdraws: bool,
+    bridge_queue_lifecycle: bool,
     hook_observer_version: Option<u32>,
     bridge_version: Option<u32>,
     last_turn_close: Option<String>,
@@ -219,9 +221,11 @@ impl JsonlConnector {
             tool_running: false,
             turn_open: false,
             codex_turn_id: None,
+            codex_queue_live: false,
             bridge_turn_id: None,
             bridge_steers: false,
             bridge_withdraws: false,
+            bridge_queue_lifecycle: false,
             hook_observer_version: None,
             bridge_version: None,
             last_turn_close: None,
@@ -325,6 +329,7 @@ impl JsonlConnector {
         // bound.
         self.turn_open = cursor_turn_open;
         self.codex_turn_id = None;
+        self.codex_queue_live = false;
         self.last_state = None;
         self.screen_can_send = None;
         self.last_screen_refresh = None;
@@ -400,9 +405,8 @@ impl JsonlConnector {
             (
                 ConversationPhase::Working,
                 (
-                    self.bridge_version.is_some(),
-                    self.bridge_version
-                        .is_none()
+                    self.bridge_version.is_some() || self.codex_queue_live,
+                    (self.bridge_version.is_none() && !self.codex_queue_live)
                         .then(|| "agent is working".to_owned()),
                 ),
                 (false, Some("no pending request".to_owned())),
@@ -438,7 +442,14 @@ impl JsonlConnector {
                     .then(|| "no running turn with a live bridge".to_owned()),
             },
             steer_turn_id: self.steer_turn_id().map(str::to_owned),
-            can_withdraw: self.bridge_version.is_some() && self.bridge_withdraws,
+            can_withdraw: self.codex_queue_live
+                || (self.bridge_version.is_some() && self.bridge_withdraws),
+            host_queue_timing: ((self.codex_queue_live
+                || (self.id == "claude"
+                    && self.bridge_version.is_some()
+                    && self.bridge_withdraws))
+                && send_message.0)
+                .then_some(super::super::HostQueueTiming::AfterTurn),
             pending_request: self
                 .pending_request
                 .as_ref()

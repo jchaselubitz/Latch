@@ -3,10 +3,16 @@
 #
 # Usage: scripts/release-cli.sh [target]
 #
-# Set LATCH_CODESIGN_IDENTITY to sign the binary before it is archived. Set
-# LATCH_NOTARY_PROFILE to submit the signed ZIP with notarytool. CI sets both
-# after importing the Developer ID certificate into a temporary keychain.
+# Set LATCH_CODESIGN_IDENTITY to sign the binaries before they are archived.
+# Set LATCH_NOTARY_PROFILE to notarize the signed ZIP. When those variables
+# are unset, this script loads them from the repository .env.
 set -euo pipefail
+
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_dir"
+# shellcheck source=release-env.sh
+source "$repo_dir/scripts/release-env.sh"
+load_release_signing_env "$repo_dir"
 
 # Apple Silicon is the only released target.
 target="${1:-aarch64-apple-darwin}"

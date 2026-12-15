@@ -26,8 +26,16 @@ extension AppModel {
             operationRetentionSeconds: capabilities.operationRetentionSeconds,
             storage: conversationStorage(pairedDevice, session.id)
         )
+        store.isWritable = pairedDevice.permission.permits(.interact)
         conversationStores[session.id] = store
         return store
+    }
+
+    func setConversationWriteAccess(_ allowed: Bool) {
+        for store in conversationStores.values {
+            store.isWritable = allowed
+            if !allowed { store.discardUnsentContent() }
+        }
     }
 
     /// The socket is intentionally stopped before suspension: iOS can reclaim

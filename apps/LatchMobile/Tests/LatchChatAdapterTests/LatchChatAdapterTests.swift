@@ -189,7 +189,6 @@ final class LatchChatAdapterTests: XCTestCase {
         XCTAssertEqual(adapter.snapshot.pendingRequest?.answer?.outcome, .submitting)
     }
 
-    #if LATCH_CHATKIT_PENDING_REQUEST_FALLBACK
     private func pagedRequestItem(_ requestID: String, ordinal: Int, status: String = "pending") throws -> ConversationItem {
         try decode("""
         {"id":"marker-\(requestID)","ordinal":\(ordinal),"createdAt":"now","parentSubagentId":"agent","kind":
@@ -310,7 +309,6 @@ final class LatchChatAdapterTests: XCTestCase {
         XCTAssertEqual(adapter.snapshot.paging.tailID, "message-300")
         XCTAssertTrue(store.operations.isEmpty && store.waitingMessages.isEmpty)
     }
-    #endif
 
     private func update(_ store: ConversationStore, _ items: [ConversationItem], _ state: ConversationState) {
         store.receive(.message(.snapshot(ConversationSnapshot(
@@ -359,7 +357,7 @@ final class LatchChatAdapterTests: XCTestCase {
     func testTheComposerQueuesAndSteersWhenTheHostHoldsMessages() throws {
         let store = try store([], state: decode("""
         {"phase":"working","sendMessage":{"enabled":true},"resolveRequest":{"enabled":false},
-         "withdrawMessage":{"enabled":true},"steerTurnId":"turn-1"}
+         "withdrawMessage":{"enabled":true},"hostQueueTiming":"afterTurn","steerTurnId":"turn-1"}
         """))
         store.receive(.state(.open))
         let adapter = LatchChatAdapter(store: store)
@@ -372,7 +370,7 @@ final class LatchChatAdapterTests: XCTestCase {
         XCTAssertTrue(try layout().queues)
         XCTAssertTrue(try layout().canSteer)
         store.addAttachment(ConversationAttachment(name: "a.txt", data: Data(count: 4), kind: .file), maximumBytes: nil)
-        XCTAssertTrue(try layout().canSubmit)
+        XCTAssertFalse(try layout().canSubmit, "files need a direct send")
         XCTAssertFalse(try layout().canSteer, "files cannot be steered")
     }
 

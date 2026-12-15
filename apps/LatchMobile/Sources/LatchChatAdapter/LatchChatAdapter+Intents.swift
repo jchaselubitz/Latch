@@ -61,6 +61,30 @@ extension LatchChatAdapter {
         }
     }
 
+    /// Explains an immediate refusal to the app. No operation was submitted,
+    /// so there will be no receipt for the conversation to display.
+    public func refusalExplanation(for intent: ChatIntent, conversationChanged: Bool = false) -> String? {
+        let explanation: String
+        switch intent {
+        case .send:
+            explanation = store.sendNowBlockedReason ?? "Your message changed. Review it and try Send again."
+        case .steer(_, let turnID), .steerWaiting(_, let turnID):
+            if turnID != store.state?.steerTurnId {
+                explanation = "The selected turn can no longer be steered."
+            } else {
+                explanation = store.steerHoldReason ?? "This message can no longer be steered. Review it and try again."
+            }
+        case .cancelTurn(let turnID):
+            explanation = turnID != store.state?.steerTurnId
+                ? "The selected turn can no longer be stopped." : "This turn cannot be stopped right now."
+        default:
+            return nil
+        }
+        if conversationChanged { return "The conversation changed. Use the current controls to try again." }
+        if isReadOnly { return "This device can no longer change this conversation." }
+        return explanation
+    }
+
     /// Intents that change the conversation or the draft. False when the
     /// store would not act on it.
     private func change(
@@ -83,12 +107,15 @@ extension LatchChatAdapter {
             if store.draft == text { store.draft = "" }
             return true
         case .queue(let message):
-            if offeredSubmitMode == .queueOnHost {
-                // A ready host can take it immediately. An offline socket
-                // or an existing device FIFO would keep it on this phone.
-                guard store.canSend, store.socketState == .open, store.queuedMessages.isEmpty else { return false }
+            guard slot.quote(in: quoteScope) == nil, isCurrentDraft(message),
+                  message.fileIDs.isEmpty else { return false }
+            let taken = switch offeredSubmitMode ?? submit.mode {
+            case .queueOnHost: store.queueOnHost(text: message.text)
+            case .queueOnDevice: store.queueOnDevice(text: message.text)
+            case .send: store.sendNow(text: message.text)
             }
-            return submitDraft(message)
+            if taken { store.draft = "" }
+            return taken
         case .cancelTurn(let turnID):
             // Only the turn the control was drawn for: a late tap must not
             // stop a newer one.
@@ -97,17 +124,16 @@ extension LatchChatAdapter {
             return true
         case .steer(let message, let turnID):
             let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard store.steerableTurnID == turnID, store.draft == message.text,
+            guard slot.quote(in: quoteScope) == nil, store.steerableTurnID == turnID, store.draft == message.text,
                   store.attachments.isEmpty, !store.isUploadingAttachments, message.fileIDs.isEmpty,
-                  !text.isEmpty, !text.hasPrefix("/")
+                  !text.isEmpty, !text.hasPrefix("/"), !text.hasPrefix("!"),
+                  text.utf8.count <= ConversationStore.maximumMessageBytes
             else { return false }
             store.steerDraft(expectedTurnID: turnID)
             return true
 
         case .steerWaiting(let id, let turnID):
-            guard store.steerableTurnID == turnID, canChangeWaiting(id) else { return false }
-            store.steerQueuedMessage(id, expectedTurnID: turnID)
-            return true
+            return store.steerQueuedMessage(id, expectedTurnID: turnID)
         case .editWaiting(let id):
             // Returned text must not mix with a quote, files, a request or a
             // message on its way. Refused, everything stays as it was.
@@ -167,14 +193,6 @@ extension LatchChatAdapter {
             && (!text.hasPrefix("/") || canUseCommands)
     }
 
-    private func submitDraft(_ message: ChatOutgoingMessage) -> Bool {
-        guard isCurrentDraft(message) else { return false }
-        // Cleared first: a failed upload puts the text back.
-        store.draft = ""
-        store.send(text: message.text)
-        return true
-    }
-
     private func canChangeWaiting(_ id: String) -> Bool {
         store.waitingMessages.contains { $0.id == id && $0.canChange && $0.activity == .waiting }
     }
@@ -203,6 +221,13 @@ extension LatchChatAdapter {
     #endif
 
     private func resolveOperation(_ id: String, _ action: ChatOperation.Action) -> Bool {
+        if let refusal = store.hostQueueRefusals.first(where: { Self.hostQueueRefusalRowID($0.id) == id }) {
+            switch action {
+            case .edit: return store.resolveHostQueueRefusal(refusal.id, edit: true)
+            case .dismiss: return store.resolveHostQueueRefusal(refusal.id, edit: false)
+            default: return false
+            }
+        }
         if let returned = store.returnedTexts.first(where: { Self.returnedTextRowID($0.id) == id }) {
             switch action {
             case .edit: return store.adoptReturnedText(returned.id)

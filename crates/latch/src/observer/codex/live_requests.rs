@@ -178,6 +178,7 @@ fn close(relay: &mut Relay, id: &str, source: &str, decision: Option<String>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tungstenite::protocol::Role;
 
@@ -200,7 +201,7 @@ mod tests {
             home: LatchHome::new(dir),
             session: SessionId::parse("ses_fixture").unwrap(),
             binding: dir.join("binding.json"),
-            journal: File::create(&journal_path).unwrap(),
+            journal: Arc::new(Mutex::new(File::create(&journal_path).unwrap())),
             journal_path,
             root: Some("root".into()),
             children: HashMap::new(),

@@ -39,16 +39,19 @@ final class LatchChatQueueTests: XCTestCase {
         canSend: Bool = true,
         withdraw: OperationAvailability? = OperationAvailability(enabled: true, reason: nil),
         turn: String? = "turn-1",
-        pendingRequest: String? = nil
+        pendingRequest: String? = nil,
+        provider: String = "claude",
+        timing: String? = nil
     ) -> ConversationState {
         var state = ConversationState(
             phase: phase,
             sendMessage: OperationAvailability(enabled: canSend, reason: canSend ? nil : "agent is working"),
             resolveRequest: OperationAvailability(enabled: false, reason: nil),
             pendingRequest: pendingRequest,
-            connector: ConnectorIdentity(id: "test", version: "1")
+            connector: ConnectorIdentity(id: provider, version: "1")
         )
         state.withdrawMessage = withdraw
+        state.hostQueueTiming = timing
         state.steerTurnId = phase == "working" ? turn : nil
         state.cancelTurn = OperationAvailability(enabled: phase == "working", reason: nil)
         return state
@@ -275,6 +278,30 @@ final class LatchChatQueueTests: XCTestCase {
 
     // MARK: - Send, Queue, Stop
 
+    func testLateActionsExplainRefusalWithoutDispatchingOrChangingStagedContent() throws {
+        let store = try store(state: state(phase: "idle"))
+        store.draft = "Keep this draft"
+        store.addAttachment(ConversationAttachment(name: "report.txt", data: Data([1]), kind: .file, thumbnail: nil),
+                            maximumBytes: nil)
+        let adapter = LatchChatAdapter(store: store)
+        let message = ChatOutgoingMessage(text: store.draft, fileIDs: store.attachments.map(\.id.uuidString))
+        change(store, to: state(turn: "turn-2"))
+
+        let checks: [(ChatIntent, String)] = [
+            (.send(message), "Wait until the agent is ready to send these files."),
+            (.steer(ChatOutgoingMessage(text: store.draft), turnID: "turn-1"), "The selected turn can no longer be steered."),
+            (.cancelTurn(turnID: "turn-1"), "The selected turn can no longer be stopped.")
+        ]
+        for (intent, explanation) in checks {
+            XCTAssertEqual(adapter.perform(intent), .refused)
+            XCTAssertEqual(adapter.refusalExplanation(for: intent), explanation)
+        }
+        XCTAssertEqual(store.draft, "Keep this draft")
+        XCTAssertEqual(store.attachments.map(\.name), ["report.txt"])
+        XCTAssertTrue(store.queuedMessages.isEmpty)
+        XCTAssertTrue(dispatched.isEmpty)
+    }
+
     func testSendThatWouldWaitSendsNothingAndKeepsTheDraft() throws {
         let store = try store(state: state(phase: "idle"))
         store.draft = "Run the tests"
@@ -317,11 +344,14 @@ final class LatchChatQueueTests: XCTestCase {
         XCTAssertTrue(dispatched.isEmpty)
         XCTAssertEqual(store.draft, "See the log")
         XCTAssertEqual(store.attachments.map(\.id), [file.id], "kept, with its receipt, for a fresh tap")
-        XCTAssertEqual(store.attachmentPhase, .failed("Agent got busy. Queue instead."))
+        XCTAssertEqual(store.attachmentPhase, .failed("Wait until the agent is ready to send these files."))
 
-        // The host takes files while it works, so Queue may send them now.
+        // The host takes queued text while it works. Files require Send.
         let queued = ChatOutgoingMessage(text: "See the log", fileIDs: [file.id.uuidString])
-        XCTAssertEqual(adapter.perform(.queue(queued)), .performed)
+        XCTAssertEqual(adapter.perform(.queue(queued)), .refused)
+        XCTAssertEqual(store.attachments.map(\.id), [file.id])
+        change(store, to: state(phase: "idle"))
+        XCTAssertEqual(adapter.perform(.send(queued)), .performed)
         await store.attachmentSendTask?.value
         XCTAssertEqual(dispatched.count, 1)
         XCTAssertTrue(store.attachments.isEmpty)
@@ -383,8 +413,8 @@ final class LatchChatQueueTests: XCTestCase {
         store.send(text: "first")
         store.send(text: "second")
         change(store, to: state())
-        XCTAssertEqual(store.queuedMessages.map(\.text), ["second"])
-        XCTAssertEqual(dispatched.count, 1)
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["first", "second"])
+        XCTAssertTrue(dispatched.isEmpty)
 
         let adapter = LatchChatAdapter(store: store)
         store.draft = "third"
@@ -392,8 +422,45 @@ final class LatchChatQueueTests: XCTestCase {
         let intent = ChatIntent.queue(ChatOutgoingMessage(text: store.draft))
         XCTAssertEqual(adapter.perform(intent, quote: &quote, offeredSubmitMode: .queueOnHost), .refused)
         XCTAssertEqual(store.draft, "third")
-        XCTAssertEqual(store.queuedMessages.map(\.text), ["second"])
-        XCTAssertEqual(dispatched.count, 1)
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["first", "second"])
+        XCTAssertTrue(dispatched.isEmpty)
+    }
+
+    func testQueueOfferUsesKnownTimingAndRejectsAnUnknownReplacement() throws {
+        let store = try store(state: state(provider: "codex", timing: "afterTurn"))
+        let adapter = LatchChatAdapter(store: store)
+        XCTAssertEqual(adapter.submit.mode, .queueOnHost)
+        XCTAssertFalse(adapter.submit.files.isEnabled)
+        store.draft = "hold this"
+        let intent = ChatIntent.queue(ChatOutgoingMessage(text: store.draft))
+        var quote = LatchChatQuoteSlot()
+        change(store, to: state(provider: "codex", timing: "futureTiming"))
+        XCTAssertEqual(adapter.submit.mode, .queueOnDevice)
+        XCTAssertEqual(adapter.perform(intent, quote: &quote, offeredSubmitMode: .queueOnHost), .refused)
+        XCTAssertEqual(store.draft, "hold this")
+        XCTAssertTrue(dispatched.isEmpty)
+
+        change(store, to: state(provider: "codex", timing: "nextEligibleBatch"))
+        let composer = try composer(adapter.snapshot)
+        XCTAssertEqual(composer.submit.mode, .queueOnHost)
+        XCTAssertEqual(composer.notices.first?.id, "queue-timing")
+        change(store, to: state(provider: "codex"))
+        XCTAssertEqual(adapter.submit.mode, .queueOnDevice)
+        change(store, to: state())
+        XCTAssertEqual(adapter.submit.mode, .queueOnHost, "verified legacy Claude fallback")
+    }
+
+    func testQueueTimingNoticeNamesHostAndTimingAndNeverSaysSteerStops() throws {
+        let store = try store(state: state(provider: "codex", timing: "afterTurn"))
+        let adapter = LatchChatAdapter(store: store)
+        let after = try composer(adapter.snapshot).notices.first
+        XCTAssertEqual(after?.title, "On Mac · After this turn")
+        change(store, to: state(provider: "codex", timing: "nextEligibleBatch"))
+        let batch = try composer(adapter.snapshot).notices.first
+        XCTAssertEqual(batch?.title, "On Mac · After the next eligible tool batch")
+        if let detail = batch?.detail { XCTAssertTrue(detail.contains("without stopping")) }
+        change(store, to: state(provider: "codex"))
+        XCTAssertTrue(try composer(adapter.snapshot).notices.isEmpty, "device queue claims no host timing")
     }
 
     func testStopReachesOnlyTheTurnItWasDrawnForAndLeavesDraftAndQueueAlone() throws {

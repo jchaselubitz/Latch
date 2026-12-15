@@ -94,7 +94,7 @@ reopening a closed turn.
 | --- | --- | --- |
 | `submit_prompt` | `text`, `prompt_id` | `$.prompt.submit({ text, asUser: true })`. The model reads it as the person's own words. While a turn runs the module holds the text itself and reports `queued`; see [Messages sent mid-turn](#messages-sent-mid-turn). |
 | `withdraw_prompt` | `prompt_id` | Drops a held message. Refused once it has been submitted. |
-| `steer_prompt` | `turn_id`, and `prompt_id` (a held message) or `text` | Submits with `wait: false`, so the message enters the running turn after the tool calls under way. Refused if `turn_id` is no longer the running turn. Offered from Claude Code 2.1.333. |
+| `steer_prompt` | `turn_id`, and `prompt_id` (a held message) or `text` | Requests non-interrupting submission with `wait: false` to the selected running turn. Exact consumption timing is not guaranteed; a stale turn is refused. Offered from Claude Code 2.1.333. |
 | `abort_turn` | none | `$.turn.abort` on the running turn. |
 | `answer_question` | `tool_use_id`, `answers` (question text to answer) | Settles the open `AskUserQuestion` call with that id. |
 | `answer_permission` | `tool_use_id`, `decision` (`allow` or `deny`) | Settles the open permission dialog for the call with that id. |
@@ -102,14 +102,31 @@ reopening a closed turn.
 ### Messages sent mid-turn
 
 The engine's own prompt queue cannot give a prompt back, so the module does not
-use it while a main-loop turn runs. It holds the messages in order, under the
-item id clients see, and submits the oldest when the turn ends. The rest wait
-for the turn that message starts, so they can still be edited, deleted, or
-steered. Held messages go out whether or not a phone is connected. They live in
-the module's memory: ending the Claude process or reloading the module loses
-them, and the terminal does not show them until they are submitted. For that
-reason the plugin's manifest carries the bridge version, not Latch's, so a
-release does not rewrite the folder under a running session.
+use it while a main-loop turn runs. Bridge v7 holds messages in FIFO order by
+item ID and claims the oldest after a main turn closes, when the session is
+eligible. Open questions and permissions hold release. After Stop, the FIFO
+remains editable until a new main turn starts and closes. Subagent batches do
+not release it. Each later item waits for another eligible turn boundary.
+Pending withdrawals are processed before a claim; once handoff begins, Edit,
+Delete and Steer cannot withdraw that item. Edit returns the text to the draft;
+resubmission creates a new item at the tail.
+
+Held messages can leave without a phone connected. They live in bridge process
+memory and do not appear in the terminal until submitted. An abrupt bridge exit
+or reload can lose held text and leave a retained Hub row waiting or pending;
+restart recovery for that case has not been verified. The plugin manifest uses
+the bridge version, so a release does not rewrite the folder under a running
+session.
+
+Automatic release is after the turn, not after the next tool batch: the tested
+batch hook missed the first eligible request, so that capability remains gated
+off. Explicit Steer is separate and does not stop the running turn. It is not
+Claude's terminal send-now action, which can interrupt or background work and
+send a terminal draft. A claimed handoff can be pending, uncertain, refused or
+source-confirmed; acceptance alone does not prove model consumption. Claude
+lacks a proven source-row mapping for these submissions, so successful model
+consumption can still show as checking. Do not automatically replay an
+uncertain handoff. See [acceptance evidence](../planning/HARNESS_MESSAGE_QUEUE_EVIDENCE.md#combined-latch-client-acceptance).
 
 The greeting's `capabilities` name what the loaded module can do. The Hub
 advertises `steerTurnId` only with `steer_prompt` and `withdrawMessage` only
@@ -245,7 +262,7 @@ result remain ambiguous and are never retried automatically.
 | Several questions in one call | `answer_question` takes a map | Implemented: structured questions reach clients and `resolve_request.answers` supplies one answer per question. |
 | Option descriptions on question cards | `question.open` | Implemented in the contract and mobile form. |
 | Advertised agent commands | `hello.commands` | In the contract as `state.commands` while the bridge is live. LatchMobile offers filtered slash completions with descriptions and sources; selection inserts the name into the draft and requires an idle turn. |
-| Send while the agent works | `submit_prompt` reports `queued` | Implemented for a live bridge. Queued sends carry `queued` in their operation receipt and message status until transcript observation reconciles them. Until then LatchMobile offers Steer, Edit, and Delete on each. Slash commands still require an idle terminal. |
+| Send while the agent works | `submit_prompt` reports `queued` | A live capable bridge holds plain text after the turn. Edit, Delete and eligible Steer are available only while held; pending and uncertain handoffs cannot be changed. Slash commands still require an idle terminal. |
 | Permission answers by request id | `classic.PermissionRequest`, `tool.call`, `tool.check` | Implemented: `permission.open` carries the call id, and `answer_permission` settles the dialog. Rule-writing labels stay on the key path. The live run that cleared it is recorded under [the permission probe](#the-permission-probe). |
 | Several permission dialogs from one batch | `permission.open`, `permission.closed` per call id | Implemented in the Hub: an ordered queue by call id, one shown at a time, the next shown as each closes. No contract change: clients see one pending request, as before. |
 | Streaming assistant text | `turn.step` | Not built. See below. |

@@ -279,6 +279,27 @@ struct AttentionSettingsView: View {
             if attention.availability == .ready {
                 AttentionDestinationsSection(attention: attention)
             }
+
+            Section {
+                DisclosureGroup("Connect ChatGPT Dot") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SettingsFootnote("Connect a persistent Dot to receive attention events through OpenAI Secure MCP Tunnel. You need a ChatGPT plan with dots, an OpenAI Platform organization, a tunnel associated with your organization and ChatGPT workspace, and an API key with Tunnels: Read and Use.")
+                        SettingsFootnote("1. In Terminal, turn on the watchdog and create a read-only destination. The destination ID and bearer token are shown only once; save them securely.")
+                        Text("latch config attention.watchdog on\nlatch attention destinations add --kind mcp --observe --all-sessions\nlatch config attention.mcp_http_port 4620")
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                        SettingsFootnote("2. Restart the gateway owner, then install and run OpenAI tunnel-client against http://127.0.0.1:4620/mcp. Configure the tunnel and authentication as described in the setup guide.")
+                        SettingsFootnote("3. In ChatGPT, add a custom MCP server using your tunnel, install it as a plugin, and ask your dot to subscribe to the Latch plugin’s attention.event and notify you when a session needs attention.")
+                        SettingsFootnote("4. Check the subscription with `latch attention destinations show dst_…` and send a synthetic event with `latch attention destinations test dst_…`.")
+                        SettingsFootnote("The production Dot adapter has not yet been verified live. If bearer authentication cannot be forwarded, the guide describes an optional tokenless mode that lets any local user access the destination’s granted metadata.")
+                        Link("Open complete setup and troubleshooting guide", destination: URL(string: "https://github.com/jchaselubitz/Latch/blob/main/docs/ASSISTANT_DELIVERY.md")!)
+                    }
+                    .padding(.top, 4)
+                }
+            } header: {
+                SettingsSectionHeader("Persistent Agents")
+            }
+
         }
         .formStyle(.grouped)
         .task {

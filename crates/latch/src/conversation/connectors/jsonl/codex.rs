@@ -4,12 +4,29 @@ use super::*;
 use crate::conversation::{
     ActivityStep, ConversationActivity as Activity, SessionUsage, TurnOutcome,
 };
+use crate::observer::codex::queue::{self, OwnerStatus};
 
 const EPOCH: &str = "1970-01-01T00:00:00Z";
 const MAX_DIFF_FILES: usize = 16;
 const MAX_DIFF_BYTES: usize = 2048;
 
 impl JsonlConnector {
+    pub(super) fn codex_queue_status(&self) -> OwnerStatus {
+        let Some(thread) = self.agent_session_id.as_deref() else {
+            return OwnerStatus::Unsupported;
+        };
+        let paths = self.home.session(&self.session);
+        if self.id != "codex"
+            || !paths.dir().canonicalize().ok().is_some_and(|dir| {
+                self.source.as_deref()
+                    == Some(dir.join(crate::observer::codex::ACTIVITY_JOURNAL).as_path())
+            })
+        {
+            return OwnerStatus::Unsupported;
+        }
+        queue::status(&paths, thread)
+    }
+
     pub(super) fn codex_conversation_item(
         &mut self,
         record: &Value,
@@ -32,6 +49,18 @@ impl JsonlConnector {
             self.codex_turn_id = self.hosted_codex_turn(params, true, params["turnId"].as_str());
         }
         let mut items = match record["method"].as_str() {
+            Some("latch/codex/queue") => {
+                let data = &record["params"];
+                let update = (|| {
+                    let id = data["itemId"].as_str().filter(|id| queue::valid_id(id))?;
+                    self.hosted_codex_turn(data, true, Some(id))?;
+                    Some(ConnectorMutation::QueueUpdate {
+                        item_id: ConversationItemId::native(id),
+                        delivery: serde_json::from_value(data["delivery"].clone()).ok()?,
+                    })
+                })();
+                return update.into_iter().collect();
+            }
             Some("latch/codex/request/open") => {
                 let Some(view) = crate::observer::codex::decode_presentation(&record["params"])
                 else {

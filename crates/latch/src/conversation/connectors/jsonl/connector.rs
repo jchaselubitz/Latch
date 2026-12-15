@@ -111,6 +111,11 @@ impl JsonlConnector {
         binding_replaced: bool,
     ) -> Result<(PollResult, usize)> {
         let runtime_before = self.runtime_checkpoint();
+        use crate::observer::codex::queue::OwnerStatus;
+        // Sample liveness before reading journal updates. After an owner
+        // dies, settle retained rows only after its last evidence is read.
+        let owner = self.codex_queue_status();
+        self.codex_queue_live = owner == OwnerStatus::Live;
         #[cfg(test)]
         {
             self.last_read_bytes = 0;
@@ -140,6 +145,9 @@ impl JsonlConnector {
                 self.read_subagent_transcripts(&mut source_budget, &mut mutations);
             }
         }
+        if owner == OwnerStatus::Lost && !source_budget.has_more {
+            mutations.push(ConnectorMutation::QueueOwnerLost);
+        }
         // An open control channel delivers kernel events; before it opens,
         // the screen is refreshed on source progress or a slow timer.
         let event_driven = self.control.is_some();
@@ -155,8 +163,13 @@ impl JsonlConnector {
                         .unwrap_or(true)
             };
         if refresh_screen {
-            let screen = self.current_screen(budget.deadline)?;
-            mutations.extend(self.observe_screen(&screen));
+            match self.current_screen(budget.deadline) {
+                Ok(screen) => mutations.extend(self.observe_screen(&screen)),
+                // A stopped PTY must not discard the final queue journal
+                // evidence or prevent recovery of messages still held.
+                Err(_) if owner == OwnerStatus::Lost => self.screen_can_send = Some(false),
+                Err(error) => return Err(error),
+            }
             self.last_screen_refresh = Some(Instant::now());
             self.refresh_screen = false;
         }
@@ -218,6 +231,45 @@ impl JsonlConnector {
     }
 
     fn apply_action(&mut self, action: ConnectorAction, deadline: Duration) -> Result<ApplyResult> {
+        use crate::observer::codex::queue::{self, OwnerStatus};
+        if self.id == "codex" {
+            let owner = self.codex_queue_status();
+            let thread = self.agent_session_id.as_deref();
+            let submit = |payload| queue::submit(&self.home, &self.session, payload, deadline);
+            if owner != OwnerStatus::Live
+                && (action.id == crate::conversation::ACTION_WITHDRAW_MESSAGE
+                    || (action.id == crate::conversation::ACTION_STEER_MESSAGE
+                        && action.payload["queuedItemId"].is_string()))
+            {
+                return Ok(ApplyResult::Refused {
+                    reason: "The Codex host queue is unavailable.".into(),
+                });
+            }
+            match action.id.as_str() {
+                crate::conversation::ACTION_WITHDRAW_MESSAGE => {
+                    return submit(serde_json::json!({
+                        "action":"withdraw","threadId":thread,"itemId":action.payload["itemId"]
+                    }));
+                }
+                crate::conversation::ACTION_STEER_MESSAGE if owner == OwnerStatus::Live => {
+                    return submit(serde_json::json!({
+                        "action":"steer","threadId":thread,"itemId":action.payload["queuedItemId"],
+                        "turnId":action.payload["expectedTurnId"],"text":action.payload["text"]
+                    }));
+                }
+                ACTION_SEND_MESSAGE
+                    if owner == OwnerStatus::Live
+                        && (self.turn_open || self.tool_running)
+                        && self.pending_request.is_none() =>
+                {
+                    return submit(serde_json::json!({
+                        "action":"enqueue","threadId":thread,"itemId":action.payload["itemId"],
+                        "text":action.payload["text"]
+                    }));
+                }
+                _ => {}
+            }
+        }
         if action.id == crate::conversation::ACTION_STEER_MESSAGE {
             let text = action.payload["text"].as_str().unwrap_or_default();
             if text.trim().is_empty() || text.trim_start().starts_with('/') {
@@ -363,12 +415,14 @@ impl JsonlConnector {
         if self.id == "claude" && self.bridge_version.is_some() {
             let mut payload = serde_json::Map::new();
             let command = if action.id == ACTION_SEND_MESSAGE {
-                // A slash command is typed: the engine runs one only from its
-                // own prompt box, and reads a submitted `/name` as plain text.
-                (!text.trim_start().starts_with('/')).then(|| {
+                // Commands run only from the engine's own idle prompt box.
+                (!text.trim_start().starts_with(['/', '!'])).then(|| {
                     payload.insert("text".to_owned(), Value::from(text));
-                    if let Some(item) = action.payload.get("itemId") {
-                        payload.insert("prompt_id".to_owned(), item.clone());
+                    if let Some(item) = action.payload.get("itemId").and_then(Value::as_str) {
+                        payload.insert("prompt_id".to_owned(), item.into());
+                        if self.bridge_queue_lifecycle {
+                            payload.insert("queue_lifecycle".to_owned(), true.into());
+                        }
                     }
                     "submit_prompt"
                 })
@@ -410,7 +464,9 @@ impl JsonlConnector {
                 }
             };
             if let Some(kind) = command {
+                let owned = payload.get("queue_lifecycle") == Some(&Value::Bool(true));
                 match self.ask_bridge(kind, payload, remaining()?)? {
+                    BridgeAnswer::Queued if owned => return Ok(ApplyResult::HostQueued),
                     BridgeAnswer::Queued => return Ok(ApplyResult::Queued { correlation: None }),
                     BridgeAnswer::Accepted => {
                         if let Some(answered) = (action.id == ACTION_RESOLVE_REQUEST)
@@ -425,7 +481,14 @@ impl JsonlConnector {
                     }
                     BridgeAnswer::Refused(reason) => return Ok(ApplyResult::Refused { reason }),
                     // Nothing reached the agent, so the terminal is still safe.
-                    BridgeAnswer::NotTaken => self.bridge_version = None,
+                    BridgeAnswer::NotTaken => {
+                        self.bridge_version = None;
+                        if owned {
+                            return Ok(ApplyResult::Refused {
+                                reason: "The Claude bridge is no longer live.".into(),
+                            });
+                        }
+                    }
                 }
             }
         }

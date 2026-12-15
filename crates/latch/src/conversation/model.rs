@@ -114,6 +114,62 @@ pub enum MessageStatus {
     Partial,
     Complete,
     Failed,
+    HostQueue(QueueDelivery),
+}
+
+/// Authoritative state reported by the owner of the queued prompt. The owner
+/// serializes release, withdrawal and steering before reporting a transition.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum QueueDelivery {
+    Held,
+    HandoffPending,
+    Uncertain,
+    Delivered { source_item_id: ConversationItemId },
+    Refused { reason: String },
+    Withdrawn,
+}
+
+/// Release and Steer claim the same handoff slot. Edit and Delete both
+/// withdraw. Apply a claim while holding the provider owner's queue lock,
+/// before touching provider I/O.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueueClaim {
+    Handoff,
+    Withdraw,
+}
+
+impl QueueDelivery {
+    pub fn claim(&mut self, claim: QueueClaim) -> bool {
+        if *self != Self::Held {
+            return false;
+        }
+        *self = match claim {
+            QueueClaim::Handoff => Self::HandoffPending,
+            QueueClaim::Withdraw => Self::Withdrawn,
+        };
+        true
+    }
+
+    pub(crate) fn follows(&self, previous: Option<&Self>) -> bool {
+        match previous {
+            None => true,
+            Some(previous) if self == previous => false,
+            Some(Self::Held) => true,
+            Some(Self::HandoffPending) => matches!(
+                self,
+                Self::Uncertain | Self::Delivered { .. } | Self::Refused { .. }
+            ),
+            Some(Self::Uncertain) => matches!(
+                self,
+                Self::Delivered { .. } | Self::Refused { .. } | Self::Withdrawn
+            ),
+            Some(Self::Delivered { .. } | Self::Refused { .. } | Self::Withdrawn) => false,
+        }
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        matches!(self, Self::Held | Self::HandoffPending | Self::Uncertain)
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ToolStatus {
@@ -360,6 +416,9 @@ pub struct ConversationState {
     /// withdrawn or steered until it is delivered.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_withdraw: bool,
+    /// Advertised independently of active-turn steering and withdrawal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_queue_timing: Option<HostQueueTiming>,
     pub pending_request: Option<String>,
     pub connector: Option<ConnectorIdentity>,
     /// Absent until a bridged turn closes, and while a turn is open.
@@ -394,6 +453,7 @@ impl ConversationState {
             cancel_turn: Availability::default(),
             steer_turn_id: None,
             can_withdraw: false,
+            host_queue_timing: None,
             pending_request: None,
             connector,
             turn_outcome: None,
@@ -421,6 +481,7 @@ impl ConversationState {
             cancel_turn: Availability::default(),
             steer_turn_id: None,
             can_withdraw: false,
+            host_queue_timing: None,
             pending_request: None,
             connector,
             turn_outcome: None,
@@ -434,12 +495,28 @@ impl ConversationState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostQueueTiming {
+    AfterTurn,
+    NextEligibleBatch,
+}
+
 /// Connector vocabulary. The Hub owns all transport-level ordering values.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 // State mutations are transient and keeping them inline avoids an allocation on every update.
 #[allow(clippy::large_enum_variant)]
 pub enum ConnectorMutation {
     Upsert(ObservedItem),
+    /// A session-bound owner reports a transition by the Hub item ID supplied
+    /// at send time. For Delivered it must prove which provider user row came
+    /// from this attempt and omit that row from ordinary transcript upserts.
+    QueueUpdate {
+        item_id: ConversationItemId,
+        delivery: QueueDelivery,
+    },
+    /// The private owner is gone and the bound source has been drained.
+    QueueOwnerLost,
     TruncateAfter(ConversationItemId),
     /// Takes back one item, leaving everything around it in place.
     Remove(ConversationItemId),

@@ -61,9 +61,10 @@ type Command = {
   /** The name Latch gave a submitted message, to act on it while it is held. */
   prompt_id?: unknown
   turn_id?: unknown
+  queue_lifecycle?: unknown
 }
 /** A message waiting for the running turn to end. */
-type HeldPrompt = { id: string | undefined; text: string }
+type HeldPrompt = { id: string | undefined; text: string; owned: boolean }
 type Decision = 'allow' | 'deny'
 /** A permission update the engine suggested ("don't ask again for ..."). */
 type Allowed = Extract<PermissionRequestDecision, { behavior: 'allow' }>
@@ -113,7 +114,8 @@ type Approval = { tool: string; until: number }
 type Answers = Record<string, string>
 /** A question the model asked that is still open at the terminal. */
 type OpenQuestion = { asked: readonly string[]; answer: (answers: Answers) => void }
-type Outcome = { outcome: 'accepted' | 'queued' | 'refused'; detail?: string }
+type Entry = { outcome: 'accepted' | 'refused' | 'uncertain'; detail?: string }
+type Outcome = Entry | { outcome: 'queued' }
 type Host = Parameters<Parameters<Parameters<Register>[0]>[2]>[0]
 
 const reason = (error: unknown): string =>
@@ -124,6 +126,12 @@ type Bridge = {
   inbox: string | undefined
   runningTurn: string | undefined
   isDraining: boolean
+  closingTurn: string | undefined
+  awaitingInputAfterStop: boolean
+  handingOff: boolean
+  ending: boolean
+  canSteer: boolean
+  terminalDialogs: Set<string>
   /** Messages waiting for the turn to end, oldest first. */
   held: HeldPrompt[]
   /** Open AskUserQuestion calls by their tool_use_id. */
@@ -167,7 +175,7 @@ async function report(
 }
 
 /** Enters the text as the person's own words, read bare by the model. */
-async function enter($: Host, text: string, isSteer: boolean): Promise<Outcome> {
+async function enter($: Host, text: string, isSteer: boolean): Promise<Entry> {
   try {
     const answer = await $.prompt.submit(
       isSteer ? { text, asUser: true, wait: false } : { text, asUser: true },
@@ -177,92 +185,161 @@ async function enter($: Host, text: string, isSteer: boolean): Promise<Outcome> 
       ? { outcome: 'accepted' }
       : { outcome: 'refused', detail: answer.drop.slice(0, 300) }
   } catch (error) {
-    return { outcome: 'refused', detail: reason(error) }
+    return { outcome: 'uncertain', detail: reason(error) }
   }
 }
 
-/** The outcome of entering a prompt, or `late` if the engine is not done soon. */
-function settled($: Host, entered: Promise<Outcome>, late: Outcome): Promise<Outcome> {
-  return Promise.race([entered, $.clock.sleep(SUBMIT_SETTLE_MS).then(() => late)])
+function settled($: Host, entered: Promise<Entry>): Promise<Entry | undefined> {
+  return Promise.race([entered, $.clock.sleep(SUBMIT_SETTLE_MS).then(() => undefined)])
 }
 
-/**
- * Submits what the person wrote in Latch's chat, or holds it while a turn runs.
- */
-async function submitPrompt(
+function requestOpen(bridge: Bridge): boolean {
+  return bridge.questions.size > 0 || bridge.terminalDialogs.size > 0 ||
+    [...bridge.permissions.values()].some(permission => permission.isAnnounced)
+}
+
+function canRelease(bridge: Bridge): boolean {
+  return !bridge.ending && !bridge.handingOff && bridge.runningTurn === undefined &&
+    bridge.closingTurn === undefined && !bridge.awaitingInputAfterStop && !requestOpen(bridge)
+}
+
+function queueEvent(
   $: Host,
   bridge: Bridge,
-  text: string,
-  id: string | undefined,
-): Promise<Outcome> {
-  if (bridge.runningTurn !== undefined || bridge.held.length > 0) {
-    bridge.held.push({ id, text })
+  prompt: HeldPrompt,
+  phase: 'held' | 'handoff_pending' | 'uncertain' | 'refused' | 'withdrawn',
+  detail?: string,
+): Promise<void> {
+  return prompt.owned
+    ? report($, bridge, 'queue.update', { prompt_id: prompt.id, phase, detail })
+    : Promise.resolve()
+}
 
+/** Claim synchronously, before yielding to the engine or to another inbox drain. */
+function startHandoff($: Host, bridge: Bridge, prompt: HeldPrompt, steer: boolean): Promise<Entry> {
+  bridge.handingOff = true
+  const entered = enter($, prompt.text, steer)
+  void entered.then(async result => {
+    try {
+      // A quick acceptance may precede the engine's turn.start hook.
+      if (result.outcome !== 'refused') {
+        await $.clock.sleep(SUBMIT_SETTLE_MS)
+      }
+    } finally {
+      bridge.handingOff = false
+    }
+  }).catch(() => undefined)
+  return entered
+}
+
+/** Report the drop even if it arrives after the command receipt. */
+async function observeHandoff(
+  $: Host,
+  bridge: Bridge,
+  prompt: HeldPrompt,
+  entered: Promise<Entry>,
+  timedOut = false,
+): Promise<void> {
+  if (!prompt.owned) return
+
+  await queueEvent($, bridge, prompt, 'handoff_pending')
+  const early = timedOut ? undefined : await settled($, entered)
+  if (early === undefined) {
+    await queueEvent($, bridge, prompt, 'uncertain')
+  }
+  const result = early ?? await entered
+  if (result.outcome === 'refused') {
+    await queueEvent($, bridge, prompt, 'refused', result.detail)
+  } else if (early !== undefined) {
+    // The provider returns no source row ID. Acceptance alone cannot settle
+    // this row, including when a terminal message has identical text.
+    await queueEvent($, bridge, prompt, 'uncertain')
+  }
+}
+
+async function submitPrompt($: Host, bridge: Bridge, command: Command): Promise<Outcome> {
+  const text = command.text
+  if (typeof text !== 'string' || text.trim() === '' || /^[!/]/.test(text.trimStart())) {
+    return { outcome: 'refused', detail: 'Only plain text can use this prompt path.' }
+  }
+  const id = typeof command.prompt_id === 'string' ? command.prompt_id : undefined
+  const prompt = { id, text, owned: id !== undefined && command.queue_lifecycle === true }
+
+  if (!canRelease(bridge) || bridge.held.length > 0) {
+    bridge.held.push(prompt)
+    await queueEvent($, bridge, prompt, 'held')
     return { outcome: 'queued' }
   }
 
-  // The engine holds a prompt it cannot take yet, so it is queued, not lost.
-  return settled($, enter($, text, false), { outcome: 'queued' })
+  const entered = startHandoff($, bridge, prompt, false)
+  const early = await settled($, entered)
+  if (early !== undefined && early.outcome !== 'uncertain') return early
+
+  if (prompt.owned) {
+    void observeHandoff($, bridge, prompt, entered, true)
+    return { outcome: 'queued' }
+  }
+  return early ?? { outcome: 'queued' }
 }
 
-/**
- * Submits the oldest held message once no turn runs. The rest wait for the
- * turn it starts, so they can still be changed. A message that starts no turn
- * (a hook dropped it) lets the next one go.
- */
-async function releaseHeld($: Host, bridge: Bridge): Promise<void> {
-  const next = bridge.runningTurn === undefined ? bridge.held.shift() : undefined
-
-  if (next === undefined) {
-    return
+/** Only the poller releases, after the current inbox batch has been applied. */
+function releaseHeld($: Host, bridge: Bridge): void {
+  if (!canRelease(bridge)) return
+  const prompt = bridge.held.shift()
+  if (prompt !== undefined) {
+    void observeHandoff($, bridge, prompt, startHandoff($, bridge, prompt, false))
   }
-
-  await enter($, next.text, false)
-  await $.clock.sleep(SUBMIT_SETTLE_MS)
-  await releaseHeld($, bridge)
 }
 
 const isHeldAs = (id: unknown) => (prompt: HeldPrompt) => prompt.id !== undefined && prompt.id === id
 
-function withdrawPrompt(bridge: Bridge, command: Command): Outcome {
+async function withdrawPrompt($: Host, bridge: Bridge, command: Command): Promise<Outcome> {
   const index = bridge.held.findIndex(isHeldAs(command.prompt_id))
 
   if (index < 0) {
-    return { outcome: 'refused', detail: 'This message was already delivered.' }
+    return { outcome: 'refused', detail: 'This message is no longer waiting.' }
   }
 
+  const prompt = bridge.held[index]
   bridge.held.splice(index, 1)
+  await queueEvent($, bridge, prompt, 'withdrawn')
 
   return { outcome: 'accepted' }
 }
 
 /** Sends a message, new or held, into the turn the person saw running. */
 async function steerPrompt($: Host, bridge: Bridge, command: Command): Promise<Outcome> {
-  if (bridge.runningTurn === undefined || bridge.runningTurn !== command.turn_id) {
+  if (!bridge.canSteer || bridge.runningTurn === undefined ||
+      bridge.runningTurn !== command.turn_id || bridge.closingTurn !== undefined || bridge.ending) {
     return { outcome: 'refused', detail: 'The selected turn can no longer be steered.' }
+  }
+  if (requestOpen(bridge) || bridge.handingOff) {
+    return { outcome: 'refused', detail: 'Wait for the current request or message handoff.' }
   }
 
   if (command.prompt_id === undefined) {
-    return typeof command.text === 'string' && command.text !== ''
-      ? settled($, enter($, command.text, true), { outcome: 'accepted' })
-      : { outcome: 'refused', detail: 'the prompt is empty' }
+    return typeof command.text === 'string' && command.text.trim() !== '' &&
+      !/^[!/]/.test(command.text.trimStart())
+      ? (await settled($, enter($, command.text, true))) ?? { outcome: 'uncertain' }
+      : { outcome: 'refused', detail: 'Only plain text can steer a turn.' }
   }
 
   const index = bridge.held.findIndex(isHeldAs(command.prompt_id))
   const [held] = index < 0 ? [] : bridge.held.splice(index, 1)
-
   if (held === undefined) {
-    return { outcome: 'refused', detail: 'This message was already delivered.' }
+    return { outcome: 'refused', detail: 'This message is no longer waiting.' }
   }
 
-  // It enters after the tool calls under way, which may take a while.
-  const result = await settled($, enter($, held.text, true), { outcome: 'accepted' })
+  if (held.owned) {
+    void observeHandoff($, bridge, held, startHandoff($, bridge, held, true))
+    return { outcome: 'accepted' }
+  }
 
-  if (result.outcome === 'refused') {
+  const result = await settled($, enter($, held.text, true))
+  if (result?.outcome === 'refused') {
     bridge.held.splice(index, 0, held)
   }
-
-  return result
+  return result ?? { outcome: 'accepted' }
 }
 
 async function abortTurn($: Host, bridge: Bridge): Promise<Outcome> {
@@ -576,19 +653,16 @@ async function rerun(
 }
 
 async function carryOut($: Host, bridge: Bridge, command: Command): Promise<Outcome> {
+  if (bridge.ending) {
+    return { outcome: 'refused', detail: 'The Claude session is closing.' }
+  }
+
   if (command.kind === 'submit_prompt') {
-    return typeof command.text === 'string' && command.text !== ''
-      ? submitPrompt(
-          $,
-          bridge,
-          command.text,
-          typeof command.prompt_id === 'string' ? command.prompt_id : undefined,
-        )
-      : { outcome: 'refused', detail: 'the prompt is empty' }
+    return submitPrompt($, bridge, command)
   }
 
   if (command.kind === 'withdraw_prompt') {
-    return withdrawPrompt(bridge, command)
+    return withdrawPrompt($, bridge, command)
   }
 
   if (command.kind === 'steer_prompt') {
@@ -620,14 +694,16 @@ async function drain($: Host, bridge: Bridge): Promise<void> {
   try {
     const waiting = await $.fs.list(bridge.inbox)
 
-    if (!waiting.some(entry => entry.name.endsWith('.json'))) {
+    if (!waiting.some(entry => entry.name.endsWith('.json')) &&
+        !(bridge.held.length > 0 && canRelease(bridge))) {
       return
     }
 
     const taken = await latch($, 'take')
     const commands: unknown = JSON.parse(taken.stdout)
+    if (taken.exitCode !== 0 || !Array.isArray(commands)) return
 
-    for (const command of Array.isArray(commands) ? (commands as Command[]) : []) {
+    for (const command of commands as Command[]) {
       let result: Outcome
 
       try {
@@ -638,6 +714,7 @@ async function drain($: Host, bridge: Bridge): Promise<void> {
 
       await report($, bridge, 'command.result', { command_id: command.id, ...result })
     }
+    releaseHeld($, bridge)
   } catch {
     // A missing inbox or a failed run is retried at the next period.
   } finally {
@@ -652,7 +729,7 @@ function canSteer(version: string): boolean {
   return major !== 2 ? major > 2 : minor !== 1 ? minor > 1 : patch >= 333
 }
 
-async function describeSession($: Host): Promise<Record<string, unknown>> {
+async function describeSession($: Host, bridge: Bridge): Promise<Record<string, unknown>> {
   const capabilities = [
     'turn_boundaries',
     'submit_prompt',
@@ -664,6 +741,7 @@ async function describeSession($: Host): Promise<Record<string, unknown>> {
     'command_catalog',
     'session_usage',
     'withdraw_prompt',
+    'queue_lifecycle',
   ]
   const facts: Record<string, unknown> = { bridge_version: BRIDGE_VERSION, capabilities }
 
@@ -671,7 +749,8 @@ async function describeSession($: Host): Promise<Record<string, unknown>> {
     const { version } = await $.session.version()
     facts.claude_version = version
 
-    if (canSteer(version)) {
+    bridge.canSteer = canSteer(version)
+    if (bridge.canSteer) {
       capabilities.push('steer_prompt')
     }
 
@@ -723,12 +802,14 @@ async function reportUsage($: Host, bridge: Bridge): Promise<void> {
 /** Greets Latch and, once it answers where commands are queued, starts looking. */
 async function open($: Host, bridge: Bridge): Promise<void> {
   try {
-    const greeted = await latch($, 'hello', await describeSession($))
+    const greeted = await latch($, 'hello', await describeSession($, bridge))
     const answer: unknown = JSON.parse(greeted.stdout)
     const path = (answer as { inbox?: unknown }).inbox
 
     if (greeted.exitCode === 0 && typeof path === 'string') {
+      const firstGreeting = bridge.inbox === undefined
       bridge.inbox = path
+      if (!firstGreeting) return
       $.clock.every(POLL_MS, () => {
         void drain($, bridge)
       })
@@ -743,6 +824,12 @@ export const register: Register = on => {
     inbox: undefined,
     runningTurn: undefined,
     isDraining: false,
+    closingTurn: undefined,
+    awaitingInputAfterStop: false,
+    handingOff: false,
+    ending: false,
+    canSteer: false,
+    terminalDialogs: new Set(),
     held: [],
     questions: new Map(),
     permissions: new Map(),
@@ -753,6 +840,8 @@ export const register: Register = on => {
     const session = await $.env.get('LATCH_SESSION_ID')
 
     if (session !== undefined && session !== '') {
+      bridge.ending = false
+      bridge.awaitingInputAfterStop = false
       await open($, bridge)
       await reportUsage($, bridge)
     }
@@ -767,32 +856,31 @@ export const register: Register = on => {
     }
 
     bridge.runningTurn = e.turnId
+    bridge.awaitingInputAfterStop = false
     await report($, bridge, 'turn.start', { turn_id: e.turnId })
 
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
-    // A subagent's run is a turn of its own loop; the conversation's turn is
-    // the main loop's.
-    if (e.agentId === undefined) {
-      if (bridge.runningTurn === e.turnId) {
-        bridge.runningTurn = undefined
-      }
+    if (e.agentId !== undefined || bridge.runningTurn !== e.turnId) return next(e)
 
+    bridge.closingTurn = e.turnId
+    // Claude rejects plugin input after Stop until someone sends input to resume.
+    // Keep the FIFO editable until a new main turn shows the engine has resumed.
+    bridge.awaitingInputAfterStop = e.isAborted
+    try {
       await report($, bridge, 'turn.complete', {
         turn_id: e.turnId,
         reason: e.reason,
         duration_ms: e.durationMs,
       })
       await reportUsage($, bridge)
-      // Not awaited: the prompt enters only once this turn has closed.
-      releaseHeld($, bridge).catch(() => {
-        // The session ended while a message was on its way.
-      })
+      return await next(e)
+    } finally {
+      if (bridge.runningTurn === e.turnId) bridge.runningTurn = undefined
+      if (bridge.closingTurn === e.turnId) bridge.closingTurn = undefined
     }
-
-    return next(e)
   })
 
   // A permission dialog is the engine's, and a hook cannot settle it as
@@ -812,6 +900,7 @@ export const register: Register = on => {
     // phone can say where to answer; the call itself runs as the engine would.
     if (e.tool === APP_ACCESS_TOOL) {
       const raw = e as unknown as Record<string, unknown>
+      bridge.terminalDialogs.add(id)
       const running = next(e)
       const ended = running.then(
         () => true,
@@ -831,6 +920,7 @@ export const register: Register = on => {
       try {
         return await running
       } finally {
+        bridge.terminalDialogs.delete(id)
         if (!quick) {
           await report($, bridge, 'terminal.closed', { tool_use_id: id, answered_by: 'terminal' })
         }
@@ -1014,6 +1104,13 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    bridge.ending = true
+    bridge.runningTurn = undefined
+    bridge.closingTurn = undefined
+    const held = bridge.held.splice(0)
+    for (const prompt of held) {
+      await queueEvent($, bridge, prompt, 'refused', 'The Claude session ended before handoff.')
+    }
     await report($, bridge, 'session.end', { reason: e.reason })
 
     return next(e)

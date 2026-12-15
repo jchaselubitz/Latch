@@ -218,8 +218,9 @@ sessions attachable.
 
 ### Phase 6: Distribution, install, update, service unit
 
-1. `scripts/release-cli.sh` and `.github/workflows/release-cli.yml`: add the
-   `x86_64-unknown-linux-gnu` target on `ubuntu-22.04`. The archive contains
+1. `scripts/release-cli.sh`: add the `x86_64-unknown-linux-gnu` target. macOS
+   releases are signed on the release Mac and published by
+   `scripts/release-desktop.sh`. The Linux archive contains
    `latch`, `latch-remote`, and pinned `latchd`, the manifest, the checksum,
    and the minisign signature (D8). The signing key is held in a CI secret.
 2. `scripts/install-cli.sh`: detect Linux and the architecture, download,

@@ -119,7 +119,11 @@ when the device's grant or binding no longer allows writes, and call
 
 `LatchChatAdapter` draws a row's location and activity, and pending steers
 apart from the queue. That needs ChatKit 1.2.0, the first release with
-`ChatWaitingMessage.location` and `ChatSnapshot.pendingSteers`.
+`ChatWaitingMessage.location` and `ChatSnapshot.pendingSteers`. Host timing is
+capability-driven; preserve the offered queue destination on submission and
+never silently downgrade it after a race. See the [queue protocol and
+compatibility notes](../../docs/REMOTE_SDK.md#queued-messages) and
+[user controls](../../docs/GETTING_STARTED.md#queue-a-message-from-latch-mobile).
 
 When the caller needs a fresh session list and also uses the model's
 conversation stores, call `try await model.reloadSessions()`. The result and

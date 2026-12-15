@@ -8,7 +8,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{
+    atomic::{AtomicI32, Ordering},
+    Arc, Mutex,
+};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -34,6 +37,7 @@ type Socket = WebSocket<UnixStream>;
 
 mod answers;
 mod live_requests;
+pub(crate) mod queue;
 mod requests;
 pub(crate) use answers::submit as submit_answer;
 pub(crate) use requests::decode_presentation;
@@ -128,6 +132,10 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
             }
             if let Ok(connection) = connect(&socket) {
                 if let Ok(mut relay) = Relay::new(dir) {
+                    let proxy = queue::launch(program, &socket, &relay);
+                    let terminal_address = proxy
+                        .as_ref()
+                        .map_or(address.as_str(), |proxy| &proxy.address);
                     let endpoint = answers::Endpoint::bind(&relay.home, &relay.session).ok();
                     let listener = endpoint
                         .as_ref()
@@ -139,7 +147,7 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
                     {
                         let mut terminal = ManagedChild(
                             Command::new(program)
-                                .args(["--remote", &address])
+                                .args(["--remote", terminal_address])
                                 .args(args)
                                 .spawn()
                                 .context("launch remote Codex terminal")?,
@@ -185,29 +193,7 @@ impl Drop for ManagedChild {
 }
 
 fn connect(path: &Path) -> Result<Socket> {
-    // Codex may expose a short socket via a symlink for Darwin's sockaddr_un limit.
-    let path = fs::canonicalize(path)?;
-    let metadata = fs::symlink_metadata(&path)?;
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-    {
-        bail!("Codex app-server socket is not private");
-    }
-    let stream = UnixStream::connect(path)?;
-    latchd::peer::require_same_user(&stream)?;
-    stream.set_read_timeout(Some(IO_TIMEOUT))?;
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    let (mut socket, _) = tungstenite::client::client_with_config(
-        "ws://localhost/",
-        stream,
-        Some(
-            WebSocketConfig::default()
-                .max_message_size(Some(MAX_FRAME))
-                .max_frame_size(Some(MAX_FRAME)),
-        ),
-    )
-    .map_err(|_| anyhow::anyhow!("Codex app-server handshake failed"))?;
+    let mut socket = connect_transport(path)?;
     send(
         &mut socket,
         json!({"id": 1, "method":"initialize","params":{
@@ -225,6 +211,33 @@ fn connect(path: &Path) -> Result<Socket> {
         }
     }
     bail!("Codex app-server did not initialize")
+}
+
+fn connect_transport(path: &Path) -> Result<Socket> {
+    // Codex may expose a short socket via a symlink for Darwin's sockaddr_un limit.
+    let path = fs::canonicalize(path)?;
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.file_type().is_socket()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+    {
+        bail!("Codex app-server socket is not private");
+    }
+    let stream = UnixStream::connect(path)?;
+    latchd::peer::require_same_user(&stream)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let (socket, _) = tungstenite::client::client_with_config(
+        "ws://localhost/",
+        stream,
+        Some(
+            WebSocketConfig::default()
+                .max_message_size(Some(MAX_FRAME))
+                .max_frame_size(Some(MAX_FRAME)),
+        ),
+    )
+    .map_err(|_| anyhow::anyhow!("Codex app-server handshake failed"))?;
+    Ok(socket)
 }
 
 fn send(socket: &mut Socket, message: Value) -> Result<()> {
@@ -271,23 +284,18 @@ pub(crate) fn steer(
     }
     send(
         &mut socket,
-        json!({"id": 2, "method": "turn/steer", "params": {
-            "threadId": thread_id,
-            "expectedTurnId": turn_id,
-            "input": [{"type": "text", "text": text, "text_elements": []}],
-        }}),
+        json!({"id": 2, "method": "turn/steer", "params": steer_params(thread_id, turn_id, text)}),
     )?;
     while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        socket
-            .get_mut()
-            .set_read_timeout(Some(IO_TIMEOUT.min(remaining)))?;
+        // The socket already has a bounded timeout. A server may send the
+        // final frame and close before another setsockopt, leaving a valid
+        // acknowledgement readable on a disconnected Darwin socket.
         let Some(reply) = receive(&mut socket)? else {
             continue;
         };
+        if Instant::now() >= deadline {
+            break;
+        }
         if reply["id"] != 2 || reply.get("method").is_some() {
             continue;
         }
@@ -304,12 +312,20 @@ pub(crate) fn steer(
     bail!("Codex did not acknowledge steering before the deadline")
 }
 
+fn steer_params(thread: &str, turn: &str, text: &str) -> Value {
+    json!({"threadId": thread, "expectedTurnId": turn, "input": text_input(text)})
+}
+
+fn text_input(text: &str) -> Value {
+    json!([{"type": "text", "text": text, "text_elements": []}])
+}
+
 struct Relay {
     home: LatchHome,
     session: SessionId,
     binding: PathBuf,
     journal_path: PathBuf,
-    journal: File,
+    journal: ActivityJournal,
     root: Option<String>,
     children: HashMap<String, String>,
     child_offsets: HashMap<String, u64>,
@@ -334,11 +350,13 @@ impl Relay {
             home,
             session,
             binding: dir.join("conversation-source-binding.json"),
-            journal: OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(FILE_MODE)
-                .open(&journal_path)?,
+            journal: Arc::new(Mutex::new(
+                OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(FILE_MODE)
+                    .open(&journal_path)?,
+            )),
             journal_path,
             root: None,
             children: HashMap::new(),
@@ -738,20 +756,23 @@ impl Relay {
         let mut bytes = serde_json::to_vec(&value)?;
         bytes.push(b'\n');
         if bytes.len() <= MAX_RECORD {
-            self.write_record(&bytes)?;
+            write_record(&self.journal, &bytes)?;
         }
         Ok(())
     }
+}
 
-    fn write_record(&mut self, bytes: &[u8]) -> Result<()> {
-        let start = self.journal.stream_position()?;
-        if let Err(error) = self.journal.write_all(bytes) {
-            self.journal.set_len(start)?;
-            self.journal.seek(SeekFrom::Start(start))?;
-            return Err(error.into());
-        }
-        Ok(())
+type ActivityJournal = Arc<Mutex<File>>;
+
+fn write_record(journal: &ActivityJournal, bytes: &[u8]) -> Result<()> {
+    let mut journal = journal.lock().expect("Codex journal writer poisoned");
+    let start = journal.stream_position()?;
+    if let Err(error) = journal.write_all(bytes) {
+        journal.set_len(start)?;
+        journal.seek(SeekFrom::Start(start))?;
+        return Err(error.into());
     }
+    Ok(())
 }
 
 fn line_boundary(path: &Path, length: u64) -> std::io::Result<u64> {

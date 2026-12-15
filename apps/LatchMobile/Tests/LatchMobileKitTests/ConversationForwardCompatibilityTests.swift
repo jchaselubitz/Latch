@@ -143,6 +143,32 @@ final class ConversationForwardCompatibilityTests: XCTestCase {
         XCTAssertEqual(diagnostics(result.events).undecodableFrames, 2)
     }
 
+    func testHostQueueMetadataDecodesAlongsideLegacyRowsAndFutureTiming() async throws {
+        let frame = """
+        {"type":"snapshot","generation":"g","revision":1,"operationEpoch":"e","items":[
+        \(Self.message("legacy", 1, "same text")),
+        {"id":"host","ordinal":2,"createdAt":"2026-09-21T00:00:00Z",
+        "kind":{"type":"message","role":"user","text":"same text","status":"submitted"},
+        "queueDelivery":{"phase":"uncertain"}}],
+        "state":{"phase":"working","sendMessage":{"enabled":true},"resolveRequest":{"enabled":false},
+        "pendingRequest":null,"connector":null,"hostQueueTiming":"futureTiming"},"hasMoreBefore":false}
+        """
+        let result = try await run([Self.snapshotWithUnknownKind, frame])
+        assertStayedOpen(result)
+        let snapshots = messages(result.events).compactMap { message -> ConversationSnapshot? in
+            if case .snapshot(let snapshot) = message { return snapshot }
+            return nil
+        }
+        XCTAssertEqual(snapshots.count, 2)
+        let legacy = try XCTUnwrap(snapshots.first)
+        let updated = try XCTUnwrap(snapshots.last)
+        XCTAssertNil(legacy.state.hostQueueTiming)
+        XCTAssertNil(updated.items.first?.queueDelivery)
+        XCTAssertEqual(updated.state.hostQueueTiming, "futureTiming")
+        XCTAssertEqual(updated.items.last?.id, "host")
+        XCTAssertEqual(updated.items.last?.queueDelivery?.phase, "uncertain")
+    }
+
     @MainActor
     func testStoreRendersPlaceholderCountsDegradationAndCachesIt() throws {
         final class MemoryStorage: ConversationStoreStorage, @unchecked Sendable {

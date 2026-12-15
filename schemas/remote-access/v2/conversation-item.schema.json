@@ -25,6 +25,22 @@
       "minLength": 1,
       "maxLength": 128
     },
+    "queueDelivery": {
+      "description": "Lifecycle of this host-owned user row. Only held items remain editable. Delivered means an authoritative provider user row was observed.",
+      "type": "object",
+      "required": ["phase"],
+      "properties": {
+        "phase": {
+          "type": "string",
+          "examples": ["held", "handoffPending", "uncertain", "delivered", "refused"]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "additionalProperties": false
+    },
     "kind": {
       "oneOf": [
         {

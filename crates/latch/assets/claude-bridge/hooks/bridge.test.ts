@@ -172,23 +172,82 @@ test('a message sent mid-turn is held, can be withdrawn, and goes out when the t
   expect((await command({ kind: 'withdraw_prompt', prompt_id: 'a' })).outcome).toEqual('refused')
 
   await $.turn.complete({ ...DONE, turnId: 't1' })
-  await clock.advance(1)
+  await clock.advance(500)
   expect(entered).toEqual(['b'])
   await $.turn.start({ text: 'b', turnId: 't2' })
   await clock.advance(5000)
   expect(entered).toEqual(['b'])
   await $.turn.complete({ ...DONE, turnId: 't2' })
-  await clock.advance(1)
+  await clock.advance(500)
   expect(entered).toEqual(['b', 'c'])
 })
 
-test('a held message that starts no turn lets the next one go', async ($, on) => {
+test('a completed handoff leaves the next held message eligible when idle', async ($, on) => {
   const { clock, entered, command } = await busySession($, on)
   await command({ kind: 'submit_prompt', prompt_id: 'a', text: 'a' })
   await command({ kind: 'submit_prompt', prompt_id: 'b', text: 'b' })
   await $.turn.complete({ ...DONE, turnId: 't1' })
   await clock.advance(2500)
   expect(entered).toEqual(['a', 'b'])
+})
+
+test('a withdrawal wins after Stop while the queue waits for renewed input', async ($, on) => {
+  const { clock, entered, command } = await busySession($, on)
+  await command({ kind: 'submit_prompt', prompt_id: 'a', text: 'a', queue_lifecycle: true })
+  await command({ kind: 'submit_prompt', prompt_id: 'b', text: 'b', queue_lifecycle: true })
+  await $.turn.complete({ ...DONE, turnId: 'stale' })
+  await clock.advance(500)
+  expect(entered).toEqual([])
+
+  await $.turn.complete({ ...DONE, turnId: 't1', reason: 'aborted', isAborted: true })
+  expect((await command({ kind: 'withdraw_prompt', prompt_id: 'a' })).outcome).toEqual('accepted')
+  await clock.advance(2500)
+  expect(entered).toEqual([])
+
+  await $.turn.start({ text: 'resume from the terminal', turnId: 't2' })
+  await clock.advance(500)
+  expect(entered).toEqual([])
+  await $.turn.complete({ ...DONE, turnId: 't2' })
+  await clock.advance(500)
+  expect(entered).toEqual(['b'])
+  expect((await command({ kind: 'withdraw_prompt', prompt_id: 'b' })).outcome).toEqual('refused')
+})
+
+test('a delayed drop updates only the claimed ID and does not replay its text', async ($, on) => {
+  mock.env(on, { LATCH_SESSION_ID: 'ses_1' })
+  const clock = mock.clock(on)
+  const commands: unknown[] = []
+  const latch = latchHost(on, commands)
+  const entered: string[] = []
+  let finishDrop: () => void = () => undefined
+  const dropGate = new Promise<void>(resolve => { finishDrop = resolve })
+  on('prompt.submit', async (_$, e) => {
+    entered.push(e.text)
+    if (entered.length === 1) {
+      await dropGate
+      return { drop: 'synthetic drop' }
+    }
+    return { text: e.text, origin: e.origin }
+  })
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  for (const id of ['a', 'b']) {
+    commands.push({
+      id, kind: 'submit_prompt', prompt_id: id, text: 'same', queue_lifecycle: true,
+    })
+  }
+  await clock.advance(500)
+  await $.turn.complete({ ...DONE, turnId: 't1' })
+  await clock.advance(3000)
+  expect(entered).toEqual(['same'])
+  finishDrop()
+  await clock.advance(2000)
+  expect(entered).toEqual(['same', 'same'])
+  const phases = (id: string) => latch.events()
+    .filter(event => event?.bridge_event === 'queue.update' && event.prompt_id === id)
+    .map(event => event?.phase)
+  expect(phases('a')).toEqual(['held', 'handoff_pending', 'uncertain', 'refused'])
+  expect(phases('b')).toEqual(['held', 'handoff_pending', 'uncertain'])
 })
 
 test('steering enters the running turn at once, and only the turn named', async ($, on) => {
@@ -252,6 +311,27 @@ const QUESTION = {
   ],
   multiSelect: false,
 }
+
+test('a pending question prevents release while the main turn closes', async ($, on) => {
+  on('tool.call', { tool: 'AskUserQuestion' }, (_$, _e, next) =>
+    new Promise((_resolve, reject) => {
+      next.signal.addEventListener('abort', () => reject(new Error('abandoned')))
+    }),
+  )
+  const { clock, entered, command } = await busySession($, on)
+  const question = $.tool.call({ tool: 'AskUserQuestion', tool_use_id: 'toolu_q', questions: [QUESTION] })
+  await command({ kind: 'submit_prompt', prompt_id: 'a', text: 'a', queue_lifecycle: true })
+  expect((await command({ kind: 'steer_prompt', prompt_id: 'a', turn_id: 't1' })).outcome).toEqual('refused')
+  await $.turn.complete({ ...DONE, turnId: 't1' })
+  await clock.advance(1000)
+  expect(entered).toEqual([])
+  expect((await command({
+    kind: 'answer_question', tool_use_id: 'toolu_q', answers: { 'Which color?': 'Red' },
+  })).outcome).toEqual('accepted')
+  await question
+  await clock.advance(500)
+  expect(entered).toEqual(['a'])
+})
 
 test('an answer from Latch settles the open question and ends the dialog', async ($, on) => {
   mock.env(on, { LATCH_SESSION_ID: 'ses_1' })

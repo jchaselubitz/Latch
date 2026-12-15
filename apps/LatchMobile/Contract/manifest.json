@@ -3,7 +3,7 @@
   "generator": "Tools/generate-contract.py",
   "generated": {
     "path": "Sources/LatchMobileKit/Generated/LatchContract.swift",
-    "sha256": "a99c46be6100343e6cb6ee92fa5a1401329b62fe939e9c9efeec6380f33278a7"
+    "sha256": "05c8751921abaf5c1d9745a7efb4b0cbc1a4f95e54262bb818d8235afefe2930"
   },
   "schemas": [
     {
@@ -28,11 +28,11 @@
     },
     {
       "source": "schemas/remote-access/v2/conversation-item.schema.json",
-      "sha256": "77afedd58bdb30b5f9f2edc871627a0660df01fa9628126f4a7f9a3a825cc22a"
+      "sha256": "d218e1b8e2267fa6f9c6764bc00de47a680add434072d9ef39f2b838571761d4"
     },
     {
       "source": "schemas/remote-access/v2/conversation-state.schema.json",
-      "sha256": "563f869d7932875290ae79926caf683944e8256c5601093304014dfbf48423c3"
+      "sha256": "9762fcbb1d2d36720468af4508a6ce8a431f830f2aa19593f0177c5c730096d6"
     },
     {
       "source": "schemas/remote-access/v2/conversation-protocol.schema.json",

@@ -1,4 +1,19 @@
+import CryptoKit
 import Foundation
+
+public enum ConversationHostQueueTiming: String, Equatable, Sendable {
+    case afterTurn
+    case nextEligibleBatch
+}
+
+extension ConversationState {
+    /// Old Claude bridges proved queue ownership through the withdrawal offer.
+    /// An unfamiliar explicit timing must never fall back to that inference.
+    public var offeredHostQueueTiming: ConversationHostQueueTiming? {
+        if let hostQueueTiming { return ConversationHostQueueTiming(rawValue: hostQueueTiming) }
+        return connector?.id == "claude" && withdrawMessage != nil ? .afterTurn : nil
+    }
+}
 
 public enum ConversationOperationStatus: String, Codable, Equatable, Sendable {
     case sending
@@ -20,6 +35,8 @@ public struct ConversationOperation: Codable, Equatable, Identifiable, Sendable 
     public var status: ConversationOperationStatus
     public var reason: String?
     public var itemId: String?
+    // Optional so caches from older clients still decode.
+    var requiresQueueIdentity: Bool? = nil
 
     public init(
         id: String,
@@ -44,6 +61,13 @@ public struct ConversationOperation: Codable, Equatable, Identifiable, Sendable 
     /// The transcript row shown for this operation until the host's own item
     /// replaces it.
     public var optimisticItemID: String { "operation:\(id)" }
+
+    /// The Hub's canonical ID for owner-aware queued sends. An ambiguous
+    /// receipt has no item ID, and the canonical row can arrive first.
+    var canonicalQueueItemID: String {
+        let digest = SHA256.hash(data: Data("hub\u{0}\(operationEpoch)\u{0}\(id)".utf8))
+        return "derived-" + digest.map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 /// A message the person sent while the agent could not take one. It can still
@@ -63,6 +87,8 @@ public struct ConversationQueuedMessage: Equatable, Identifiable, Sendable {
         case removing
         /// Being sent into the running turn.
         case steering
+        /// The host has claimed the row and is handing it to the agent.
+        case handingOff
         /// The connection came back and the host is being asked what became
         /// of a change to it.
         case checking
@@ -83,6 +109,7 @@ public struct ConversationQueuedMessage: Equatable, Identifiable, Sendable {
     /// waiting messages change at all, so no control is offered.
     public let holdReason: String?
     public let activity: Activity
+    public let hostQueueTiming: ConversationHostQueueTiming?
 
     public init(
         id: String = UUID().uuidString,
@@ -91,7 +118,8 @@ public struct ConversationQueuedMessage: Equatable, Identifiable, Sendable {
         canChange: Bool = true,
         failure: String? = nil,
         holdReason: String? = nil,
-        activity: Activity = .waiting
+        activity: Activity = .waiting,
+        hostQueueTiming: ConversationHostQueueTiming? = nil
     ) {
         self.id = id
         self.text = text
@@ -100,6 +128,7 @@ public struct ConversationQueuedMessage: Equatable, Identifiable, Sendable {
         self.failure = failure
         self.holdReason = canChange ? nil : holdReason
         self.activity = activity
+        self.hostQueueTiming = hostQueueTiming
     }
 }
 

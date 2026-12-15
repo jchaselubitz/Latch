@@ -24,9 +24,8 @@ install -m 755 latch latch-remote latchd ~/.local/bin/
 latch doctor
 ```
 
-The ZIP is Developer ID signed and Apple-notarized. GitHub publishes a
-provenance attestation for each archive; verify one with
-`gh attestation verify <archive> --repo jchaselubitz/Latch`.
+The ZIP is Developer ID signed and Apple-notarized. The installer verifies
+`checksums.txt`, the payload manifest, and the Developer ID team.
 
 ## Upgrade and repair
 
@@ -47,20 +46,22 @@ refused and must be updated by their owner.
 
 ## Publishing
 
-1. Set the workspace version in `Cargo.toml` and push the matching `v<version>`
-   tag.
-2. Configure the Apple signing and notarization secrets named in
-   `.github/workflows/release-cli.yml`.
-3. The release workflow builds the Apple Silicon archive, signs and verifies
-   all three binaries, notarizes the archive, verifies its member manifest,
-   publishes checksums, and attaches provenance.
+Releases are signed and notarized on an Apple Silicon Mac, then published to
+GitHub from that machine.
 
-For a local archive, on an Apple Silicon Mac:
+1. Set the workspace version in `Cargo.toml`, review it, and commit it.
+2. Put `LATCH_CODESIGN_IDENTITY` and `LATCH_NOTARY_PROFILE` in the ignored
+   repository-root `.env`, or export them. Store the notarytool credentials in
+   that keychain profile on this Mac first.
+3. Run `just release-desktop`.
 
-```bash
-just release-cli
-scripts/test-release-archive.sh dist/latch-<version>-<target>.zip <target>
-```
+The script builds both archives, verifies the CLI payload the installer would
+accept, writes `checksums.txt`, pushes the `v<version>` tag, and creates the
+GitHub release with the Apple Silicon CLI ZIP, the desktop ZIP, and
+`checksums.txt`.
+
+`just release-cli` only builds the CLI archive. It loads the same signing
+settings and does not tag or publish.
 
 The release gate is the real latchd PTY suite plus the complete workspace,
 Desktop, gateway, Hub, updater, installer, and release-archive checks. The

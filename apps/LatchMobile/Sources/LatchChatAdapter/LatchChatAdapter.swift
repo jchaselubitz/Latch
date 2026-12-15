@@ -82,6 +82,13 @@ public struct LatchChatAdapter {
                 isReadOnly: isReadOnly, canResolve: store.canResolve, reason: store.resolveReason
             )
         )
+        let input: ChatInput = if let readOnly = host.readOnly {
+            .readOnly(readOnly)
+        } else if !store.isWritable {
+            .readOnly(ChatNotice(id: "read-only", kind: .readOnly, title: "This device can only read this conversation."))
+        } else {
+            .composer(composer)
+        }
         var snapshot = ChatSnapshot(
             conversationID: store.sessionID,
             phase: ChatPhase(viewState),
@@ -94,9 +101,10 @@ public struct LatchChatAdapter {
             backgroundTaskCount: Int(store.state?.backgroundWork?.count ?? 0),
             sessionFacts: ConversationSessionFacts.line(store.state),
             operations: ConversationOperationPresentation.rows(for: store.operations).map(operation)
+                + store.hostQueueRefusals.compactMap(hostQueueRefusal)
                 + (isReadOnly ? [] : store.returnedTexts.map(returnedText)),
             waiting: waiting.map(waitingMessage),
-            input: host.readOnly.map(ChatInput.readOnly) ?? .composer(composer)
+            input: input
         )
         snapshot.pendingSteers = store.pendingSteers.map {
             ChatPendingSteer(id: $0.id, status: $0.isChecking ? .checking : .steering)
@@ -104,8 +112,7 @@ public struct LatchChatAdapter {
         #if LATCH_CHATKIT_MESSAGE_ACTIONS
         snapshot.messageActions.useAsDraft = useAsDraftControl(quote: quote)
         #endif
-        // Enable with the local ChatKit candidate until its compatible tag is available.
-        #if LATCH_CHATKIT_PENDING_REQUEST_FALLBACK
+        // A pending request outside the loaded window still reaches the footer.
         if transcript.pendingRequest == nil, store.state?.pendingRequest != nil {
             var snapshot = snapshot
             if let retained = store.pendingRequest {
@@ -120,7 +127,6 @@ public struct LatchChatAdapter {
             }
             return snapshot
         }
-        #endif
         return snapshot
     }
 
@@ -133,7 +139,7 @@ public struct LatchChatAdapter {
     /// The id a returned text's row carries among the operations.
     static func returnedTextRowID(_ id: String) -> String { "returned:\(id)" }
 
-    var isReadOnly: Bool { host.readOnly != nil }
+    var isReadOnly: Bool { host.readOnly != nil || !store.isWritable }
 
     var viewState: ConversationViewState {
         .derive(
@@ -156,7 +162,8 @@ public struct LatchChatAdapter {
         .derive(
             viewState: viewState,
             state: store.state,
-            canSend: store.canSend,
+            canSend: store.canSend
+                && (viewState != .working || store.canQueueOnHost),
             sendReason: store.sendReason,
             connectionError: store.connectionError
         )
@@ -164,7 +171,9 @@ public struct LatchChatAdapter {
 
     private static func submit(_ presentation: ConversationComposerPresentation) -> ChatSubmitControl {
         if presentation.canSend {
-            return ChatSubmitControl(mode: presentation.hostQueues ? .queueOnHost : .send)
+            return presentation.hostQueues
+                ? ChatSubmitControl(mode: .queueOnHost, files: .disabled(reason: "Files can be sent once the agent is ready."))
+                : ChatSubmitControl()
         }
         if presentation.canQueue {
             return ChatSubmitControl(
@@ -286,7 +295,7 @@ public struct LatchChatAdapter {
         case .withdrawing: .withdrawing
         case .removing: .removing
         case .steering: .steering
-        case .checking: .checking
+        case .checking, .handingOff: .checking
         }
         return ChatWaitingMessage(
             id: message.id,
@@ -297,6 +306,18 @@ public struct LatchChatAdapter {
             failure: message.failure,
             location: message.isOnHost ? .host : .device,
             activity: activity
+        )
+    }
+
+    static func hostQueueRefusalRowID(_ id: String) -> String { "host-queue-refusal:\(id)" }
+
+    private func hostQueueRefusal(_ item: ConversationItem) -> ChatOperation? {
+        guard case .message("user", let text, _) = item.kind else { return nil }
+        return ChatOperation(
+            id: Self.hostQueueRefusalRowID(item.id), text: text, kind: .refused,
+            title: "Not sent",
+            detail: item.queueDelivery?.reason.map(ConversationSentence.make) ?? "The host did not deliver this message.",
+            actions: isReadOnly ? [] : [.edit, .dismiss]
         )
     }
 
@@ -323,6 +344,7 @@ public struct LatchChatAdapter {
             isSubmitting: store.isUploadingAttachments,
             submit: Self.submit(presentation),
             sendNotice: presentation.notice.map(Self.notice),
+            notices: queueTimingNotice(presentation).map { [$0] } ?? [],
             commands: store.commands.filter { names.insert($0.name).inserted }.map {
                 ChatCommand(name: $0.name, description: $0.description, source: $0.source)
             },
@@ -332,6 +354,24 @@ public struct LatchChatAdapter {
             menu: host.menu,
             quoting: quoting
         )
+    }
+
+    /// Says where a queued message waits and when it leaves, using only what
+    /// the host offered: its Mac holds it and sends it after this turn or at
+    /// the next eligible tool batch. Steer is described only when offered, and
+    /// never as stopping the turn. ChatKit 1.2.0's built-in hint says "next
+    /// turn" for every Queue, so a next-batch host needs this notice to be
+    /// the one that is right.
+    private func queueTimingNotice(_ presentation: ConversationComposerPresentation) -> ChatNotice? {
+        guard let timing = presentation.hostQueueTiming else { return nil }
+        let title = switch timing {
+        case .afterTurn: "On Mac · After this turn"
+        case .nextEligibleBatch: "On Mac · After the next eligible tool batch"
+        }
+        let steer = steerControl.isOffered
+            ? "Steer sends a message to the running turn without stopping it."
+            : nil
+        return ChatNotice(id: "queue-timing", kind: .information, title: title, detail: steer)
     }
 
     private static func notice(_ notice: ConversationSendNotice) -> ChatNotice {

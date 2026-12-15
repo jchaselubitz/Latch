@@ -128,12 +128,21 @@ impl JsonlConnector {
                 };
                 self.bridge_steers = offers("steer_prompt");
                 self.bridge_withdraws = offers("withdraw_prompt");
+                self.bridge_queue_lifecycle =
+                    self.bridge_version.is_some_and(|version| version >= 7)
+                        && self.bridge_withdraws
+                        && offers("queue_lifecycle");
                 // A greeting that names no commands leaves the catalog
                 // unknown rather than empty.
                 self.commands = object
                     .get("commands")
                     .and_then(Value::as_array)
                     .map(|list| bridge_commands(list));
+            }
+            Some("queue.update") if self.bridge_queue_lifecycle => {
+                if let Some(update) = queue_update(object) {
+                    return vec![update];
+                }
             }
             Some("session.usage") => self.bridge_usage(object),
             Some("turn.start") => {
@@ -142,6 +151,14 @@ impl JsonlConnector {
                 self.bridge_turn_id = string(object, "turn_id");
             }
             Some("turn.complete") => {
+                if let Some(running) = &self.bridge_turn_id {
+                    if string(object, "turn_id")
+                        .as_ref()
+                        .is_some_and(|id| id != running)
+                    {
+                        return Vec::new();
+                    }
+                }
                 // Answered, interrupted, refused, or failed: the main loop
                 // has stopped, so nothing of this turn is still running.
                 self.turn_open = false;
@@ -195,10 +212,11 @@ impl JsonlConnector {
                 return Ok(match string(&result, "outcome").as_deref() {
                     Some("accepted") => BridgeAnswer::Accepted,
                     Some("queued") => BridgeAnswer::Queued,
-                    _ => BridgeAnswer::Refused(
+                    Some("refused") => BridgeAnswer::Refused(
                         string(&result, "detail")
                             .unwrap_or_else(|| "the agent refused the request".to_owned()),
                     ),
+                    _ => anyhow::bail!("the agent did not confirm the command outcome"),
                 });
             }
             if started.elapsed() >= budget {
@@ -353,6 +371,37 @@ impl JsonlConnector {
             },
         )
     }
+}
+
+/// The bridge can report its own claims and drops. Provider delivery requires
+/// a source item ID, which Claude's prompt submission does not return.
+fn queue_update(object: &serde_json::Map<String, Value>) -> Option<ConnectorMutation> {
+    use crate::conversation::QueueDelivery;
+
+    let id = object.get("prompt_id")?.as_str()?;
+    let hash = id.strip_prefix("derived-")?;
+    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let delivery = match object.get("phase")?.as_str()? {
+        "held" => QueueDelivery::Held,
+        "handoff_pending" => QueueDelivery::HandoffPending,
+        "uncertain" => QueueDelivery::Uncertain,
+        "refused" => QueueDelivery::Refused {
+            reason: bounded_chars(
+                string(object, "detail")
+                    .filter(|detail| !detail.is_empty())
+                    .unwrap_or_else(|| "Claude refused the queued message.".to_owned()),
+                300,
+            ),
+        },
+        "withdrawn" => QueueDelivery::Withdrawn,
+        _ => return None,
+    };
+    Some(ConnectorMutation::QueueUpdate {
+        item_id: ConversationItemId::native(id),
+        delivery,
+    })
 }
 
 /// How long the bridge module has to take a queued command. It looks twice a

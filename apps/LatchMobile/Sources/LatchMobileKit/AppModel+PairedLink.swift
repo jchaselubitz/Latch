@@ -24,6 +24,7 @@ extension AppModel {
         pendingAttentionOpen = nil
         attentionNotice = nil
         quietSessionID = nil
+        setConversationWriteAccess(false)
         conversationStores.values.forEach { $0.stop() }
         conversationStores = [:]
         detachAllTerminals()
@@ -51,6 +52,7 @@ extension AppModel {
         coordinatorObservation = nil
         linkState = .connecting
         pairedDevice = record
+        setConversationWriteAccess(record.permission.permits(.interact))
         gateway = nil
         pairedConnectionGeneration &+= 1
         let generation = pairedConnectionGeneration
@@ -104,6 +106,7 @@ extension AppModel {
               current.updating(permission: record.permission) == record
         else { return false }
         pairedDevice = record
+        setConversationWriteAccess(record.permission.permits(.interact))
         // A downgrade during recovery closes what the lesser grant no longer
         // covers before anything is fetched on the reconnected link.
         if !record.permission.permits(.control) {

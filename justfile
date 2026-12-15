@@ -8,6 +8,8 @@ test-install:
 release-cli target="":
     ./scripts/release-cli.sh {{target}}
 
+# Sign and notarize the CLI and desktop archives on this Mac, then publish
+# the GitHub release that lists both.
 release-desktop:
     ./scripts/release-desktop.sh
 

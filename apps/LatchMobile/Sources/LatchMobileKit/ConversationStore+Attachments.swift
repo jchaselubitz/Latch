@@ -10,7 +10,7 @@ extension ConversationStore {
     /// uploaded only to be turned away.
     @discardableResult
     public func addAttachment(_ attachment: ConversationAttachment, maximumBytes: Int?) -> Bool {
-        guard !isUploadingAttachments else { return false }
+        guard isWritable, !isUploadingAttachments else { return false }
         if let maximumBytes, attachment.byteCount > maximumBytes {
             let limit = ByteCountFormatter.string(fromByteCount: Int64(maximumBytes), countStyle: .file)
             attachmentPhase = .failed("\(attachment.name) is larger than the \(limit) your Mac accepts.")
@@ -41,7 +41,9 @@ extension ConversationStore {
     /// new turn once the files are up; if the agent got busy meanwhile,
     /// nothing is sent and the text and files stay for a fresh tap.
     func sendWithAttachments(text: String, requiringIdleAgent: Bool = false) {
-        guard !isUploadingAttachments, canSend else {
+        guard !isUploadingAttachments, canSend, socketCanCarry, connectionError == nil,
+              state?.phase != "working", state?.pendingRequest == nil,
+              let uploadEpoch = operationEpoch else {
             restoreDraft(text)
             return
         }
@@ -53,6 +55,10 @@ extension ConversationStore {
             // Adding and removing are refused while uploading, so these
             // indices stay valid across each await.
             for index in attachments.indices where attachments[index].receipt == nil {
+                guard isWritable, !Task.isCancelled else {
+                    failAttachmentSend(text: text, reason: "This device can no longer send files here.")
+                    return
+                }
                 let attachment = attachments[index]
                 do {
                     attachments[index].receipt = try await uploader.uploadAttachment(
@@ -67,14 +73,16 @@ extension ConversationStore {
             }
             // The agent may have become busy while the files uploaded. They
             // stay on the Mac and in the composer; the next send reuses them.
-            guard canSend, let operationEpoch else {
+            attachmentPhase = .idle
+            guard !Task.isCancelled,
+                  canSend, socketCanCarry, connectionError == nil, operationEpoch == uploadEpoch,
+                  state?.phase != "working", state?.pendingRequest == nil else {
                 failAttachmentSend(
                     text: text,
-                    reason: sendReason ?? "The agent cannot take a message right now."
+                    reason: sendReason ?? sendNowBlockedReason ?? "The agent cannot take a message right now."
                 )
                 return
             }
-            attachmentPhase = .idle
             if requiringIdleAgent, let reason = sendNowBlockedReason {
                 failAttachmentSend(text: text, reason: reason)
                 return
@@ -85,12 +93,16 @@ extension ConversationStore {
             )
             attachments = []
             attachmentPhase = .idle
-            enqueue(text: message, operationEpoch: operationEpoch)
+            enqueue(text: message, operationEpoch: uploadEpoch)
         }
     }
 
     private func failAttachmentSend(text: String, reason: String) {
         attachmentPhase = .failed(reason)
+        guard isWritable, !Task.isCancelled else {
+            attachments = []
+            return
+        }
         restoreDraft(text)
     }
 

@@ -24,7 +24,10 @@ pub(super) struct Endpoint {
 
 impl Endpoint {
     pub fn bind(home: &LatchHome, session: &SessionId) -> Result<Self> {
-        let path = socket_path(home, session)?;
+        Self::bind_at(socket_path(home, session, "answer")?)
+    }
+
+    pub(super) fn bind_at(path: PathBuf) -> Result<Self> {
         // The kernel's 0700 per-user directory protects the socket from
         // its creation. Never unlink a pre-existing endpoint here.
         let listener = UnixListener::bind(&path)?;
@@ -40,14 +43,14 @@ impl Drop for Endpoint {
     }
 }
 
-fn socket_path(home: &LatchHome, session: &SessionId) -> Result<PathBuf> {
+pub(super) fn socket_path(home: &LatchHome, session: &SessionId, purpose: &str) -> Result<PathBuf> {
     let mut hash = Sha256::new();
     hash.update(home.root().canonicalize()?.as_os_str().as_encoded_bytes());
     hash.update([0]);
     hash.update(session.as_str().as_bytes());
     let digest = hash.finalize();
     Ok(latchd::paths::socket_dir()?.join(format!(
-        "codex-answer-{}.sock",
+        "codex-{purpose}-{}.sock",
         crate::hex::encode(&digest[..12])
     )))
 }
@@ -73,7 +76,7 @@ pub(super) fn read_selection(stream: &mut UnixStream) -> Result<Value> {
     Ok(envelope["selection"].clone())
 }
 
-fn uptime_ms() -> u64 {
+pub(super) fn uptime_ms() -> u64 {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -101,7 +104,7 @@ fn read_until(stream: &mut UnixStream, mut bytes: &mut [u8], end: Instant) -> Re
     Ok(())
 }
 
-fn connect(path: &Path) -> Result<UnixStream> {
+pub(super) fn connect(path: &Path) -> Result<UnixStream> {
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() } {
         bail!("invalid Codex answer endpoint");
@@ -130,7 +133,7 @@ pub(crate) fn submit(
     if body.len() > MAX_ANSWER_BYTES {
         return Ok(refused("This answer is too large."));
     }
-    let Ok(mut stream) = connect(&socket_path(home, session)?) else {
+    let Ok(mut stream) = connect(&socket_path(home, session, "answer")?) else {
         return Ok(refused(
             "The Codex request connection is unavailable. Answer at the Mac.",
         ));

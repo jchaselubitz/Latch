@@ -163,20 +163,21 @@ just release-desktop
 
 The script reads `LATCH_CODESIGN_IDENTITY` and `LATCH_NOTARY_PROFILE` from the
 ignored repository-root `.env`; environment variables supplied at invocation
-time take precedence. Do not commit the `.env` file.
+time take precedence. Do not commit the `.env` file. The notarytool keychain
+profile must already exist on this Mac.
 
-The release script refuses a dirty worktree, removes any previous local
-`apps/LatchDesktop/.build/release/Latch.app` bundle, notarizes and staples
-`dist/Latch-<version>-macos.zip`, creates an annotated `v<version>` tag on the
-current commit, then pushes both the current branch and that tag to `origin`.
+The release script refuses a dirty worktree and an existing `v<version>` tag.
+It removes any previous local `apps/LatchDesktop/.build/release/Latch.app`
+bundle, then signs and notarizes both archives on this Mac:
 
-Pushing the tag is what starts the CLI release workflow, and that workflow is
-what creates the GitHub Release. The desktop archive is notarized on this
-machine rather than in CI, so the script then waits for the release to appear
-and attaches `Latch-<version>-macos.zip` with `gh`. It adds the desktop digest
-to the release's `checksums.txt` instead of publishing a fifth sidecar asset.
-Without that attachment the in-app updater has nothing to find; if the upload
-does not happen the script prints the recovery commands.
+- `dist/latch-<version>-aarch64-apple-darwin.zip`
+- `dist/Latch-<version>-macos.zip`
+
+Before it tags anything, it checks the CLI archive's manifest and runs the
+installer's publisher verification against those binaries. It writes
+`dist/checksums.txt` for both archives, creates an annotated `v<version>` tag
+on the current commit, pushes the current branch and that tag to `origin`,
+and creates the GitHub release listing both archives and `checksums.txt`.
 
 A complete release contains exactly the Apple Silicon desktop ZIP, the Apple
 Silicon CLI ZIP, and `checksums.txt`. The CLI is installed independently. The

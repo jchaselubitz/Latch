@@ -210,7 +210,8 @@ fn classify(path: &[&str]) -> Option<Kind> {
         | "viewer-open.log"
         | "conversation-source-hooks.jsonl"
         | "conversation-source-binding.json"
-        | "codex-activity.jsonl"]
+        | "codex-activity.jsonl"
+        | "codex-queue-owner"]
             if session(id) =>
         {
             File

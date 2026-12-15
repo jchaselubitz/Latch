@@ -458,6 +458,7 @@ fn wire_status_message(status: &MessageStatus) -> &'static str {
         MessageStatus::Partial => "partial",
         MessageStatus::Complete => "complete",
         MessageStatus::Failed => "failed",
+        MessageStatus::HostQueue(_) => unreachable!("fixture summarizes raw transcript items"),
     }
 }
 
@@ -2086,18 +2087,107 @@ fn greet(connector: &mut JsonlConnector, capabilities: &[&str]) {
 }
 
 #[test]
+fn claude_queue_lifecycle_requires_the_version_and_capability() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut connector = bridged_connector(temp.path());
+    let capabilities = ["withdraw_prompt", "queue_lifecycle"];
+    greet(&mut connector, &capabilities);
+    let id = ConversationItemId::derived("hub", "epoch", "send");
+    let queue_event = |phase: &str, item: &str| {
+        serde_json::json!({
+            "hook_event_name": crate::observer::CLAUDE_BRIDGE_EVENT,
+            "bridge_event": "queue.update",
+            "prompt_id": item,
+            "phase": phase,
+            "detail": "the prompt was dropped",
+        })
+    };
+    assert!(connector
+        .record(queue_event("held", id.as_str()), 3)
+        .is_empty());
+    let mut action = send("duplicate text");
+    action.payload["itemId"] = id.as_str().into();
+    let module = answer_next_bridge_command(&connector, "queued");
+    assert_eq!(
+        connector
+            .apply(action.clone(), Duration::from_secs(5))
+            .unwrap(),
+        ApplyResult::Queued { correlation: None }
+    );
+    assert!(module.join().unwrap().get("queue_lifecycle").is_none());
+
+    connector.record(
+        serde_json::json!({
+            "hook_event_name": crate::observer::CLAUDE_BRIDGE_EVENT,
+            "bridge_event": "hello",
+            "bridge_version": 7,
+            "capabilities": capabilities,
+        }),
+        4,
+    );
+    connector.restore_runtime(connector.runtime_checkpoint());
+    assert_eq!(
+        connector.state().host_queue_timing,
+        Some(crate::conversation::HostQueueTiming::AfterTurn)
+    );
+    let module = answer_next_bridge_command(&connector, "queued");
+    assert_eq!(
+        connector
+            .apply(action.clone(), Duration::from_secs(5))
+            .unwrap(),
+        ApplyResult::HostQueued
+    );
+    let command = module.join().unwrap();
+    assert_eq!(command["queue_lifecycle"], true);
+    assert_eq!(command["prompt_id"], id.as_str());
+
+    use crate::conversation::QueueDelivery;
+    for (phase, delivery) in [
+        ("held", QueueDelivery::Held),
+        ("handoff_pending", QueueDelivery::HandoffPending),
+        ("uncertain", QueueDelivery::Uncertain),
+        (
+            "refused",
+            QueueDelivery::Refused {
+                reason: "the prompt was dropped".into(),
+            },
+        ),
+    ] {
+        assert_eq!(
+            connector.record(queue_event(phase, id.as_str()), 5),
+            vec![ConnectorMutation::QueueUpdate {
+                item_id: id.clone(),
+                delivery
+            }]
+        );
+    }
+    for (phase, item) in [("delivered", id.as_str()), ("held", "terminal-row")] {
+        assert!(connector.record(queue_event(phase, item), 6).is_empty());
+    }
+
+    let module = answer_next_bridge_command(&connector, "uncertain");
+    assert!(connector.apply(action, Duration::from_secs(5)).is_err());
+    module.join().unwrap();
+}
+
+#[test]
 fn a_bridged_turn_is_steered_and_a_queued_message_withdrawn_only_where_the_module_can() {
     let temp = tempfile::tempdir().unwrap();
     let mut connector = bridged_connector(temp.path());
     greet(&mut connector, &["submit_prompt"]);
     assert_eq!(connector.state().steer_turn_id, None);
     assert!(!connector.state().can_withdraw);
+    assert_eq!(connector.state().host_queue_timing, None);
 
     greet(&mut connector, &["steer_prompt", "withdraw_prompt"]);
     let checkpoint = connector.runtime_checkpoint();
     connector.restore_runtime(checkpoint);
     assert_eq!(connector.state().steer_turn_id.as_deref(), Some("turn-1"));
     assert!(connector.state().can_withdraw);
+    assert_eq!(
+        connector.state().host_queue_timing,
+        Some(crate::conversation::HostQueueTiming::AfterTurn)
+    );
 
     let steer = |turn: &str| ConnectorAction {
         id: crate::conversation::ACTION_STEER_MESSAGE.into(),

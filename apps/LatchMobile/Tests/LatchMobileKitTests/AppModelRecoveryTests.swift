@@ -105,13 +105,14 @@ final class AppModelRecoveryTests: XCTestCase {
         LatchGateway(link: try! GatewayLink(address: "https://mac.local:8787", token: "token"), session: StubProtocol.session())
     }
 
-    func testReconnectAppliesCurrentGrantBeforeOfferingSessions() async {
+    func testReconnectAppliesCurrentGrantBeforeOfferingSessions() async throws {
         StubProtocol.reset()
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities)
         StubProtocol.stub(path: "/v2/sessions", body: Self.sessions)
         let connector = ScriptedConnector([
             .connect(.relay),
             .connectWithPermission(.local, .observe),
+            .connectWithPermission(.relay, .interact),
         ])
         let model = AppModel(
             linkConnector: connector,
@@ -120,8 +121,14 @@ final class AppModelRecoveryTests: XCTestCase {
             terminalSizeStore: MemoryTerminalSizeStore()
         )
         await model.connectPairedDevice(record())
+        defer { model.unlink() }
         await waitForLinked(model)
         XCTAssertTrue(model.surface.chat)
+        try await waitFor("initial sessions loaded") { !model.sessions.isEmpty }
+        let session = try XCTUnwrap(model.sessions.first)
+        let store = try XCTUnwrap(model.conversationStore(for: session))
+        store.draft = "draft"
+        XCTAssertTrue(store.queueOnDevice(text: "on this phone"))
 
         connector.latest?.drop()
         for _ in 0..<200 {
@@ -133,7 +140,31 @@ final class AppModelRecoveryTests: XCTestCase {
         XCTAssertFalse(model.surface.composer)
         XCTAssertFalse(model.surface.interactionControls)
         XCTAssertFalse(model.surface.terminal)
-        model.unlink()
+        XCTAssertFalse(store.isWritable)
+        XCTAssertTrue(store.draft.isEmpty)
+        XCTAssertTrue(store.queuedMessages.isEmpty)
+        XCTAssertFalse(store.queueOnDevice(text: "try after losing access"))
+
+        var sends = 0
+        store.dispatchObserver = { message in
+            if case .sendMessage = message { sends += 1 }
+        }
+        connector.latest?.drop()
+        try await waitFor("interaction grant restored") {
+            model.linkSnapshot.generation == 3 && model.linkState.isUsable && store.isWritable
+        }
+        let ready = ConversationState(
+            phase: "idle", sendMessage: OperationAvailability(enabled: true, reason: nil),
+            resolveRequest: OperationAvailability(enabled: false, reason: nil), pendingRequest: nil,
+            connector: ConnectorIdentity(id: "codex", version: "1")
+        )
+        store.receive(.message(.snapshot(ConversationSnapshot(
+            generation: "grant-restored", revision: 1, operationEpoch: "new-epoch", items: [],
+            state: ready, hasMoreBefore: false, reason: nil
+        ))))
+        store.receive(.state(.open))
+        XCTAssertTrue(store.queuedMessages.isEmpty)
+        XCTAssertEqual(sends, 0)
     }
 
     func testLinkLossKeepsStaleSessionsAndReconnectionRediscoversOncePerGeneration() async throws {
@@ -430,9 +461,14 @@ final class AppModelRecoveryTests: XCTestCase {
             terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
         )
         await model.connectPairedDevice(record())
+        defer { model.unlink() }
         await waitForLinked(model)
+        try await waitFor("initial sessions loaded") { !model.sessions.isEmpty }
         _ = await model.unlockTerminal()
         let session = try XCTUnwrap(model.sessions.first)
+        let store = try XCTUnwrap(model.conversationStore(for: session))
+        store.draft = "draft"
+        XCTAssertTrue(store.queueOnDevice(text: "on this phone"))
         let terminal = try XCTUnwrap(model.terminalSession(for: session))
         terminal.attach(cols: 80, rows: 24)
         await settle()
@@ -446,10 +482,12 @@ final class AppModelRecoveryTests: XCTestCase {
         guard case .revoked(let reason) = model.linkState else { return XCTFail("expected revoked, got \(model.linkState)") }
         XCTAssertEqual(reason, "This phone was unpaired on the Mac.")
         XCTAssertFalse(model.canRetryAutomatically)
+        XCTAssertFalse(store.isWritable)
+        XCTAssertTrue(store.draft.isEmpty)
+        XCTAssertTrue(store.queuedMessages.isEmpty)
         XCTAssertEqual(terminal.state, .closed(.detached))
         XCTAssertFalse(model.isTerminalUnlocked, "the owner grace window ends with the pairing")
         await settle()
         XCTAssertEqual(connector.attempts, 2, "no further attempts after a terminal failure")
-        model.unlink()
     }
 }

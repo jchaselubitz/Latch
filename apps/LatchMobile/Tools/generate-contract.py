@@ -2215,6 +2215,11 @@ public enum ConversationItemKind: Equatable, Sendable, Codable {
     }
 }
 
+public struct QueueDelivery: Codable, Equatable, Sendable {
+    public let phase: String
+    public let reason: String?
+}
+
 public struct ConversationItem: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let ordinal: UInt64
@@ -2222,6 +2227,7 @@ public struct ConversationItem: Codable, Equatable, Identifiable, Sendable {
     public let createdAt: String
     public let kind: ConversationItemKind
     public var parentSubagentId: String? = nil
+    public var queueDelivery: QueueDelivery? = nil
 }
 
 /// Per-frame count of item elements that could not be presented. The socket
@@ -2305,6 +2311,7 @@ public struct ConversationState: Codable, Equatable, Sendable {
     public var cancelTurn: OperationAvailability? = nil
     public var steerTurnId: String? = nil
     public var withdrawMessage: OperationAvailability? = nil
+    public var hostQueueTiming: String? = nil
     public let resolveRequest: OperationAvailability
     /// Derived from the newest pending request item.
     public let pendingRequest: String?

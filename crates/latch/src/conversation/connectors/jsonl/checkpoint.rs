@@ -80,6 +80,8 @@ pub(super) struct RuntimeCheckpoint {
     pub(super) bridge_steers: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) bridge_withdraws: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) bridge_queue_lifecycle: bool,
     /// The `latch_observer_version` last stamped on any hook record read for
     /// this session, or `None` before any hook has been observed.
     #[serde(default)]
@@ -128,6 +130,7 @@ impl JsonlConnector {
             bridge_turn_id: self.bridge_turn_id.clone(),
             bridge_steers: self.bridge_steers,
             bridge_withdraws: self.bridge_withdraws,
+            bridge_queue_lifecycle: self.bridge_queue_lifecycle,
             hook_observer_version: self.hook_observer_version,
             bridge_version: self.bridge_version,
             last_turn_close: self.last_turn_close.clone(),
@@ -159,6 +162,7 @@ impl JsonlConnector {
         self.bridge_turn_id = runtime.bridge_turn_id;
         self.bridge_steers = runtime.bridge_steers;
         self.bridge_withdraws = runtime.bridge_withdraws;
+        self.bridge_queue_lifecycle = runtime.bridge_queue_lifecycle;
         self.hook_observer_version = runtime.hook_observer_version;
         self.bridge_version = runtime.bridge_version;
         self.last_turn_close = runtime.last_turn_close;

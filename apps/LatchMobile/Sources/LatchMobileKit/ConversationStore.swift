@@ -109,6 +109,9 @@ public final class ConversationStore {
     var retentionSeconds: TimeInterval
 
     var socket: ConversationSocket?
+    var socketID: UUID?
+    var awaitingQueueSnapshot = false
+    var dismissedHostQueueRefusals: Set<String> = []
 
     var transcript = RetainedTranscript()
 

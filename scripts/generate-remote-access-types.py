@@ -1030,6 +1030,13 @@ pub enum ConversationItemKind {
     Activity(crate::conversation::ConversationActivity),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueueDelivery {
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationItem {
@@ -1039,6 +1046,8 @@ pub struct ConversationItem {
     /// Display metadata only.
     pub created_at: String,
     pub kind: ConversationItemKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_delivery: Option<QueueDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_subagent_id: Option<String>,
 }
@@ -1087,6 +1096,8 @@ pub struct ConversationState {
     pub steer_turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdraw_message: Option<OperationAvailability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_queue_timing: Option<String>,
     /// The agent's reason for closing its newest turn, while no turn is open.
     /// Absent when the connector has no outcome to report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
