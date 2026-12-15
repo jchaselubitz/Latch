@@ -1,0 +1,124 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "stall-progress-continues",
+  "description": "With the advisory on, a Working session that keeps producing progress evidence (screen changes outside the status row, transcript growth, a foreground command) for 40 minutes, well past the 15-minute threshold, never opens possibly_stalled.",
+  "stall": {
+    "enabled": true,
+    "afterSeconds": 900
+  },
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 150000,
+      "progress": "transcript"
+    },
+    {
+      "at": 150000,
+      "tick": true
+    },
+    {
+      "at": 300000,
+      "progress": "foreground_command"
+    },
+    {
+      "at": 300000,
+      "tick": true
+    },
+    {
+      "at": 450000,
+      "progress": "screen"
+    },
+    {
+      "at": 450000,
+      "tick": true
+    },
+    {
+      "at": 600000,
+      "progress": "transcript"
+    },
+    {
+      "at": 600000,
+      "tick": true
+    },
+    {
+      "at": 750000,
+      "progress": "foreground_command"
+    },
+    {
+      "at": 750000,
+      "tick": true
+    },
+    {
+      "at": 900000,
+      "progress": "screen"
+    },
+    {
+      "at": 900000,
+      "tick": true
+    },
+    {
+      "at": 1050000,
+      "progress": "transcript"
+    },
+    {
+      "at": 1050000,
+      "tick": true
+    },
+    {
+      "at": 1200000,
+      "progress": "foreground_command"
+    },
+    {
+      "at": 1200000,
+      "tick": true
+    },
+    {
+      "at": 1350000,
+      "progress": "screen"
+    },
+    {
+      "at": 1350000,
+      "tick": true
+    },
+    {
+      "at": 1500000,
+      "progress": "transcript"
+    },
+    {
+      "at": 1500000,
+      "tick": true
+    },
+    {
+      "at": 1650000,
+      "progress": "foreground_command"
+    },
+    {
+      "at": 1650000,
+      "tick": true
+    },
+    {
+      "at": 1800000,
+      "progress": "screen"
+    },
+    {
+      "at": 1800000,
+      "tick": true
+    },
+    {
+      "at": 2400000,
+      "phase": "idle"
+    },
+    {
+      "at": 2400000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [],
+    "alerts": []
+  },
+  "mode": "on"
+}

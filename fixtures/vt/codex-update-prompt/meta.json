@@ -18,10 +18,15 @@
     "agent": "codex",
     "agent_version": "0.177.3",
     "synthetic": false,
-    "rule": null,
-    "variant": "known-gap",
-    "expect": null,
-    "signature": false,
-    "version_note": "Captured live in W14: shown before a hosted Codex session starts and waits for input. No rule reads it yet (W14 defect D6)."
+    "rule": "codex.update_prompt",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.update_prompt",
+      "rule_version": 1,
+      "category": "needs_input",
+      "kind": "choice"
+    },
+    "signature": true,
+    "version_note": "Captured live in W14: shown before a hosted Codex session starts and waits for input (W14 defect D6). Read by codex.update_prompt from W15."
   }
 }

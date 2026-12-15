@@ -20,7 +20,7 @@
     "variant": "positive",
     "expect": {
       "rule_id": "codex.stream_retry",
-      "rule_version": 1,
+      "rule_version": 2,
       "category": "connection_problem",
       "kind": "retrying"
     },

@@ -1,0 +1,24 @@
+{
+  "name": "wd-codex-update-shell-cat",
+  "description": "The codex.update_prompt prompt text printed by cat in a shell, prompt below it.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 324
+  },
+  "watchdog": {
+    "agent": null,
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). Update prompt wording and layout from the captured codex-update-prompt case (0.177.3).",
+    "rule": "codex.update_prompt",
+    "variant": "shell-cat",
+    "expect": null,
+    "signature": false
+  }
+}

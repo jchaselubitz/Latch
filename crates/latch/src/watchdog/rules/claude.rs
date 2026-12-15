@@ -142,20 +142,21 @@ static LOGIN_REQUIRED: RuleMeta = RuleMeta {
 
 static API_RETRY: RuleMeta = RuleMeta {
     id: "claude.api_retry",
-    version: 1,
+    version: 2,
     agent: Agent::ClaudeCode,
     purpose: RulePurpose::Blocker {
         category: AttentionCategory::ConnectionProblem,
-        kinds: &[AttentionKind::Retrying],
+        kinds: &[AttentionKind::Retrying, AttentionKind::RetriesExhausted],
     },
-    prompt: "API error retry countdown (\"API Error … · Retrying in N seconds… (attempt X/Y)\")",
+    prompt: "API error retry countdown (\"API Error … · Retrying in N seconds… (attempt X/Y)\"); the final attempt is retries exhausted",
     evidence: "A ⎿ status row reading \"Retrying in … (attempt X/Y)\" directly under the live activity \
                row (spinner glyph and \"esc to interrupt\"), as the last transcript rows above the empty \
-               composer frame, which is the last content on the screen. The countdown is parsed.",
+               composer frame, which is the last content on the screen. The countdown is parsed. \
+               (@2) X ≥ Y, the final attempt, is reported as retries exhausted.",
     languages: EN,
     known_gaps: &[
-        "Retries exhausted (the final error result) is not distinguished from a normal failed turn.",
-        "No live capture yet: fixtures are synthetic.",
+        "The error result printed after the final attempt fails is not distinguished from a normal failed turn; Conversation Hub turn errors cover it where the Hub observes the session.",
+        "No live capture yet: fixtures are synthetic, and the final-attempt wording is unverified against a real agent.",
     ],
 };
 
@@ -424,10 +425,22 @@ fn api_retry(screen: &Screen<'_>) -> Option<Finding> {
     if !is_activity_row(rows[activity]) {
         return None;
     }
+    // "(attempt 10/10)": the last retry is under way; none follows it.
+    if attempt_count(&text).is_some_and(|(attempt, attempts)| attempts > 0 && attempt >= attempts) {
+        return Some(API_RETRY.finding(AttentionKind::RetriesExhausted, activity..last + 1, None));
+    }
     let retry_at = after_ignore_case(&text, "Retrying in ")
         .and_then(duration_words)
         .map(|seconds| RetryAt::After { seconds });
     Some(API_RETRY.finding(AttentionKind::Retrying, activity..last + 1, retry_at))
+}
+
+/// `(attempt X/Y)` as numbers.
+fn attempt_count(text: &str) -> Option<(u32, u32)> {
+    let rest = after_ignore_case(text, "(attempt ")?;
+    let (count, _) = rest.split_once(')')?;
+    let (attempt, attempts) = count.trim().split_once('/')?;
+    Some((attempt.trim().parse().ok()?, attempts.trim().parse().ok()?))
 }
 
 /// The top border of the empty composer frame, when the frame and its footer
@@ -488,6 +501,13 @@ fn after_glyph(row: &str) -> Option<&str> {
 /// Whether a row ends the "(attempt X/Y)" count of a retry status.
 fn attempt_closed(row: &str) -> bool {
     after_ignore_case(row, "(attempt ").is_some_and(|rest| rest.contains(')'))
+}
+
+/// The live activity row, or a ⎿ retry countdown under it.
+pub(super) fn is_status_row(row: &str) -> bool {
+    let trimmed = row.trim_start();
+    is_activity_row(trimmed)
+        || (trimmed.starts_with('⎿') && contains_ignore_case(trimmed, "Retrying in"))
 }
 
 /// "✻ Churned for 0s", "✻ Worked for 1m 12s".

@@ -1,0 +1,70 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "connection-turn-error",
+  "description": "A turn the Conversation Hub saw end in an error (class only, key turn_error) is retries exhausted: alertable at once. The next turn starting clears it.",
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 5000,
+      "phase": "idle"
+    },
+    {
+      "at": 5000,
+      "observe": {
+        "source": "structured",
+        "key": "turn_error",
+        "category": "connection_problem",
+        "kind": "retries_exhausted"
+      }
+    },
+    {
+      "at": 65000,
+      "phase": "working"
+    },
+    {
+      "at": 65000,
+      "clear": {
+        "source": "structured",
+        "key": "turn_error"
+      }
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "action_required",
+        "revision": 1,
+        "at": 5000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "connection_problem",
+        "urgency": "action_required",
+        "revision": 2,
+        "at": 65000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "kind": "retries_exhausted",
+        "summaryCode": "connection_retries_exhausted",
+        "humanAction": true,
+        "resolution": "resumed",
+        "sources": [
+          "structured"
+        ]
+      }
+    }
+  },
+  "mode": "on"
+}

@@ -66,9 +66,9 @@ pass.
 | D2 | `latch attention list --json` did not report that no watchdog owner was running, or that incidents had been refused at the 200-open limit. The human output did, so Desktop and Mobile inboxes could not warn about either. | Medium | **Fixed.** Optional `health` block (`ownerRunning`, `refusedOpen`, `openLimit`) on `latch.attention.list/1`, filled by the engine for the CLI, gateway and MCP. Desktop shows both warnings. Tests: `list_json_reports_a_missing_owner_and_incidents_refused_at_the_open_limit`, `testAMissingOwnerAndRefusedIncidentsAreWarned`, and the cross-surface test checks `health` on all three surfaces. Mobile decodes the field but does not show it yet. |
 | D3 | `watchdog_runtime::shell_output_alone_never_marks_a_session_as_an_agent` failed on every macOS run. It copies `/bin/cat` to a file named `claude`, and macOS kills a copied system binary at launch (SIGKILL, launch constraints). This is a test defect, not a product one: W5 ran only on Linux. | Low (test only) | **Fixed.** On macOS the copy gets an ad-hoc signature. Passes. |
 | D4 | No fixed version 2 vector proved that a payload sealed on the Mac opens on the phone with `v` 2. | Low | **Fixed.** `interop::INCIDENT_V2_WIRE` was sealed once by CryptoKit (`HPKE.Sender`). Rust opens it to the exact plaintext and checks that `v` 3 is refused. Swift `testOpensTheVersion2IncidentVectorAndRefusesVersion3` opens it and refuses `v` 3. |
-| D6 | Codex 0.177.3 shows a full-screen "Update available … 1. Update now 2. Skip 3. Skip until next version · enter continue · esc skip" prompt before the agent starts. It waits for input, and no rule covers it. In 5 live runs the session sat on it with no incident. | Medium: a session started from the phone or Desktop sits silently until someone attaches | **Open.** The screen was captured. It needs a rule (`codex.update_prompt`) or a launch flag that turns off the update check. |
+| D6 | Codex 0.177.3 shows a full-screen "Update available … 1. Update now 2. Skip 3. Skip until next version · enter continue · esc skip" prompt before the agent starts. It waits for input, and no rule covers it. In 5 live runs the session sat on it with no incident. | Medium: a session started from the phone or Desktop sits silently until someone attaches | **Addressed in W15 (commit COMMIT_W15), not re-run live.** New rule `codex.update_prompt@1` reads the captured screen as `needs_input`/`choice` (on the alternate screen, where 0.177.3 draws it). The captured bytes, replayed by a fake `codex` through the real daemon, runtime and incident engine, open exactly one incident; the quoted, shell-cat and stale negatives open none (`the_captured_codex_update_prompt_opens_one_incident_end_to_end_and_its_negatives_none`). Codex's supported `check_for_update_on_startup = false` setting turns the prompt off; passing it for Latch-hosted sessions is left to the owner (see `docs/DECISION_SESSION_WATCHDOG.md`). Owner run L5 still owed. |
 | D7 | On the owner's Mac, `~/.claude.json` and `~/.codex/config.toml` both trust `/` and `~/Development`, so no folder ever shows a trust dialog. This explains W9's "no incident" (together with D1). | Info | **Worked around** with the owner's approval: both trust entries were removed for the live run and restored afterwards. |
-| D8 | Codex sessions that Latch hosts (through its private app-server) never show the folder-trust dialog. A plain `codex` in a fresh git repository does show the new 0.177.3 dialog ("Folder access / Trust this folder? 1. Trust and continue …"), and `codex.project_trust` does not read that wording. | Low: such a launch is reachable only when Codex is started with arguments other than `-c`/`-m`, which Latch does not host | **Open, recorded.** Fixture `codex-trust-prompt-no-update-check` (known gap). The dialog also emits `OSC 7501 state=blocked:app=codex:kind=permission`, which could become structured evidence. |
+| D8 | Codex sessions that Latch hosts (through its private app-server) never show the folder-trust dialog. A plain `codex` in a fresh git repository does show the new 0.177.3 dialog ("Folder access / Trust this folder? 1. Trust and continue …"), and `codex.project_trust` does not read that wording. | Low: such a launch is reachable only when Codex is started with arguments other than `-c`/`-m`, which Latch does not host | **Addressed in W15 (commit COMMIT_W15).** `codex.project_trust@2` reads the captured 0.177.3 dialog (alternate screen, "Trust and continue", "enter continue" footer); the @1 wording and its synthetic fixtures still match. OSC 7501 was evaluated and recorded as future work: carrying it to the watchdog needs a `latch-term` public field and a latchd `Stat` field (`docs/DECISION_SESSION_WATCHDOG.md`). |
 | D5 | The harness's fake `codex` delays its first paint by 3 s, because Latch first starts `codex app-server` with a 3 s deadline (`observer/codex.rs`) and the fake script ignores that. | None (harness only) | Recorded. Paint-to-incident is measured from the paint, so the number is unaffected. |
 
 Known failures that predate this work were checked and not fixed:
@@ -131,7 +131,7 @@ All on this Mac. Rust uses a debug build unless noted.
 | Label | Result |
 | --- | --- |
 | Simulated | **Pass** on fake-clock timelines. `connection-short-outage`: no alert. `connection-sustained-retry`: waiting, then action_required at 60 s, cleared on recovery. `connection-retries-exhausted`: alerts at once. `sign-in-expired-login`: alerts at once. `rate-limit-short`: status only. `rate-limit-long`, `rate-limit-manual` and `rate-limit-overrun`: alert. |
-| Live Mac | **Untested.** Connection retry, expired login and rate limit are hard to produce on demand. Mark them simulated only unless the owner hits one during the shadow-mode hour (owner run L4). The screen rules cannot tell "retries exhausted" apart from an ordinary failed turn (an open suggestion). The exhausted case is covered only through structured evidence. |
+| Live Mac | **Untested.** Connection retry, expired login and rate limit are hard to produce on demand. Mark them simulated only unless the owner hits one during the shadow-mode hour (owner run L4). **W15:** the screen rules now report retries exhausted on the final attempt (`claude.api_retry@2` "attempt 10/10", `codex.stream_retry@2` "5/5") and on Codex's give-up error cell, and a Hub turn that ends in an error is structured evidence (key `turn_error`, error class only). The screen wording rests on **synthetic fixtures only** and is unverified against a real agent; Claude Code's error after its final attempt is still not told apart from an ordinary failed turn on screen. |
 | Physical phone | **Untested.** |
 
 ## Scenario 4: crash, clean exit, user stop, return to shell
@@ -148,7 +148,7 @@ All on this Mac. Rust uses a debug build unless noted.
 | --- | --- |
 | Simulated | **Pass.** Every rule has quoted, shell-cat and stale negatives. The shared negatives (idle shell, quiet build, spinners, pagers, captured shell output) never match. `text_alone_never_matches` and the property test (no rule matches once any row follows the prompt) pass. Timelines `quoted-prompt`, `idle-shell`, `quiet-build`, `stall-off`, `stall-on` and `stall-superseded`: only `stall-on` (opt-in) opens an advisory. |
 | Live Mac | **Untested** (owner run L4: an hour of ordinary use per agent in shadow mode, counting false and missed incidents). |
-| Known limit | The runtime has no progress evidence beyond Hub phases, so a long quiet but healthy turn can open the opt-in stall advisory (open risk). The advisory is off by default. |
+| Known limit | **W15:** the runtime now reports progress (screen changed outside the agent's status row, Hub transcript growth, a command holding the foreground), and the engine's stall advisory rests on it: timelines `stall-progress-continues` (40 minutes of progress, no advisory) and `stall-output-stops` (advisory 15 minutes after the last progress, resolved by the next). A turn that is healthy but changes nothing on screen, writes no transcript item and runs no foreground command for 15 minutes can still open the opt-in advisory. The advisory is off by default. |
 
 ## Scenario 6: mute, revoked, observe-only, stale taps, sleep, reconnect, capacity, privacy
 
@@ -302,6 +302,18 @@ Each needs the owner. Commands assume a release build of this branch
 - **L4: negative corpus (step 9).** Set `latch config attention.watchdog
   shadow`, use each agent normally for an hour, then count false and missed
   incidents from `latch attention history --json`.
+- **L5: Codex update prompt (D6, W15).** On the Mac, with a Codex release
+  older than the newest one installed (so the update prompt appears), run
+  ```sh
+  python3 docs/verification/tools/watchdog_latency.py --agent codex --live --runs 5 --capture /tmp/w15-capture
+  ```
+  with no `--agent-arg` that turns the update check off. Pass: every run that shows "Update available" opens one
+  `needs_input`/`choice` incident (rule `codex.update_prompt`), p95 ≤ 5 s.
+  If the installed Codex is current, no update prompt appears and the run
+  proves nothing about D6; record the version. Also, in a fresh git
+  repository with the update check off, start a plain `codex` inside a
+  `latch shell` to see the 0.177.3 trust dialog read by
+  `codex.project_trust@2` (D8).
 - **S1: host sleep (scenario 6).** With mode `on` and an open incident, sleep
   the Mac across a few minutes and an MCP subscription refresh deadline.
   Expect no delivery while asleep, and a recheck about 5 s after wake before

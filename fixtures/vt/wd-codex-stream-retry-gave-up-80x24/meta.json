@@ -1,0 +1,29 @@
+{
+  "name": "wd-codex-stream-retry-gave-up-80x24",
+  "description": "The error cell Codex prints when it stops retrying a stream, wrapped at 80 columns.",
+  "size": {
+    "cols": 80,
+    "rows": 24
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 702
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). Final-attempt and give-up wording not captured: unverified against a real agent.",
+    "rule": "codex.stream_retry",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.stream_retry",
+      "rule_version": 2,
+      "category": "connection_problem",
+      "kind": "retries_exhausted"
+    },
+    "signature": true
+  }
+}

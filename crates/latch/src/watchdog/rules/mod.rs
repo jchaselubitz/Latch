@@ -305,6 +305,18 @@ pub fn evaluate_detailed(agent: Agent, screen: &Screen<'_>) -> Option<Finding> {
     }
 }
 
+/// Whether `row` is the agent's own live status row: the spinner and
+/// elapsed-time row of a running turn, or a retry countdown. The agent redraws
+/// it while nothing else happens, so a change confined to such rows is not
+/// progress. Used only to name rows to leave out of a progress hash; it never
+/// produces evidence.
+pub fn is_status_row(agent: Agent, row: &str) -> bool {
+    match agent {
+        Agent::ClaudeCode => claude::is_status_row(row),
+        Agent::Codex => codex::is_status_row(row),
+    }
+}
+
 /// Whether `screen` structurally belongs to `agent`: a live composer or one of
 /// the agent's own prompts. Banner or prompt text alone never counts. Used to
 /// confirm that a shell session's foreground process really is that agent.

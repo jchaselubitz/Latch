@@ -1,0 +1,78 @@
+{
+  "schema": "latch.watchdog.timeline/1",
+  "name": "stall-output-stops",
+  "description": "With the advisory on, progress evidence stops at 5 minutes: the advisory opens 15 minutes after the last progress, not after the start of work, and the next progress resolves it.",
+  "stall": {
+    "enabled": true,
+    "afterSeconds": 900
+  },
+  "steps": [
+    {
+      "at": 0,
+      "phase": "working"
+    },
+    {
+      "at": 120000,
+      "progress": "screen"
+    },
+    {
+      "at": 240000,
+      "progress": "transcript"
+    },
+    {
+      "at": 300000,
+      "progress": "screen"
+    },
+    {
+      "at": 900000,
+      "tick": true
+    },
+    {
+      "at": 1199000,
+      "tick": true
+    },
+    {
+      "at": 1200000,
+      "tick": true
+    },
+    {
+      "at": 1260000,
+      "progress": "screen"
+    },
+    {
+      "at": 1500000,
+      "tick": true
+    }
+  ],
+  "expect": {
+    "events": [
+      {
+        "type": "opened",
+        "incident": "A",
+        "category": "possibly_stalled",
+        "urgency": "advisory",
+        "revision": 1,
+        "at": 1200000
+      },
+      {
+        "type": "resolved",
+        "incident": "A",
+        "category": "possibly_stalled",
+        "urgency": "advisory",
+        "revision": 2,
+        "at": 1260000
+      }
+    ],
+    "alerts": [
+      "A"
+    ],
+    "final": {
+      "A": {
+        "kind": "no_progress",
+        "resolution": "resumed",
+        "humanAction": false
+      }
+    }
+  },
+  "mode": "on"
+}

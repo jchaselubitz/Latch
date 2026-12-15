@@ -20,10 +20,15 @@
     "agent": "codex",
     "agent_version": "0.177.3",
     "synthetic": false,
-    "rule": null,
-    "variant": "known-gap",
-    "expect": null,
-    "signature": false,
-    "version_note": "Captured live in W14 from a plain `codex` in a fresh git repository. Latch hosts Codex through its app-server, where this dialog is not shown, so no rule reads it yet."
+    "rule": "codex.project_trust",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.project_trust",
+      "rule_version": 2,
+      "category": "needs_input",
+      "kind": "workspace_trust"
+    },
+    "signature": true,
+    "version_note": "Captured live in W14 from a plain `codex` in a fresh git repository (W14 defect D8). Latch hosts Codex through its app-server, where this dialog is not shown. Read by codex.project_trust@2 from W15."
   }
 }

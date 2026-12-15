@@ -3,6 +3,7 @@
 
 use super::layout::{clock_time, duration_words, option_list_ending_at};
 use super::*;
+use crate::attention::contract::AttentionKind;
 
 #[test]
 fn clock_times_are_read_as_shown() {
@@ -70,6 +71,12 @@ fn text_alone_never_matches() {
         "■ You've hit your usage limit. Try again in 2 hours.",
         "Reconnecting... 2/5 (esc to interrupt)",
         "Press enter to continue",
+        "Update available · 0.177.3 → 0.177.4",
+        "› 1. Update now",
+        "enter continue · esc skip",
+        "Trust this folder?",
+        "› 1. Trust and continue",
+        "■ stream disconnected: exceeded retry limit, last status: 503",
     ];
     for agent in Agent::ALL {
         let screen = Screen::new(rows, false);
@@ -93,4 +100,112 @@ fn every_rule_id_is_unique_and_prefixed_by_its_agent() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), count);
+}
+
+fn kind_of(agent: Agent, rows: &[&str], alternate_screen: bool) -> Option<AttentionKind> {
+    evaluate(agent, &Screen::new(rows.iter().copied(), alternate_screen)).map(|o| o.kind)
+}
+
+#[test]
+fn the_final_claude_retry_attempt_is_retries_exhausted_and_an_earlier_one_is_not() {
+    let frame = "─".repeat(40);
+    let screen = |attempt: &'static str| {
+        vec![
+            "❯ make the build pass".to_owned(),
+            String::new(),
+            "✻ Thinking… (esc to interrupt)".to_owned(),
+            format!(
+                "  ⎿  API Error (Connection error.) · Retrying in 4 seconds… (attempt {attempt})"
+            ),
+            String::new(),
+            frame.clone(),
+            "❯ ".to_owned(),
+            frame.clone(),
+            "  ? for shortcuts".to_owned(),
+        ]
+    };
+    let kind = |attempt| {
+        let rows = screen(attempt);
+        kind_of(
+            Agent::ClaudeCode,
+            &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+            true,
+        )
+    };
+    assert_eq!(kind("3/10"), Some(AttentionKind::Retrying));
+    assert_eq!(kind("9/10"), Some(AttentionKind::Retrying));
+    assert_eq!(kind("10/10"), Some(AttentionKind::RetriesExhausted));
+}
+
+#[test]
+fn the_final_codex_stream_attempt_or_its_give_up_error_is_retries_exhausted() {
+    let screen = |history: &[&'static str]| {
+        let mut rows = vec!["› run the tests", ""];
+        rows.extend_from_slice(history);
+        rows.extend(["", "› Ask Codex to do anything", "", "  100% context left"]);
+        rows
+    };
+    let status =
+        |count: &'static str| screen(&[count, "  └ stream disconnected before completion"]);
+    let kind = |rows: Vec<&str>| kind_of(Agent::Codex, &rows, false);
+    assert_eq!(
+        kind(status("• Reconnecting... 2/5 (12s • esc to interrupt)")),
+        Some(AttentionKind::Retrying)
+    );
+    assert_eq!(
+        kind(status("• Reconnecting... 5/5 (12s • esc to interrupt)")),
+        Some(AttentionKind::RetriesExhausted)
+    );
+    assert_eq!(
+        kind(screen(&[
+            "■ stream disconnected before completion: exceeded retry limit, last status: 503",
+        ])),
+        Some(AttentionKind::RetriesExhausted)
+    );
+    assert_eq!(
+        kind(screen(&[
+            "■ stream disconnected before completion: exceeded retry limit, last status: 429",
+            "  Too Many Requests",
+        ])),
+        Some(AttentionKind::RetriesExhausted)
+    );
+    // Any other error cell is an ordinary failed turn, not a give-up.
+    assert_eq!(kind(screen(&["■ unexpected status 400 Bad Request"])), None);
+}
+
+#[test]
+fn both_codex_trust_dialog_wordings_match_the_current_rule_version() {
+    let old = [
+        "> You are in /home/user/project",
+        "",
+        "  Do you trust the contents of this directory?",
+        "",
+        "› 1. Yes, continue",
+        "  2. No, quit",
+        "",
+        "  Press enter to continue",
+    ];
+    let new = [
+        "  Folder access",
+        "  /tmp/project",
+        "",
+        "  Trust this folder? Codex can read, edit, and run files here.",
+        "",
+        "› 1. Trust and continue",
+        "  2. Back to Agent Command Center",
+        "",
+        "  enter continue · esc back · ⌃c quit",
+    ];
+    for (rows, alternate_screen) in [(&old[..], false), (&new[..], true), (&new[..], false)] {
+        let observation = evaluate(
+            Agent::Codex,
+            &Screen::new(rows.iter().copied(), alternate_screen),
+        )
+        .expect("a trust dialog");
+        assert_eq!(observation.rule_id, "codex.project_trust");
+        assert_eq!(observation.rule_version, 2);
+        assert_eq!(observation.kind, AttentionKind::WorkspaceTrust);
+    }
+    // The @1 wording stays primary-screen only, as before.
+    assert_eq!(kind_of(Agent::Codex, &old, true), None);
 }

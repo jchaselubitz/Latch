@@ -146,11 +146,127 @@ it reports `limited` coverage rather than looking watched.
 - **Alternate screen.** A Claude Code dialog on the alternate screen counts as a
   live prompt. The recorded Claude Code 2.1.221 runs its whole interface there,
   so a primary-screen-only rule would miss its permission, choice and usage-limit
-  dialogs. Only the workspace-trust rules (both agents) and the Codex sign-in
-  rule require the primary screen. A rule still needs structural evidence, and
-  the runtime trusts it only when the foreground process is the agent.
+  dialogs. Only the Claude workspace-trust rule, the older Codex trust wording
+  (`codex.project_trust`, "Do you trust the contents of this directory?") and
+  the Codex sign-in rule require the primary screen. **W15:** Codex 0.177.3
+  draws its startup views on the alternate screen (both captured live in W14),
+  so the 0.177.3 trust wording (`codex.project_trust@2`, "Folder access / Trust
+  this folder?") and the update prompt (`codex.update_prompt@1`) are read on
+  either screen. A rule still needs structural evidence, and the runtime trusts
+  it only when the foreground process is the agent.
 - **Expired login.** A Claude turn that ended with "Login expired · Please run
   /login" is a sign-in blocker.
+
+## Rule versions (W15)
+
+A rule matches the bytes a live agent drew, not a description of them: W14's
+D1 showed a rule written for an older Claude Code missing the current dialog.
+Each rule carries a version (`<id>@<n>`, reported in every observation and in
+`docs/WATCHDOG_COVERAGE.md`), bumped whenever what it accepts or reports
+changes. A new version keeps accepting what the older one did, and the older
+version's fixtures stay in the corpus as regression cases:
+`claude.workspace_trust@2` (2.1.346 dialog; the earlier capture still
+matches), `codex.project_trust@2` (0.177.3 "Folder access" dialog; the @1
+synthetic fixtures still match), `claude.api_retry@2` and
+`codex.stream_retry@2` (retries exhausted, below). `scripts/synth-watchdog-vt.py`
+keeps `RULE_VERSIONS` in step with the rules.
+
+## Codex update prompt (W14 D6, W15)
+
+Codex 0.177.3 can stop before the agent starts on a full-screen "Update
+available … 1. Update now 2. Skip 3. Skip until next version" prompt that waits
+for Enter or Esc. `codex.update_prompt@1` reads it as `needs_input`/`choice`, so
+a session started from the phone or Desktop no longer sits on it silently.
+
+Codex also has a supported setting that turns the check off:
+`check_for_update_on_startup = false` in `~/.codex/config.toml`, or
+`-c check_for_update_on_startup=false` on the command line. W14 recorded
+`codex-trust-prompt-no-update-check` with that flag, and the update prompt did
+not appear. **Recommendation, not implemented:** keep the rule either way (a
+user's own config can leave the check on), and let the owner decide whether
+Latch-hosted Codex sessions should pass the flag. That changes how Latch
+launches agents, which W15 does not do; the cost is that a user who never runs
+Codex outside Latch would not hear about updates.
+
+## Progress evidence (W15)
+
+The runtime reports `progress` (a `WatchChange`, not evidence of a blocker)
+when any of these holds, at most once per 30 s per session
+(`PROGRESS_INTERVAL`; the shortest stall threshold the preferences accept is
+60 s):
+
+- **Screen:** the screen changed outside the agent's own status row. The
+  comparison is a hash of the visible rows with the status rows left out
+  (Claude Code's spinner row "✻ … (… esc to interrupt)" and its ⎿ retry
+  countdown; Codex's "• Working (… esc to interrupt)" row), so a spinner,
+  elapsed-time counter or countdown redraw is not progress. A resize (new
+  geometry) is not progress either.
+- **Transcript:** the Conversation Hub's transcript gained or changed items (a
+  count of item mutations; an overflow recovery counts as a change).
+- **Foreground command:** in a session whose agent is declared, a process group
+  other than the agent's holds the terminal's foreground on two reads in a row:
+  a command the agent runs in the foreground, however quiet. Its name is never
+  read beyond checking that it is not the agent itself.
+
+Every signal is a hash comparison, a count or a process-group comparison; the
+event carries only the signal's name. The engine feeds each to `progress()`,
+which is what holds off the opt-in `possibly_stalled` advisory and resolves an
+open one (`resumed`). Hub phase changes and cleared evidence remain progress
+as before.
+
+The return-to-shell rule (`agent_stopped`/`returned_to_shell`) is unchanged: it
+still requires the Hub's `Working` phase at the moment the agent leaves the
+foreground. Screen progress is **not** used as "confirmed work" there, because
+the user typing `/exit` changes the screen too and would turn an ordinary quit
+into an alert. "An error footer on screen" (plan §4) is not read; it stays an
+open gap.
+
+## Retries exhausted from the screen (W15)
+
+`claude.api_retry@2` reports `retries_exhausted` when the countdown shows the
+final attempt ("(attempt 10/10)"); `codex.stream_retry@2` when the status row
+shows the final attempt ("Reconnecting… 5/5") or when Codex's last history cell
+is its give-up error ("■ … exceeded retry limit, last status: 503 …"). The
+engine already alerts on `retries_exhausted` at once. **No live capture of
+these screens exists:** the wording is the author's reading of each agent, the
+fixtures are synthetic, and the coverage document marks them so. Claude Code's
+error after the final attempt fails is still not told apart from an ordinary
+failed turn on screen; Hub turn errors (below) cover that case where the Hub
+observes the session.
+
+## Conversation Hub turn errors (W15)
+
+When the Hub reports that the newest turn ended in an error
+(`TurnOutcome::Error`), the runtime reports structured evidence with key
+`turn_error`. It carries only the error's class, from the connector's error
+notice kind, in `request_kind`: `rate_limit` (shown as `rate_limited`/
+`rate_limit` with no reset time, so action required), and `billing_error`,
+`api_error` or `error` (shown as `connection_problem`/`retries_exhausted`: the
+agent stopped trying). The error's message is never read. The evidence clears
+when the next turn starts. No alert category was added.
+
+## Agent state reports (OSC 7501), evaluated in W15: future work
+
+Codex 0.177.3 emits `OSC 7501 ; state=blocked:app=codex:kind=permission:id=startup/trust`
+with its trust dialog and `…:kind=question:id=startup/update` with its update
+prompt (both in the W14 captures). That is a structured "blocked" signal that
+needs no screen text. Reading it is **not** implemented:
+
+- `latch-term` already sees every OSC payload (`ModeState::apply_osc`, today
+  used for the window title). Parsing 7501 there into a bounded, content-free
+  value (state, `app`, `kind` from a closed set; `id` dropped or hashed) is a
+  small change (about 50 lines) inside the crate.
+- The watchdog reads a session only through latchd (`Stat`, text `Snapshot`).
+  Getting the value to it needs a new public field on `latch-term`'s
+  `ScreenModel` and an optional field on latchd's `Stat` reply (like the D2
+  foreground field), each with protocol compatibility tests and the latchd
+  security review. Both are outside W15's boundaries.
+- Any program in the PTY can emit the sequence, so it would be paired with the
+  agent identity exactly as screen rules are, and it must clear when the
+  program leaves the state or exits.
+
+Estimated cost: one objective, about 200 lines across `latch-term`, latchd's
+protocol and the watchdog, plus the latchd security review.
 
 ## Out of scope
 

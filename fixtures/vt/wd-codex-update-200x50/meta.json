@@ -1,0 +1,29 @@
+{
+  "name": "wd-codex-update-200x50",
+  "description": "codex.update_prompt prompt, live, at 200x50.",
+  "size": {
+    "cols": 200,
+    "rows": 50
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 320
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). Update prompt wording and layout from the captured codex-update-prompt case (0.177.3).",
+    "rule": "codex.update_prompt",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.update_prompt",
+      "rule_version": 1,
+      "category": "needs_input",
+      "kind": "choice"
+    },
+    "signature": true
+  }
+}

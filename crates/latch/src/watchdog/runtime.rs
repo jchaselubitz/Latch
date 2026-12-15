@@ -185,6 +185,7 @@ fn log_line(event: &WatchEvent) -> String {
         }
         WatchChange::Observation { observation } => format!("observation {observation:?}"),
         WatchChange::Phase { phase } => format!("phase {phase:?}"),
+        WatchChange::Progress { signal } => format!("progress {signal:?}"),
         WatchChange::Foreground { agent } => format!("foreground {agent:?}"),
         WatchChange::Exited { status, signal } => format!("exited {status:?} {signal:?}"),
         WatchChange::StopRequested => "stop requested".to_owned(),
@@ -215,7 +216,8 @@ fn apply(view: &mut SessionView, change: &WatchChange) {
         }
         WatchChange::Observation { observation } => view.observation = *observation,
         WatchChange::Phase { phase } => view.phase = Some(*phase),
-        WatchChange::Foreground { .. }
+        WatchChange::Progress { .. }
+        | WatchChange::Foreground { .. }
         | WatchChange::Exited { .. }
         | WatchChange::StopRequested
         | WatchChange::Unwatched { .. } => {}

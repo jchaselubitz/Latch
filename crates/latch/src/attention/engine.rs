@@ -711,6 +711,10 @@ impl Engine {
                     track.work_since_ms = None;
                 }
             }
+            // Content-free progress evidence (screen hash outside the status
+            // row, transcript growth, a foreground command): it holds off
+            // and answers a stall advisory.
+            WatchChange::Progress { .. } => self.progress(session, at),
             WatchChange::Foreground { agent } => self.foreground(session, *agent, at),
             WatchChange::Exited { status, signal } => self.exited(session, *status, *signal, at),
             WatchChange::StopRequested => {

@@ -65,8 +65,11 @@ pub struct Evidence {
     /// The screen rule that matched (screen evidence only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<RuleRef>,
-    /// The Hub's request classification, bounded to 64 characters
-    /// (structured evidence only).
+    /// The Hub's classification, bounded to 64 characters (structured
+    /// evidence only): the pending request's kind (`command`, `sign_in`, …),
+    /// or for a turn that ended in an error (key `turn_error`) the error's
+    /// class (`rate_limit`, `billing_error`, `api_error`, `error`), never its
+    /// message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_kind: Option<String>,
     /// The agent the evidence is about, when known.
@@ -101,6 +104,23 @@ pub enum AgentPhase {
     Exited,
     /// The connector cannot currently read the agent.
     Unavailable,
+}
+
+/// Why the runtime believes a session's agent is making progress. Each is a
+/// fact the runtime compared, never what changed: the screen by hash, the
+/// transcript by a count, the foreground by process group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressSignal {
+    /// The screen changed outside the agent's own status row (spinner,
+    /// elapsed time, retry countdown). A redraw of that row alone is not
+    /// progress.
+    Screen,
+    /// The Conversation Hub's transcript gained or changed items.
+    Transcript,
+    /// A job the agent started holds the terminal's foreground (a command
+    /// running in the foreground), seen on two reads in a row.
+    ForegroundCommand,
 }
 
 /// What is and is not covered for one session.
@@ -185,6 +205,13 @@ pub enum WatchChange {
     Phase {
         /// The new phase.
         phase: AgentPhase,
+    },
+    /// The agent is making progress. Sent at most once per
+    /// [`super::PROGRESS_INTERVAL`] per session while progress continues, and
+    /// at once on the first progress after a quiet interval.
+    Progress {
+        /// What showed it.
+        signal: ProgressSignal,
     },
     /// The known agent holding a shell session's foreground appeared or
     /// left (returned to the shell).

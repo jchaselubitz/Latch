@@ -28,12 +28,12 @@ pub mod structured;
 pub use confirm::CONFIRM_AFTER;
 pub use kernel::REQUEST_TIMEOUT;
 pub use observation::{
-    AgentPhase, ClearReason, Evidence, RetryInstant, RuleRef, SessionCoverage, SessionView,
-    UnwatchReason, WatchChange, WatchEvent,
+    AgentPhase, ClearReason, Evidence, ProgressSignal, RetryInstant, RuleRef, SessionCoverage,
+    SessionView, UnwatchReason, WatchChange, WatchEvent,
 };
 pub use runtime::{
     Runtime, RuntimeConfig, RuntimeHandle, WatchSetting, DEFAULT_CAPACITY, SCAN_INTERVAL,
     STREAM_CAPACITY,
 };
-pub use session::{ACTIVE_INTERVAL, IDLE_INTERVAL, MIN_SNAPSHOT_GAP};
-pub use structured::{PendingRequest, StructuredSource, StructuredView};
+pub use session::{ACTIVE_INTERVAL, IDLE_INTERVAL, MIN_SNAPSHOT_GAP, PROGRESS_INTERVAL};
+pub use structured::{PendingRequest, StructuredSource, StructuredView, TurnErrorClass};

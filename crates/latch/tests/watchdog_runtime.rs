@@ -135,14 +135,35 @@ impl Harness {
         script
     }
 
+    /// A fake agent named `name` running `body` (sh). `$LATCH_TEST_FIXTURE`
+    /// and `$LATCH_TEST_INPUT_LOG` are set as for [`Self::fake_claude`]. A
+    /// fake `codex` refuses `codex app-server`, so the hosted observer falls
+    /// back at once instead of waiting out its deadline (W14 D5).
+    fn fake_agent(&self, dir: &str, name: &str, body: &str) -> PathBuf {
+        let bin = self.path(dir);
+        fs::create_dir_all(&bin).unwrap();
+        let script = bin.join(name);
+        fs::write(
+            &script,
+            format!("#!/bin/sh\n[ \"$1\" = app-server ] && exit 1\n{body}"),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
     fn create(&self, argv: &[&str], cols: u16, rows: u16) -> String {
+        self.create_with(argv, cols, rows, &trust_fixture())
+    }
+
+    fn create_with(&self, argv: &[&str], cols: u16, rows: u16, fixture: &Path) -> String {
         let manifest = json!({
             "format_version": 1,
             "launch": {
                 "argv": argv,
                 "cwd": self.temp.path(),
                 "env": {
-                    "LATCH_TEST_FIXTURE": trust_fixture(),
+                    "LATCH_TEST_FIXTURE": fixture,
                     "LATCH_TEST_INPUT_LOG": self.path("input.log"),
                 },
                 "inherit_env": true,
@@ -678,10 +699,7 @@ fn hub_requests_are_structured_evidence_and_clear_when_resolved() {
     let _serial = serial();
     let harness = Harness::new(false);
     let hub = std::sync::Arc::new(FakeHub::default());
-    *hub.view.lock().unwrap() = Some(StructuredView {
-        phase: AgentPhase::Working,
-        pending: None,
-    });
+    *hub.view.lock().unwrap() = Some(StructuredView::new(AgentPhase::Working));
     let runtime = Runtime::start(
         RuntimeConfig::new(harness.latch_home()),
         Some(hub.clone() as std::sync::Arc<dyn latch::watchdog::StructuredSource>),
@@ -701,11 +719,11 @@ fn hub_requests_are_structured_evidence_and_clear_when_resolved() {
         })
         .expect("the Hub phase was reported");
     *hub.view.lock().unwrap() = Some(StructuredView {
-        phase: AgentPhase::AwaitingInput,
         pending: Some(PendingRequest {
             request_id: "req_1".into(),
             request_kind: Some("command".into()),
         }),
+        ..StructuredView::new(AgentPhase::AwaitingInput)
     });
     let (event, _) = stream
         .wait(Duration::from_secs(3), |event| {
@@ -728,10 +746,7 @@ fn hub_requests_are_structured_evidence_and_clear_when_resolved() {
         .unwrap();
     assert_eq!(coverage.coverage, AttentionCoverage::Full);
 
-    *hub.view.lock().unwrap() = Some(StructuredView {
-        phase: AgentPhase::Working,
-        pending: None,
-    });
+    *hub.view.lock().unwrap() = Some(StructuredView::new(AgentPhase::Working));
     stream
         .wait(Duration::from_secs(3), |event| {
             event.session == id
@@ -1278,4 +1293,219 @@ fn idle_cost_with_32_sessions() {
         percent(own) < 1.0,
         "runtime idle cost is 1% of a core or more"
     );
+}
+
+/// A fake agent that paints a captured or synthetic screen and then waits.
+const PAINT_AND_WAIT: &str =
+    "cat \"$LATCH_TEST_FIXTURE\"\nstty raw -echo 2>/dev/null\nexec cat > \"$LATCH_TEST_INPUT_LOG\"\n";
+
+/// W15 D6: the captured Codex 0.177.3 update prompt, replayed by a fake
+/// `codex` with no viewer, opens exactly one `needs_input` incident through
+/// the real daemon, runtime and incident engine; its quoted, shell-cat and
+/// stale negatives, replayed the same way, open none.
+#[test]
+fn the_captured_codex_update_prompt_opens_one_incident_end_to_end_and_its_negatives_none() {
+    use latch::attention::{EngineConfig, ListFilter, SystemClock, WatchdogMode};
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let attention_dir = harness.path("attention");
+    let running = latch::attention::start_in(
+        &attention_dir,
+        EngineConfig {
+            mode: WatchdogMode::Shadow,
+            ..EngineConfig::default()
+        },
+        std::sync::Arc::new(SystemClock),
+        std::sync::Arc::new(runtime.handle()),
+    )
+    .expect("engine starts");
+    let mut stream = Stream::of(&runtime);
+    let codex = harness.fake_agent("codex-bin", "codex", PAINT_AND_WAIT);
+    let fixture = |name: &str| repo_root().join("fixtures/vt").join(name).join("input.bin");
+    let prompt = harness.create_with(
+        &[codex.to_str().unwrap()],
+        100,
+        30,
+        &fixture("codex-update-prompt"),
+    );
+    let negatives: Vec<String> = [
+        "wd-codex-update-quoted",
+        "wd-codex-update-shell-cat",
+        "wd-codex-update-stale",
+    ]
+    .iter()
+    .map(|name| harness.create_with(&[codex.to_str().unwrap()], 100, 30, &fixture(name)))
+    .collect();
+
+    stream
+        .wait(
+            Duration::from_secs(10),
+            observed(&prompt, "codex.update_prompt"),
+        )
+        .expect("the update prompt was observed");
+    let attention = running.attention();
+    wait_until(
+        || !attention.list(&ListFilter::default()).incidents.is_empty(),
+        "no incident opened for the update prompt",
+        Duration::from_secs(5),
+    );
+    // Several more evaluation periods for every session.
+    thread::sleep(Duration::from_secs(6));
+    let incidents = attention.list(&ListFilter::default()).incidents;
+    assert_eq!(incidents.len(), 1, "{incidents:#?}");
+    let incident = &incidents[0];
+    assert_eq!(incident.session_ref, prompt);
+    assert_eq!(incident.category, AttentionCategory::NeedsInput);
+    assert_eq!(incident.kind, AttentionKind::Choice);
+    for negative in &negatives {
+        assert!(
+            !stream
+                .for_session(negative)
+                .any(|change| matches!(change, WatchChange::Observed { .. })),
+            "a negative was observed: {:#?}",
+            stream.for_session(negative).collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(
+        fs::read(harness.path("input.log")).unwrap_or_default(),
+        b"",
+        "input reached the agent"
+    );
+    running.stop();
+    runtime.stop();
+}
+
+/// Progress evidence: output that changes the screen outside the agent's
+/// status row is progress; a spinner redrawing its own row is not. No event
+/// carries screen text.
+#[test]
+fn new_output_is_progress_and_a_spinner_alone_is_not() {
+    use latch::watchdog::ProgressSignal;
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    let writer = harness.fake_agent(
+        "writer-bin",
+        "claude",
+        "i=0\nwhile [ $i -lt 40 ]; do printf 'zebracorn line %s\\r\\n' $i; sleep 0.25; i=$((i+1)); done\nexec cat > \"$LATCH_TEST_INPUT_LOG\"\n",
+    );
+    let spinner = harness.fake_agent(
+        "spinner-bin",
+        "claude",
+        "printf '\\342\\227\\217 zebracorn plan\\r\\n\\r\\n'\ni=0\nwhile [ $i -lt 40 ]; do printf '\\r\\033[2K\\342\\234\\273 Thinking %ss (esc to interrupt)' $i; sleep 0.25; i=$((i+1)); done\nexec cat > \"$LATCH_TEST_INPUT_LOG\"\n",
+    );
+    let writing = harness.create(&[writer.to_str().unwrap()], 100, 30);
+    let spinning = harness.create(&[spinner.to_str().unwrap()], 100, 30);
+    stream
+        .wait(Duration::from_secs(8), |event| {
+            event.session == writing
+                && matches!(
+                    event.change,
+                    WatchChange::Progress {
+                        signal: ProgressSignal::Screen
+                    }
+                )
+        })
+        .expect("changing output was reported as progress");
+    thread::sleep(Duration::from_secs(4));
+    stream.drain();
+    assert!(
+        !stream
+            .for_session(&spinning)
+            .any(|change| matches!(change, WatchChange::Progress { .. })),
+        "a spinner alone was reported as progress: {:#?}",
+        stream.for_session(&spinning).collect::<Vec<_>>()
+    );
+    // At most one progress report per interval.
+    let reports = stream
+        .for_session(&writing)
+        .filter(|change| matches!(change, WatchChange::Progress { .. }))
+        .count();
+    assert_eq!(reports, 1);
+    for event in &stream.seen {
+        let json = serde_json::to_string(event).unwrap();
+        for text in ["zebracorn", "Thinking", "line"] {
+            assert!(!json.contains(text), "screen text in an event: {json}");
+        }
+    }
+    runtime.stop();
+}
+
+/// W15: a turn the Hub saw end in an error is one structured observation,
+/// carrying the error's class and nothing else; transcript growth is
+/// progress; the next turn clears the error.
+#[test]
+fn a_hub_turn_that_ends_in_an_error_is_one_structured_observation() {
+    use latch::watchdog::{AgentPhase, ProgressSignal, StructuredView, TurnErrorClass};
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let hub = std::sync::Arc::new(FakeHub::default());
+    *hub.view.lock().unwrap() = Some(StructuredView::new(AgentPhase::Working));
+    let runtime = Runtime::start(
+        RuntimeConfig::new(harness.latch_home()),
+        Some(hub.clone() as std::sync::Arc<dyn latch::watchdog::StructuredSource>),
+    )
+    .unwrap();
+    let mut stream = Stream::of(&runtime);
+    let id = harness.create_fake_claude();
+    stream
+        .wait(Duration::from_secs(5), |event| {
+            event.session == id && matches!(event.change, WatchChange::Phase { .. })
+        })
+        .expect("the Hub phase was reported");
+    *hub.view.lock().unwrap() = Some(StructuredView {
+        transcript_changes: 3,
+        ..StructuredView::new(AgentPhase::Working)
+    });
+    stream
+        .wait(Duration::from_secs(3), |event| {
+            event.session == id
+                && matches!(
+                    event.change,
+                    WatchChange::Progress {
+                        signal: ProgressSignal::Transcript
+                    }
+                )
+        })
+        .expect("transcript growth was reported as progress");
+    *hub.view.lock().unwrap() = Some(StructuredView {
+        turn_error: Some(TurnErrorClass::Api),
+        transcript_changes: 5,
+        ..StructuredView::new(AgentPhase::Idle)
+    });
+    let (event, _) = stream
+        .wait(Duration::from_secs(3), |event| {
+            event.session == id
+                && matches!(&event.change, WatchChange::Observed { evidence }
+                    if evidence.source == AttentionSource::Structured)
+        })
+        .expect("the turn error was reported");
+    let WatchChange::Observed { evidence } = &event.change else {
+        unreachable!()
+    };
+    assert_eq!(evidence.key, "turn_error");
+    assert_eq!(evidence.category, AttentionCategory::ConnectionProblem);
+    assert_eq!(evidence.kind, AttentionKind::RetriesExhausted);
+    assert_eq!(evidence.request_kind.as_deref(), Some("api_error"));
+    assert_eq!(evidence.rule, None);
+    assert_eq!(evidence.screen_hash, None);
+    thread::sleep(Duration::from_secs(3));
+    stream.drain();
+    let structured = stream
+        .for_session(&id)
+        .filter(|change| matches!(change, WatchChange::Observed { evidence } if evidence.source == AttentionSource::Structured))
+        .count();
+    assert_eq!(structured, 1, "{:#?}", stream.seen);
+
+    *hub.view.lock().unwrap() = Some(StructuredView::new(AgentPhase::Working));
+    stream
+        .wait(Duration::from_secs(3), |event| {
+            event.session == id
+                && matches!(&event.change, WatchChange::Cleared { source: AttentionSource::Structured, key, reason: ClearReason::Gone } if key == "turn_error")
+        })
+        .expect("the next turn cleared the error");
+    harness.stop(&id);
+    runtime.stop();
 }

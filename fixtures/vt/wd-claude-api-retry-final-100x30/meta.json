@@ -1,0 +1,29 @@
+{
+  "name": "wd-claude-api-retry-final-100x30",
+  "description": "The retry countdown on its final attempt (10/10): retries exhausted.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 1102
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Final-attempt and give-up wording not captured: unverified against a real agent.",
+    "rule": "claude.api_retry",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.api_retry",
+      "rule_version": 2,
+      "category": "connection_problem",
+      "kind": "retries_exhausted"
+    },
+    "signature": true
+  }
+}

@@ -53,10 +53,11 @@ SIMULATED = {
     "claude": REPO / "fixtures/vt/claude-code-trust-prompt/input.bin",
     "codex": REPO / "fixtures/vt/wd-codex-trust-100x30/input.bin",
 }
-# Text that shows the trust prompt is on screen, per agent.
+# Text that shows the blocking prompt (trust dialog, or Codex's update prompt)
+# is on screen, per agent.
 MARKERS = {
     "claude": ["trust this folder", "one you trust"],
-    "codex": ["trust the contents of this directory", "Do you trust", "Trust this folder?"],
+    "codex": ["trust the contents of this directory", "Do you trust", "Trust this folder?", "Update available"],
 }
 
 

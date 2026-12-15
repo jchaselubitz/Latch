@@ -7,6 +7,13 @@
 //! screen nor `bytes_from_child` changes. An evaluation reads `Stat`, and
 //! reads the screen only when it can have changed. Screen text lives for one
 //! evaluation; only its hash survives.
+//!
+//! Besides blockers, the worker reports progress ([`WatchChange::Progress`]):
+//! the screen changed outside the agent's own status row (compared by a hash
+//! that leaves those rows out), the Hub's transcript grew (a count), or a job
+//! the agent started has held the terminal's foreground for two reads (a
+//! process group, never its name). Progress is sent at most once per
+//! [`PROGRESS_INTERVAL`].
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -19,11 +26,11 @@ use super::clock;
 use super::confirm::{Candidate, Confirmer, Step};
 use super::kernel::{Events, KernelFailure, PassiveKernel};
 use super::observation::{
-    ClearReason, Evidence, RuleRef, SessionCoverage, UnwatchReason, WatchChange,
+    ClearReason, Evidence, ProgressSignal, RuleRef, SessionCoverage, UnwatchReason, WatchChange,
 };
 use super::rules::{self, Agent, Screen};
 use super::runtime::{Shared, WatchSetting};
-use super::structured::{PendingRequest, StructuredView};
+use super::structured::{PendingRequest, StructuredView, TurnErrorClass};
 use crate::attention::contract::{
     AttentionCategory, AttentionCoverage, AttentionCoverageReason, AttentionKind,
     AttentionObservation, AttentionSource,
@@ -37,6 +44,11 @@ pub const ACTIVE_INTERVAL: Duration = Duration::from_secs(2);
 pub const IDLE_INTERVAL: Duration = Duration::from_secs(10);
 /// Least time between two screen reads, except a confirming read.
 pub const MIN_SNAPSHOT_GAP: Duration = Duration::from_secs(2);
+/// Least time between two progress reports of one session. Shorter than the
+/// shortest stall threshold the preferences accept (60 s).
+pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
+/// Blocker key of structured evidence for a turn that ended in an error.
+pub(crate) const TURN_ERROR_KEY: &str = "turn_error";
 /// Longest single wait, so a stop request and a Hub change are noticed.
 const MAX_WAIT: Duration = Duration::from_secs(1);
 /// Wait before re-subscribing after the event stream broke.
@@ -110,6 +122,13 @@ struct Worker {
     last_geometry: Option<(u16, u16, bool)>,
     last_hash: Option<String>,
     last_snapshot: Option<Instant>,
+    /// Hash of the last screen read without the agent's status rows.
+    last_progress_hash: Option<String>,
+    /// When progress was last reported.
+    last_progress_sent: Option<Instant>,
+    /// The foreground job (process group) seen on the last read, when a job
+    /// other than the agent held the terminal.
+    foreground_job: Option<i32>,
     structured_on: bool,
     structured: Option<StructuredView>,
     coverage: SessionCoverage,
@@ -138,6 +157,9 @@ pub(crate) fn run(shared: Arc<Shared>, stop: Arc<StopSignal>, target: Target) {
         last_geometry: None,
         last_hash: None,
         last_snapshot: None,
+        last_progress_hash: None,
+        last_progress_sent: None,
+        foreground_job: None,
         structured_on: false,
         structured: None,
     };
@@ -252,6 +274,9 @@ impl Worker {
         let was_foreground = matches!(self.identity, Identity::Foreground { .. });
         let is_foreground = matches!(identity, Identity::Foreground { .. });
         self.identity = identity;
+        // Progress is measured against the new agent's screen.
+        self.last_progress_hash = None;
+        self.foreground_job = None;
         // Screen evidence belongs to the agent that drew it.
         if let Some(confirmed) = self.confirmer.take() {
             self.emit(WatchChange::Cleared {
@@ -291,6 +316,29 @@ impl Worker {
             return;
         }
         let previous = std::mem::replace(&mut self.structured, view.clone());
+        let old_turn_error = previous.as_ref().and_then(|view| view.turn_error);
+        let new_turn_error = view.as_ref().and_then(|view| view.turn_error);
+        if old_turn_error != new_turn_error {
+            if old_turn_error.is_some() {
+                self.emit(WatchChange::Cleared {
+                    source: AttentionSource::Structured,
+                    key: TURN_ERROR_KEY.to_owned(),
+                    reason: ClearReason::Gone,
+                });
+            }
+            if let Some(class) = new_turn_error {
+                self.emit(WatchChange::Observed {
+                    evidence: turn_error_evidence(class, self.identity.agent()),
+                });
+            }
+        }
+        let old_changes = previous.as_ref().map(|view| view.transcript_changes);
+        let new_changes = view.as_ref().map(|view| view.transcript_changes);
+        if let (Some(old), Some(new)) = (old_changes, new_changes) {
+            if new > old {
+                self.note_progress(ProgressSignal::Transcript, Instant::now());
+            }
+        }
         let old_pending = previous.as_ref().and_then(|view| view.pending.clone());
         let new_pending = view.as_ref().and_then(|view| view.pending.clone());
         if old_pending != new_pending {
@@ -335,6 +383,7 @@ impl Worker {
             return Some(self.exited(stat.exit));
         }
         let foreground = self.foreground_candidate(&stat);
+        self.check_foreground_job(&stat, at);
         let geometry = (stat.cols, stat.rows, stat.alternate_screen);
         let unchanged = self.last_bytes == Some(stat.bytes_from_child)
             && self.last_geometry == Some(geometry)
@@ -385,6 +434,7 @@ impl Worker {
         self.last_snapshot = Some(at);
         let read_at = crate::util::unix_secs();
         let hash = screen_hash(&text, stat.alternate_screen);
+        let same_geometry = self.last_geometry == Some(geometry);
         let seen = {
             // The text is held only for this block.
             let screen = Screen::from_text(&text, stat.alternate_screen);
@@ -396,6 +446,17 @@ impl Worker {
                 );
                 if !confirmed && rules::signature(agent, &screen).is_some() {
                     self.change_identity(Identity::Foreground { agent, pgid });
+                }
+            }
+            if let Some(agent) = self.identity.agent() {
+                let progress = progress_hash(agent, &screen);
+                let previous = self.last_progress_hash.replace(progress);
+                // A resize redraws everything: not progress.
+                if same_geometry
+                    && previous
+                        .is_some_and(|previous| Some(&previous) != self.last_progress_hash.as_ref())
+                {
+                    self.note_progress(ProgressSignal::Screen, at);
                 }
             }
             self.identity.agent().and_then(|agent| {
@@ -461,6 +522,39 @@ impl Worker {
                     screen_hash: Some(new.screen_hash),
                 },
             });
+        }
+    }
+
+    /// Reports progress, at most once per [`PROGRESS_INTERVAL`].
+    fn note_progress(&mut self, signal: ProgressSignal, at: Instant) {
+        if self
+            .last_progress_sent
+            .is_some_and(|sent| at.saturating_duration_since(sent) < PROGRESS_INTERVAL)
+        {
+            return;
+        }
+        self.last_progress_sent = Some(at);
+        self.emit(WatchChange::Progress { signal });
+    }
+
+    /// A job the agent started holding the terminal's foreground, on two
+    /// reads in a row, is a command running in the foreground: progress,
+    /// however quiet. Only for a session whose agent is declared; in a shell
+    /// session the agent itself is such a job.
+    fn check_foreground_job(&mut self, stat: &Stat, at: Instant) {
+        let job = match (self.identity, stat.foreground) {
+            (Identity::Declared(_), Some(foreground)) if !foreground.is_leader => {
+                // The agent itself in another group is not a command.
+                foreground_agent(&SystemProcesses, stat.child_pid, foreground)
+                    .is_none()
+                    .then_some(foreground.pgid)
+            }
+            _ => None,
+        };
+        let held = job.is_some() && job == self.foreground_job;
+        self.foreground_job = job;
+        if held {
+            self.note_progress(ProgressSignal::ForegroundCommand, at);
         }
     }
 
@@ -530,12 +624,21 @@ impl Worker {
                 reason,
             });
         }
-        if let Some(pending) = self.structured.take().and_then(|view| view.pending) {
-            self.emit(WatchChange::Cleared {
-                source: AttentionSource::Structured,
-                key: pending.request_id,
-                reason,
-            });
+        if let Some(view) = self.structured.take() {
+            if let Some(pending) = view.pending {
+                self.emit(WatchChange::Cleared {
+                    source: AttentionSource::Structured,
+                    key: pending.request_id,
+                    reason,
+                });
+            }
+            if view.turn_error.is_some() {
+                self.emit(WatchChange::Cleared {
+                    source: AttentionSource::Structured,
+                    key: TURN_ERROR_KEY.to_owned(),
+                    reason,
+                });
+            }
         }
     }
 
@@ -619,6 +722,49 @@ fn structured_evidence(pending: PendingRequest, agent: Option<Agent>) -> Evidenc
     }
 }
 
+/// Structured evidence for a turn the Hub saw end in an error: the error's
+/// class only. A rate limit is a rate limit with no known reset (manual
+/// action); any other failed turn means the agent stopped trying, which the
+/// contract calls retries exhausted.
+pub(crate) fn turn_error_evidence(class: TurnErrorClass, agent: Option<Agent>) -> Evidence {
+    let (category, kind) = match class {
+        TurnErrorClass::RateLimit => (AttentionCategory::RateLimited, AttentionKind::RateLimit),
+        TurnErrorClass::Billing | TurnErrorClass::Api | TurnErrorClass::Unclassified => (
+            AttentionCategory::ConnectionProblem,
+            AttentionKind::RetriesExhausted,
+        ),
+    };
+    Evidence {
+        source: AttentionSource::Structured,
+        key: TURN_ERROR_KEY.to_owned(),
+        category,
+        kind,
+        retry_at: None,
+        rule: None,
+        request_kind: Some(class.code().to_owned()),
+        agent,
+        screen_hash: None,
+    }
+}
+
+/// A hash of the screen without the agent's own status rows, so that a
+/// spinner, an elapsed-time counter or a retry countdown never counts as
+/// progress. Like [`screen_hash`], it names the screen without carrying it.
+pub(crate) fn progress_hash(agent: Agent, screen: &Screen<'_>) -> String {
+    let mut digest = sha2::Sha256::new();
+    digest.update(b"latch-watchdog-progress/v1\0");
+    digest.update([u8::from(screen.alternate_screen())]);
+    for row in screen.rows() {
+        if rules::is_status_row(agent, row) {
+            digest.update(b"\x01");
+        } else {
+            digest.update(row.as_bytes());
+        }
+        digest.update(b"\n");
+    }
+    crate::hex::encode(&digest.finalize()[..8])
+}
+
 /// A short, stable name for one screen: never the text itself.
 pub(crate) fn screen_hash(text: &str, alternate_screen: bool) -> String {
     let mut digest = sha2::Sha256::new();
@@ -649,6 +795,62 @@ mod tests {
         assert_eq!(
             request_attention(None),
             (AttentionCategory::NeedsInput, AttentionKind::Unknown)
+        );
+    }
+
+    #[test]
+    fn a_status_row_redraw_is_not_progress_and_other_output_is() {
+        let screen = |rows: &[&'static str]| Screen::new(rows.iter().copied(), true);
+        let claude = |status: &'static str, line: &'static str| {
+            progress_hash(
+                Agent::ClaudeCode,
+                &screen(&["❯ make the build pass", "", line, "", status, "", "────"]),
+            )
+        };
+        let a = claude("✻ Thinking… (1s · esc to interrupt)", "● Reading files");
+        let b = claude(
+            "✶ Pondering… (9s · ↓ 300 tokens · esc to interrupt)",
+            "● Reading files",
+        );
+        let c = claude(
+            "✶ Pondering… (9s · esc to interrupt)",
+            "● Writing src/lib.rs",
+        );
+        assert_eq!(a, b, "a spinner and token counter are not progress");
+        assert_ne!(b, c, "new transcript output is progress");
+
+        let codex = |status: &'static str, line: &'static str| {
+            progress_hash(
+                Agent::Codex,
+                &screen(&["› run the tests", "", line, status, "", "› Ask Codex"]),
+            )
+        };
+        let a = codex("• Working (1s • esc to interrupt)", "• Ran cargo test");
+        let b = codex("◦ Working (14s • esc to interrupt)", "• Ran cargo test");
+        let c = codex("◦ Working (14s • esc to interrupt)", "• Edited src/lib.rs");
+        assert_eq!(a, b);
+        assert_ne!(b, c);
+        assert_eq!(a.len(), 16);
+        assert!(!a.contains("Ran"));
+    }
+
+    #[test]
+    fn a_turn_error_is_evidence_of_its_class_only() {
+        let evidence = turn_error_evidence(TurnErrorClass::Api, Some(Agent::ClaudeCode));
+        assert_eq!(evidence.source, AttentionSource::Structured);
+        assert_eq!(evidence.key, TURN_ERROR_KEY);
+        assert_eq!(evidence.category, AttentionCategory::ConnectionProblem);
+        assert_eq!(evidence.kind, AttentionKind::RetriesExhausted);
+        assert_eq!(evidence.request_kind.as_deref(), Some("api_error"));
+        let limit = turn_error_evidence(TurnErrorClass::RateLimit, None);
+        assert_eq!(limit.category, AttentionCategory::RateLimited);
+        assert_eq!(limit.kind, AttentionKind::RateLimit);
+        assert_eq!(limit.retry_at, None, "no reset time: manual action");
+        // Every field is a code, a key or a class: nothing the agent wrote.
+        let json = serde_json::to_string(&evidence).unwrap();
+        assert_eq!(
+            json,
+            r#"{"source":"structured","key":"turn_error","category":"connection_problem","kind":"retries_exhausted","request_kind":"api_error","agent":"claude"}"#
         );
     }
 

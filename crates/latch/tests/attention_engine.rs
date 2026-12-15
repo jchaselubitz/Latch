@@ -29,8 +29,8 @@ use latch::attention::{
 use latch::session::paths::LatchHome;
 use latch::watchdog::rules::Agent;
 use latch::watchdog::{
-    AgentPhase, ClearReason, Evidence, RetryInstant, SessionCoverage, SessionView, UnwatchReason,
-    WatchChange, WatchEvent,
+    AgentPhase, ClearReason, Evidence, ProgressSignal, RetryInstant, SessionCoverage, SessionView,
+    UnwatchReason, WatchChange, WatchEvent,
 };
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -395,6 +395,15 @@ fn run_timeline(name: &str, timeline: &Value) -> Harness {
             Some(WatchChange::Exited {
                 status: spec["status"].as_i64().map(|status| status as i32),
                 signal: spec["signal"].as_i64().map(|signal| signal as i32),
+            })
+        } else if let Some(value) = step.get("progress") {
+            Some(WatchChange::Progress {
+                signal: match value.as_str().unwrap() {
+                    "screen" => ProgressSignal::Screen,
+                    "transcript" => ProgressSignal::Transcript,
+                    "foreground_command" => ProgressSignal::ForegroundCommand,
+                    other => panic!("progress signal {other}"),
+                },
             })
         } else if step.get("stopRequested").is_some() {
             Some(WatchChange::StopRequested)

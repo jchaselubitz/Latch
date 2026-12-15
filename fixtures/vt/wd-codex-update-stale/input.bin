@@ -1,0 +1,16 @@
+[H[2J
+  Update available · 0.177.3 → 0.177.4
+  Release notes: https://example.invalid/codex/releases/0.177.4
+
+[38;5;153m› 1. Update now (runs `brew upgrade --cask codex`)[0m
+  2. Skip
+  3. Skip until next version
+
+  enter continue · esc skip
+
+• Ran touch build/marker
+  └ (no output)
+
+› Ask Codex to do anything
+
+  100% context left · ? for shortcuts[?25h

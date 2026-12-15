@@ -195,14 +195,14 @@ def claude_rate_limit_result():
     ]
 
 
-def claude_retry():
+def claude_retry(attempt="3/10"):
     return [
         "❯ run the tests",
         "",
         "● I'll run the test suite.",
         "",
         "✶ Pondering… (12s · esc to interrupt)",
-        "  ⎿  API Error (Connection error.) · Retrying in 4 seconds… (attempt 3/10)",
+        "  ⎿  API Error (Connection error.) · Retrying in 4 seconds… (attempt %s)" % attempt,
     ]
 
 
@@ -216,6 +216,36 @@ def codex_trust(cols):
     )
     rows += ["", "› 1. Yes, continue", "  2. No, quit", "", "  Press enter to continue"]
     return rows
+
+
+def codex_trust_folder_access(cols):
+    """The 0.177.3 dialog, as captured in codex-trust-prompt-no-update-check."""
+    rows = ["", "  Folder access", "  /home/user/project", ""]
+    rows += wrap(
+        "Trust this folder? Codex can read, edit, and run files here, subject to your "
+        "permission settings. Folder settings can run code automatically, even without a "
+        "model request. Continue only if you trust these files. Your trust decision will be saved.",
+        cols,
+        indent="  ",
+    )
+    rows += ["", "› 1. Trust and continue", "  2. Back to Agent Command Center", "",
+             "  enter continue · esc back · ⌃c quit"]
+    return rows
+
+
+def codex_update(cols):
+    """The 0.177.3 update prompt, as captured in codex-update-prompt."""
+    return [
+        "",
+        "  Update available · 0.177.3 → 0.177.4",
+        "  Release notes: https://example.invalid/codex/releases/0.177.4",
+        "",
+        "› 1. Update now (runs `brew upgrade --cask codex`)",
+        "  2. Skip",
+        "  3. Skip until next version",
+        "",
+        "  enter continue · esc skip",
+    ]
 
 
 def codex_sign_in(cols):
@@ -261,13 +291,18 @@ def codex_rate_limit(cols, at_clock=False):
     return ["› fix the failing test", ""] + wrap(text, cols, indent="■ ", hanging="  ")
 
 
-def codex_retry(cols):
+def codex_retry(cols, count="2/5"):
     return [
         "› run the tests",
         "",
-        "• Reconnecting... 2/5 (12s • esc to interrupt)",
+        "• Reconnecting... %s (12s • esc to interrupt)" % count,
         "  └ stream disconnected before completion: error sending request",
     ]
+
+
+def codex_gave_up(cols):
+    text = "stream disconnected before completion: exceeded retry limit, last status: 503 Service Unavailable"
+    return ["› run the tests", ""] + wrap(text, cols, indent="■ ", hanging="  ")
 
 
 # --- Screens ------------------------------------------------------------------
@@ -369,6 +404,15 @@ def trailing_primary(prompt_rows):
     return screen
 
 
+def full_alternate(prompt_rows):
+    """A full-screen view on the alternate screen, drawn from the top."""
+
+    def screen(cols, height):
+        return Screen(prompt_rows(cols)[:height], alt=True)
+
+    return screen
+
+
 def codex_history(history):
     def screen(cols, height):
         return Screen(codex_tui(cols, history(cols))[-height:])
@@ -388,7 +432,12 @@ def codex_bottom(dialog):
 
 
 # Rules whose current version is not 1; keep in step with crates/latch/src/watchdog/rules.
-RULE_VERSIONS = {"claude.workspace_trust": 2}
+RULE_VERSIONS = {
+    "claude.workspace_trust": 2,
+    "claude.api_retry": 2,
+    "codex.project_trust": 2,
+    "codex.stream_retry": 2,
+}
 
 
 def expect(rule_id, category, kind, retry_at=None):
@@ -466,6 +515,14 @@ RULES = {
         expect("codex.project_trust", "needs_input", "workspace_trust"),
         "Trust prompt wording not captured.",
     ),
+    "codex.update_prompt": (
+        "codex",
+        "update",
+        full_alternate(codex_update),
+        codex_update,
+        expect("codex.update_prompt", "needs_input", "choice"),
+        "Update prompt wording and layout from the captured codex-update-prompt case (0.177.3).",
+    ),
     "codex.sign_in": (
         "codex",
         "sign-in",
@@ -506,7 +563,7 @@ RULES = {
 }
 
 # Captured positives at 100x30 already cover these; no synthetic twin needed.
-CAPTURED_POSITIVE_SIZES = {"claude.login_required": (100, 30)}
+CAPTURED_POSITIVE_SIZES = {"claude.login_required": (100, 30), "codex.update_prompt": (100, 30)}
 
 
 def cases():
@@ -551,6 +608,35 @@ def cases():
                       {"type": "clock_time", "hour": 23, "minute": 30}),
         signature=True, modeled_on=CLAUDE_MODEL + ". Limit result wording not captured.",
         description="The limit result row above an idle composer, reset time without a zone.",
+    )
+    out["wd-codex-trust-folder-access-80x24"] = dict(
+        agent="codex", rule="codex.project_trust", variant="positive", size=(80, 24),
+        screen=full_alternate(codex_trust_folder_access),
+        expect=expect("codex.project_trust", "needs_input", "workspace_trust"), signature=True,
+        modeled_on=CODEX_MODEL + ". Wording and layout from the captured codex-trust-prompt-no-update-check case (0.177.3).",
+        description="The 0.177.3 folder-trust dialog (@2 wording) on the alternate screen at 80x24.",
+    )
+    unverified = " Final-attempt and give-up wording not captured: unverified against a real agent."
+    out["wd-claude-api-retry-final-100x30"] = dict(
+        agent="claude", rule="claude.api_retry", variant="positive", size=(100, 30),
+        screen=claude_result(lambda: claude_retry("10/10")),
+        expect=expect("claude.api_retry", "connection_problem", "retries_exhausted"), signature=True,
+        modeled_on=CLAUDE_MODEL + "." + unverified,
+        description="The retry countdown on its final attempt (10/10): retries exhausted.",
+    )
+    out["wd-codex-stream-retry-final-100x30"] = dict(
+        agent="codex", rule="codex.stream_retry", variant="positive", size=(100, 30),
+        screen=codex_history(lambda cols: codex_retry(cols, "5/5")),
+        expect=expect("codex.stream_retry", "connection_problem", "retries_exhausted"), signature=True,
+        modeled_on=CODEX_MODEL + "." + unverified,
+        description="The reconnecting status on its final attempt (5/5): retries exhausted.",
+    )
+    out["wd-codex-stream-retry-gave-up-80x24"] = dict(
+        agent="codex", rule="codex.stream_retry", variant="positive", size=(80, 24),
+        screen=codex_history(codex_gave_up),
+        expect=expect("codex.stream_retry", "connection_problem", "retries_exhausted"), signature=True,
+        modeled_on=CODEX_MODEL + "." + unverified,
+        description="The error cell Codex prints when it stops retrying a stream, wrapped at 80 columns.",
     )
     out["wd-codex-rate-limit-clock-200x50"] = dict(
         agent="codex", rule="codex.rate_limit", variant="positive", size=(200, 50),
