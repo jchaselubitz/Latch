@@ -204,6 +204,8 @@ phone-held message and then granted Interact. The old draft and held text
 stayed cleared, and a fresh ready snapshot triggered no send. A separate
 store test kept eligible phone-held text through busy, pending approval,
 and transport reconnect, then sent it once when the connection was ready.
-All 36 focused Swift tests passed. These checks cover app state and adapter
-decisions using test connections. Full on-device and accessibility playback
-remain separate from that result.
+All 36 focused Swift tests passed. The full Swift package suite then passed
+564 tests, with one opt-in benchmark skipped. These checks cover app state and
+adapter decisions using test connections. The final iOS Simulator build retry
+ran out of disk while compiling ChatKit. Full on-device and accessibility
+playback remain unverified.
