@@ -82,6 +82,7 @@ extension AppModel {
             .filter { $0.status == .open }
             .sorted(by: AttentionIncident.inboxOrder)
         attentionUnwatchedCount = list.capacity.dropped
+        attentionHealth = list.health
         attentionLoaded = true
         attentionStale = false
         attentionError = nil
@@ -183,6 +184,7 @@ extension AppModel {
         attentionIncidents = []
         attentionPreferences = nil
         attentionUnwatchedCount = 0
+        attentionHealth = nil
         attentionCursor = nil
         attentionLoaded = false
         attentionStale = false
