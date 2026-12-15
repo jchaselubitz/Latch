@@ -729,7 +729,11 @@ fn wait_foreground(
 #[test]
 fn stat_reports_the_session_leader_in_the_foreground() {
     let daemon = Daemon::spawn("sleep 30");
-    let stat = client::stat(&daemon.socket).unwrap();
+    // Right after the start the child has not taken the terminal yet, and
+    // the foreground group can be absent or not its own.
+    let stat = wait_foreground(&daemon, "the session leader", |foreground, _| {
+        foreground.is_some_and(|f| f.is_leader)
+    });
     let foreground = stat
         .foreground
         .expect("a running session reports foreground");
