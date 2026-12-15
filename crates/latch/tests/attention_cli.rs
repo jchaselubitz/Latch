@@ -148,6 +148,52 @@ impl Harness {
         self.temp.path().join(name)
     }
 
+    /// A plain shell that paints the trust prompt and then sleeps: nothing
+    /// in its identity says it is an agent.
+    fn create_shell(&self) -> String {
+        let fixture = repo_root().join("fixtures/vt/claude-code-trust-prompt/input.bin");
+        let manifest = json!({
+            "format_version": 1,
+            "launch": {
+                "argv": ["/bin/sh", "-c", format!("cat '{}'; exec sleep 600", fixture.display())],
+                "cwd": self.temp.path(),
+                "env": {},
+                "inherit_env": true,
+                "size": {"cols": 100, "rows": 30},
+            },
+            "display": {"name": "plainshell", "source": {"kind": "test"}}
+        });
+        let mut child = self
+            .command()
+            .args(["create", "--manifest-file", "-", "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &manifest).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_ok(&output);
+        let created: Value = serde_json::from_slice(&output.stdout).unwrap();
+        created["session"]["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Stops the headless owner, clears the incident store with no owner
+    /// running (the command takes the lock itself), and lets that command
+    /// start a fresh owner. A blocker the new owner still sees opens again.
+    fn restart_owner_and_clear(&self) {
+        let pid = self.marker_pid().expect("an owner is running");
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        wait_until(
+            || !self.owner_running(),
+            "the owner stops",
+            Duration::from_secs(10),
+        );
+        let (code, cleared) = self.run(&["clear", "--all", "--yes", "--json"]);
+        assert_eq!(code, 0, "{cleared}");
+        assert!(self.list()["incidents"].as_array().unwrap().is_empty());
+    }
+
     fn create(&self) -> String {
         let bin = self.path("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -794,4 +840,96 @@ fn the_command_check_respects_mode_off_and_needs_a_running_session() {
         "the check did not start an owner",
         Duration::from_secs(10),
     );
+}
+
+#[test]
+fn an_explicit_watch_survives_an_owner_restart() {
+    let _serial = serial();
+    let harness = Harness::new(true);
+    let session = harness.create_shell();
+    wait_until(
+        || harness.owner_running(),
+        "create starts an owner",
+        Duration::from_secs(10),
+    );
+    thread::sleep(Duration::from_secs(4));
+    assert!(
+        harness.list()["incidents"].as_array().unwrap().is_empty(),
+        "a plain shell is not read as an agent"
+    );
+    let (code, set) = harness.run(&["watch-session", &session, "--agent", "claude", "--json"]);
+    assert_eq!(code, 0, "{set}");
+    harness.wait_incident();
+
+    harness.restart_owner_and_clear();
+    let reopened = harness.wait_incident();
+    assert_eq!(reopened["sessionRef"], session);
+    let (_, prefs) = harness.run(&["prefs", "get", "--json"]);
+    assert_eq!(prefs["explicitWatches"][0]["sessionRef"], session);
+}
+
+#[test]
+fn a_muted_session_stays_muted_across_an_owner_restart() {
+    let _serial = serial();
+    let harness = Harness::new(true);
+    let session = harness.create();
+    let first = harness.wait_incident();
+    assert_eq!(first["muted"], false);
+    let (code, muted) = harness.run(&["mute", &session, "--json"]);
+    assert_eq!(code, 0, "{muted}");
+    assert_eq!(harness.list()["incidents"][0]["muted"], true);
+
+    harness.restart_owner_and_clear();
+    let reopened = harness.wait_incident();
+    assert_eq!(reopened["sessionRef"], session);
+    assert_eq!(reopened["muted"], true, "{reopened}");
+    let (_, prefs) = harness.run(&["prefs", "get", "--json"]);
+    assert_eq!(prefs["mutedSessions"][0], session);
+}
+
+#[test]
+fn an_mcp_destination_keeps_the_filters_it_is_created_with_and_refuses_a_url() {
+    let _serial = serial();
+    let harness = Harness::new(true);
+    let (code, created) = harness.run(&[
+        "destinations",
+        "add",
+        "--kind",
+        "mcp",
+        "--observe",
+        "--all-sessions",
+        "--category",
+        "needs_input",
+        "--urgency",
+        "action_required",
+        "--event-type",
+        "opened",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{created}");
+    let filters = &created["destination"]["filters"];
+    assert_eq!(filters["categories"], json!(["needs_input"]));
+    assert_eq!(filters["urgencies"], json!(["action_required"]));
+    assert_eq!(filters["eventTypes"], json!(["opened"]));
+
+    for extra in [
+        &["--url", "https://example.invalid/hook"][..],
+        &["--allow-local-testing"][..],
+    ] {
+        let mut args = vec![
+            "destinations",
+            "add",
+            "--kind",
+            "mcp",
+            "--observe",
+            "--all-sessions",
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        let (code, error) = harness.run(&args);
+        assert_eq!(code, 1, "{error}");
+        assert_eq!(error["error"]["code"], "invalid_request", "{error}");
+    }
+    let (_, list) = harness.run(&["destinations", "list", "--json"]);
+    assert_eq!(list["destinations"].as_array().unwrap().len(), 1);
 }

@@ -61,20 +61,26 @@ pub const DEFAULT_URGENCIES: [AttentionUrgency; 2] =
 pub const DEFAULT_EVENT_TYPES: [AttentionEventType; 2] =
     [AttentionEventType::Opened, AttentionEventType::Resolved];
 
-/// Fills a destination's empty event filters with the defaults above.
-/// Returns whether anything changed. Filters a person set are kept.
+/// Fills each of a destination's empty event filter lists with its default
+/// above. Returns whether anything changed. A list a person set (for
+/// example with `--category` when the destination was created) is kept, and
+/// the lists they left out get the defaults.
 pub fn fill_default_filters(destination: &mut AttentionDestination) -> bool {
     let filters = &mut destination.filters;
-    if !filters.categories.is_empty()
-        || !filters.urgencies.is_empty()
-        || !filters.event_types.is_empty()
-    {
-        return false;
+    let mut changed = false;
+    if filters.categories.is_empty() {
+        filters.categories = DEFAULT_CATEGORIES.to_vec();
+        changed = true;
     }
-    filters.categories = DEFAULT_CATEGORIES.to_vec();
-    filters.urgencies = DEFAULT_URGENCIES.to_vec();
-    filters.event_types = DEFAULT_EVENT_TYPES.to_vec();
-    true
+    if filters.urgencies.is_empty() {
+        filters.urgencies = DEFAULT_URGENCIES.to_vec();
+        changed = true;
+    }
+    if filters.event_types.is_empty() {
+        filters.event_types = DEFAULT_EVENT_TYPES.to_vec();
+        changed = true;
+    }
+    changed
 }
 
 /// The destination as one subscription sees it: its `session_ref`
@@ -263,6 +269,46 @@ pub async fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_fill_only_the_lists_a_person_left_empty() {
+        use crate::attention::contract::{
+            AttentionCategory, AttentionDestinationFilters, AttentionDestinationKind,
+            AttentionDestinationState, AttentionGrants,
+        };
+        let mut destination = AttentionDestination {
+            destination_id: "dst_a".to_owned(),
+            kind: AttentionDestinationKind::McpEvents,
+            filters: AttentionDestinationFilters {
+                all_sessions: true,
+                sessions: Vec::new(),
+                categories: vec![AttentionCategory::NeedsInput],
+                urgencies: Vec::new(),
+                event_types: Vec::new(),
+            },
+            grants: AttentionGrants {
+                observe_incidents: true,
+                inspect_terminal: false,
+                manage_incidents: false,
+                control_session: false,
+            },
+            state: AttentionDestinationState::Active,
+            last_delivery: None,
+            failure_count: 0,
+        };
+        assert!(fill_default_filters(&mut destination));
+        assert_eq!(
+            destination.filters.categories,
+            vec![AttentionCategory::NeedsInput],
+            "a list a person set is kept"
+        );
+        assert_eq!(destination.filters.urgencies, DEFAULT_URGENCIES.to_vec());
+        assert_eq!(
+            destination.filters.event_types,
+            DEFAULT_EVENT_TYPES.to_vec()
+        );
+        assert!(!fill_default_filters(&mut destination), "nothing left");
+    }
 
     #[test]
     fn ids_are_deterministic_and_secrets_are_checked() {

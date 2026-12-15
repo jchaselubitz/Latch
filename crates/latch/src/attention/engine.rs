@@ -69,6 +69,11 @@ const TURN_LOST_WINDOW_MS: u64 = 5_000;
 
 /// Destinations held at once (plan §8).
 pub const MAX_DESTINATIONS: usize = 16;
+/// Revoked destination records kept readable for history. Revoked records
+/// do not count toward [`MAX_DESTINATIONS`]; once more than this many are
+/// held, the one revoked longest ago is dropped, so the store stays
+/// bounded. A re-put of a revoked id counts as a new revocation.
+pub const MAX_REVOKED_DESTINATIONS: usize = 16;
 /// Events a reader may fall behind on the live event channel.
 pub const EVENT_CHANNEL_CAPACITY: usize = 1024;
 /// Default page size of [`Engine::events_after`].
@@ -1837,16 +1842,54 @@ impl Engine {
         if destination.grants.inspect_terminal || destination.grants.control_session {
             return Err(EngineError::Invalid("grants"));
         }
+        use super::contract::AttentionDestinationState::Revoked;
         let destinations = &mut self.store.state.destinations;
-        match destinations
+        let position = destinations
             .iter()
-            .position(|known| known.destination_id == destination.destination_id)
-        {
-            Some(index) => destinations[index] = destination.clone(),
-            None if destinations.len() >= MAX_DESTINATIONS => {
-                return Err(EngineError::TooManyDestinations)
+            .position(|known| known.destination_id == destination.destination_id);
+        // Revoked records are history and do not hold a slot. A record that
+        // is not revoked takes one unless it already has one.
+        let holds_slot = position.is_some_and(|index| destinations[index].state != Revoked);
+        if destination.state != Revoked && !holds_slot {
+            let active = destinations
+                .iter()
+                .filter(|known| known.state != Revoked)
+                .count();
+            if active >= MAX_DESTINATIONS {
+                return Err(EngineError::TooManyDestinations);
             }
+        }
+        let newly_revoked = destination.state == Revoked
+            && !position.is_some_and(|i| destinations[i].state == Revoked);
+        match position {
+            Some(index) if newly_revoked => {
+                // Kept in revocation order, so the oldest revoked is first.
+                destinations.remove(index);
+                destinations.push(destination.clone());
+            }
+            Some(index) => destinations[index] = destination.clone(),
             None => destinations.push(destination.clone()),
+        }
+        // Bound the history: drop the revoked records revoked longest ago.
+        let mut excess = destinations
+            .iter()
+            .filter(|known| known.state == Revoked)
+            .count()
+            .saturating_sub(MAX_REVOKED_DESTINATIONS);
+        let mut dropped = Vec::new();
+        if excess > 0 {
+            destinations.retain(|known| {
+                if excess > 0 && known.state == Revoked {
+                    excess -= 1;
+                    dropped.push(known.destination_id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        for id in dropped {
+            self.store.remove_outbox(&id)?;
         }
         if destination.state == super::contract::AttentionDestinationState::Revoked {
             self.store.remove_outbox(&destination.destination_id)?;

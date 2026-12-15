@@ -106,7 +106,7 @@ latch attention prefs set [--mute-category C] [--unmute-category C] [--stall on|
 latch attention watch-session SESSION --agent claude|codex   # or --off
 latch attention clear (--history | --all) [--yes]
 latch attention destinations list | show ID | test ID | pause ID | resume ID | revoke ID
-latch attention destinations add --kind mcp [--observe] [--manage] (--all-sessions | --session SESSION...)
+latch attention destinations add --kind mcp [--observe] [--manage] (--all-sessions | --session SESSION...) [--category C]... [--urgency U]... [--event-type T]...
 latch attention destinations add --kind webhook --url URL [--allow-local-testing] --observe (--all-sessions | --session SESSION...) [--category C]... [--urgency U]... [--event-type T]...
 latch attention destinations add --kind local_stream --observe (--all-sessions | --session SESSION...) [--category C]... [--urgency U]... [--event-type T]...
 latch attention watch --destination ID [--timeout SECONDS]   # read a local stream
@@ -114,7 +114,12 @@ latch mcp --destination ID                # MCP server on stdio for an assistant
 ```
 
 `destinations add --kind mcp` creates the record an MCP client acts as and
-prints its bearer token once. `latch mcp` and the loopback MCP endpoint
+prints its bearer token once. `--category`, `--urgency` and `--event-type`
+(repeatable) set the events the destination receives; a list left out gets the
+default (every category, `action_required` and `advisory`, `opened` and
+`resolved`) when the assistant first subscribes, and a list given is kept. An
+MCP destination has no URL of its own, so `--url` and `--allow-local-testing`
+are refused with `invalid_request`. `latch mcp` and the loopback MCP endpoint
 (`attention.mcp_http_port`) are described in
 [Attention for assistants](INTEGRATIONS.md#attention-for-assistants-mcp).
 `destinations add --kind webhook` and `--kind local_stream` create
@@ -140,6 +145,10 @@ it. For a webhook or MCP destination `show` lists the four delivery stages
 separately: "accepted by transport" is the only one Latch can confirm; "in the
 intended chat", "turn started" and "person notified" are shown as not
 observable by Latch, with a link to the guide for checking them by hand.
+
+At most 16 destinations that are not revoked exist at once. A revoked record
+stays readable in `list` and `show` but holds no slot; the 16 most recently
+revoked are kept and older revoked records are dropped.
 
 Under `--json`, `add` prints `latch.attention.destination-created/1`
 (`destination`, and `token` for an MCP client, or `secret` and `endpoint` for a

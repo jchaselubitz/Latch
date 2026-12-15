@@ -205,7 +205,11 @@ sub_… active, refresh due before …, callback host connectors.api.openai.com`
 - Default events for a destination created with `--kind mcp`: every
   category, urgencies `action_required` and `advisory`, and only `opened` and
   `resolved` (filled in at the first subscribe). `updated` and `acknowledged`
-  are left out so the dot is not woken for bookkeeping.
+  are left out so the dot is not woken for bookkeeping. `--category`,
+  `--urgency` and `--event-type` choose the events instead: a list given is
+  stored and kept, and only a list left out gets its default at the first
+  subscribe. `--url` and `--allow-local-testing` are refused with
+  `invalid_request`: an MCP destination has no URL of its own.
 - The signing secret is stored only in
   `~/.latch/attention/delivery/<dst>.mcp-events.json` (directory `0700`, file
   `0600`) while the subscription is live; it is never printed, logged or
