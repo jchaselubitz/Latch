@@ -144,6 +144,14 @@ public final class AppModel {
     /// Sessions the Mac could not watch because it reached its limit.
     public internal(set) var attentionUnwatchedCount = 0
 
+    /// What the Mac's watchdog reported about itself. Nil from a Mac that
+    /// predates the report, which says nothing rather than all-clear.
+    public internal(set) var attentionHealth: AttentionHealth?
+
+    /// Warnings the inbox shows above its rows, empty when the watchdog is
+    /// healthy or silent.
+    public var attentionWarnings: [String] { AttentionText.healthWarnings(attentionHealth) }
+
     /// What to say about the alert or inbox row last opened.
     public internal(set) var attentionNotice: AttentionNotice?
 

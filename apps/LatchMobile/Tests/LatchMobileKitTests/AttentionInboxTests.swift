@@ -21,6 +21,52 @@ final class AttentionInboxTests: XCTestCase {
         StubProtocol.stub(path: Self.incidentPath, body: try Self.fixture("incident-needs-input"))
     }
 
+    // MARK: - Watchdog health
+
+    func testHealthWarningsFollowTheWatchdogReport() {
+        func warnings(_ running: Bool, _ refused: Int) -> [String] {
+            AttentionText.healthWarnings(AttentionHealth(ownerRunning: running, refusedOpen: refused, openLimit: 256))
+        }
+        XCTAssertEqual(warnings(true, 0), [])
+        XCTAssertEqual(AttentionText.healthWarnings(nil), [])
+        XCTAssertEqual(warnings(false, 0), [
+            "No Latch watchdog is running on your Mac: these incidents are as last recorded and new blockers are not being detected."
+        ])
+        XCTAssertEqual(warnings(true, 1), [
+            "1 blocker was not recorded: the limit of 256 open incidents was reached."
+        ])
+        XCTAssertEqual(warnings(true, 3), [
+            "3 blockers were not recorded: the limit of 256 open incidents was reached."
+        ])
+        let both = warnings(false, 2)
+        XCTAssertEqual(both.count, 2)
+        XCTAssertTrue(both[0].hasPrefix("No Latch watchdog"))
+        XCTAssertTrue(both[1].hasPrefix("2 blockers were not recorded"))
+    }
+
+    func testTheModelCarriesHealthFromTheListAndClearsIt() async throws {
+        let base = try Self.fixture("list")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(base.utf8)) as? [String: Any])
+        var withHealth = json
+        withHealth["health"] = ["ownerRunning": false, "refusedOpen": 1, "openLimit": 64]
+        StubProtocol.stub(
+            path: "/v2/attention",
+            body: String(decoding: try JSONSerialization.data(withJSONObject: withHealth), as: UTF8.self)
+        )
+        let model = await linkedModel()
+        XCTAssertEqual(model.attentionWarnings.count, 2)
+
+        var without = json
+        without["health"] = nil
+        StubProtocol.stub(
+            path: "/v2/attention",
+            body: String(decoding: try JSONSerialization.data(withJSONObject: without), as: UTF8.self)
+        )
+        await model.refreshAttention()
+        XCTAssertNil(model.attentionHealth)
+        XCTAssertEqual(model.attentionWarnings, [])
+    }
+
     // MARK: - Reading
 
     func testTheInboxAndRowsComeFromTheExampleDocuments() async throws {

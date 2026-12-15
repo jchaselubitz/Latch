@@ -56,6 +56,21 @@ public enum AttentionText {
         }
     }
 
+    /// Warnings about the watchdog itself, worded like the desktop inbox. A
+    /// Mac that sends no health says nothing. Counts only, no session text.
+    public static func healthWarnings(_ health: AttentionHealth?) -> [String] {
+        guard let health else { return [] }
+        var lines: [String] = []
+        if !health.ownerRunning {
+            lines.append("No Latch watchdog is running on your Mac: these incidents are as last recorded and new blockers are not being detected.")
+        }
+        if health.refusedOpen > 0 {
+            let noun = health.refusedOpen == 1 ? "blocker was" : "blockers were"
+            lines.append("\(health.refusedOpen) \(noun) not recorded: the limit of \(health.openLimit) open incidents was reached.")
+        }
+        return lines
+    }
+
     /// The categories Settings offers a switch for.
     public static let switchableCategories: [AttentionCategory] = [
         .needsInput, .signInRequired, .connectionProblem, .rateLimited, .agentStopped, .possiblyStalled

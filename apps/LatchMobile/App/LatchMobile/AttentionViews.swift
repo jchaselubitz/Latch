@@ -59,7 +59,28 @@ struct AttentionInboxView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { warningBanner }
         .refreshable { await model.refreshAttention() }
+    }
+
+    /// Above the list and its empty state, so no watchdog never reads as
+    /// all-clear. Absent when there is nothing to warn about.
+    @ViewBuilder
+    private var warningBanner: some View {
+        let lines = model.attentionWarnings
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(lines, id: \.self) { line in
+                    Label(line, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("Warning: \(line)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            .background(.bar)
+        }
     }
 
     @ViewBuilder
