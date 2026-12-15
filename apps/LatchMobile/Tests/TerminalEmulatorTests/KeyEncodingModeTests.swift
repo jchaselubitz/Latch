@@ -116,6 +116,11 @@ final class KeyEncodingModeTests: XCTestCase {
     /// not stay lit and read as locked.
     func testControlModifierIsSpentOnOneKeystrokeAndAnnouncesIt() {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        // Exactly what `SwiftTermSurface.init` does. A stock view carries
+        // SwiftTerm's own accessory, and while one is installed SwiftTerm
+        // reads *its* control flag and ignores `view.controlModifier`. The app
+        // drops it for the Latch bar, so this is the configuration under test.
+        view.inputAccessoryView = nil
         let sent = SentBytes()
         let delegate = InputRecorder(sent: sent)
         view.terminalDelegate = delegate
@@ -128,15 +133,19 @@ final class KeyEncodingModeTests: XCTestCase {
         ) { _ in resets += 1 }
         defer { NotificationCenter.default.removeObserver(token) }
 
+        // `insertText` is what the system keyboard calls, and the only path
+        // that applies the modifier; `send(txt:)` is the raw sender below it
+        // and never consults `controlModifier`.
         view.controlModifier = true
-        view.send(txt: "k")
+        view.insertText("k")
         XCTAssertEqual(sent.bytes, [0x0B], "⌃K, not `k`")
         XCTAssertFalse(view.controlModifier, "spent on the one keystroke")
         XCTAssertEqual(resets, 1, "and it says so, so the cap can go out")
 
         sent.bytes = []
-        view.send(txt: "k")
+        view.insertText("k")
         XCTAssertEqual(sent.bytes, Array("k".utf8), "and the next letter is a letter")
+        XCTAssertEqual(resets, 1, "and the reset is announced exactly once")
     }
 #endif
 
