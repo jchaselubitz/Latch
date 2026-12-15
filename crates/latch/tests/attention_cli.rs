@@ -664,7 +664,7 @@ fn a_gateway_that_stops_cleanly_with_sessions_running_hands_the_watch_to_an_owne
         Duration::from_secs(10),
     );
     unsafe { libc::kill(serve_pid as i32, libc::SIGTERM) };
-    harness.children[first].wait().unwrap();
+    assert!(harness.children[first].wait().unwrap().success());
 
     wait_until(
         || {

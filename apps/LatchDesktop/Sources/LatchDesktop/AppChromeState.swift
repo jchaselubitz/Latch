@@ -1,4 +1,6 @@
 import Foundation
+import AppKit
+import LatchUninstallCore
 
 /// App-level chrome that the menu bar label and `.commands` block may observe.
 ///
@@ -27,6 +29,8 @@ final class DesktopRuntime {
     let updates = UpdateController()
     let remoteAccess = RemoteAccessController()
     let attention: AttentionStore
+    // Keep the parent's write end open until the process exits.
+    private var uninstallLifetime: Pipe?
 
     init() {
         let store = SessionStore()
@@ -44,5 +48,41 @@ final class DesktopRuntime {
                 return (client!, capabilities.capabilities.extensions.contains("attention"))
             }
         )
+    }
+
+    func beginUninstall(executable: URL, options: UninstallOptions) throws {
+        guard uninstallLifetime == nil else { return }
+        guard !updates.isInstalling else {
+            throw UninstallHandoffError.updateInstalling
+        }
+        guard store.activeCLIPath == executable.path else {
+            throw UninstallHandoffError.selectionChanged
+        }
+        let app = DesktopAppLocation(Bundle.main.bundleURL)
+        guard app.isAppBundle, FileManager.default.isExecutableFile(atPath: app.helperURL.path) else {
+            throw DesktopUninstall.Failure.missingHelper
+        }
+        let lifetime = Pipe()
+        let helper = Process()
+        helper.executableURL = app.helperURL
+        helper.arguments = ["--desktop-handoff", executable.path, app.url.path]
+            + (options.keepData ? ["--keep-data"] : [])
+            + (options.stopSessions ? ["--stop-sessions"] : [])
+        helper.standardInput = lifetime
+        try helper.run()
+        uninstallLifetime = lifetime
+        RemoteAccessController.terminateHelpers()
+        NSApp.terminate(nil)
+    }
+}
+
+private enum UninstallHandoffError: LocalizedError {
+    case updateInstalling, selectionChanged
+
+    var errorDescription: String? {
+        switch self {
+        case .updateInstalling: return "Latch is installing an update. Open Uninstall Latch again after the update finishes."
+        case .selectionChanged: return "The selected CLI changed. Preview the new selection before uninstalling."
+        }
     }
 }

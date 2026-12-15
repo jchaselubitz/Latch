@@ -113,7 +113,6 @@ pub fn create_session(options: CreateOptions) -> anyhow::Result<CreateOutcome> {
 /// refusal there would only make remote creation fail whenever `latch serve`
 /// happened to be started from inside a session.
 pub fn create_session_detached(options: CreateOptions) -> anyhow::Result<CreateOutcome> {
-    options.home.ensure()?;
     let mut manifest = options.manifest;
     sanitize_display_metadata(&mut manifest.display);
     let result = engine::create(CreateRequest {
@@ -367,6 +366,7 @@ fn create_remote_session_with(
     resolve: impl FnOnce(SessionAgent) -> Option<PathBuf>,
     launch: impl FnOnce(CreateOptions) -> anyhow::Result<CreateOutcome>,
 ) -> Result<RemoteSessionOutcome, RemoteSessionError> {
+    let _gate = crate::session::lifecycle::creation_guard_or_init(&request.home).map_err(failed)?;
     request.home.ensure().map_err(failed)?;
     // Held from the lookup through durable metadata creation, so two
     // concurrent requests carrying one request id — or a retry after a lost
@@ -895,6 +895,8 @@ fn create_local_session_with(
     }
     // Ids are compared as stored: one spelling per id.
     let request_id = request_id.to_ascii_lowercase();
+    let _gate = crate::session::lifecycle::creation_guard_or_init(&home)
+        .map_err(|error| LocalCreateError::Failed(error.into()))?;
     home.ensure()
         .map_err(|error| LocalCreateError::Failed(error.into()))?;
     // The same lock the phone path holds, from the lookup through durable

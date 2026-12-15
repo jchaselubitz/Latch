@@ -38,13 +38,14 @@ final class LatchChatQueueTests: XCTestCase {
         phase: String = "working",
         canSend: Bool = true,
         withdraw: OperationAvailability? = OperationAvailability(enabled: true, reason: nil),
-        turn: String? = "turn-1"
+        turn: String? = "turn-1",
+        pendingRequest: String? = nil
     ) -> ConversationState {
         var state = ConversationState(
             phase: phase,
             sendMessage: OperationAvailability(enabled: canSend, reason: canSend ? nil : "agent is working"),
             resolveRequest: OperationAvailability(enabled: false, reason: nil),
-            pendingRequest: nil,
+            pendingRequest: pendingRequest,
             connector: ConnectorIdentity(id: "test", version: "1")
         )
         state.withdrawMessage = withdraw
@@ -97,6 +98,121 @@ final class LatchChatQueueTests: XCTestCase {
         guard case .composer(let composer) = snapshot.footer else { throw CocoaError(.coderInvalidValue) }
         return composer
     }
+
+    #if LATCH_CHATKIT_MESSAGE_ACTIONS
+    func testUseAsDraftReusesTheExactPromptWithoutDispatching() throws {
+        let prompt = "Earlier prompt\n"
+        let store = try store([user("prompt", prompt, .observed, ordinal: 1)], state: state())
+        let adapter = LatchChatAdapter(store: store)
+        let reuse = ChatIntent.useAsDraft(messageID: "prompt", text: prompt)
+        XCTAssertEqual(adapter.snapshot.messageActions.useAsDraft, .enabled)
+
+        for (draft, expected) in [("", prompt), (" \n ", prompt), ("My draft", "My draft\n\n" + prompt)] {
+            store.draft = draft
+            XCTAssertEqual(adapter.perform(reuse), .performed)
+            XCTAssertEqual(store.draft, expected)
+        }
+        XCTAssertTrue(store.waitingMessages.isEmpty)
+        XCTAssertTrue(store.operations.isEmpty)
+        XCTAssertTrue(dispatched.isEmpty)
+    }
+
+    func testUseAsDraftRefusesInvalidTargetsAndLostWriteAccess() throws {
+        let reply = ConversationItem(id: "reply", ordinal: 2, createdAt: "now",
+                                     kind: .message(role: "assistant", text: "Earlier prompt", status: .observed))
+        let command = "<bash-input>pwd</bash-input>"
+        let store = try store([
+            user("prompt", "Earlier prompt", .observed, ordinal: 1), reply,
+            user("command", command, .observed, ordinal: 3),
+            user("waiting", "Earlier prompt", .queued, ordinal: 4)
+        ], state: state())
+        let adapter = LatchChatAdapter(store: store)
+        store.draft = "My draft"
+        for (id, text) in [("missing", "Earlier prompt"), ("reply", "Earlier prompt"),
+                           ("prompt", "Previous wording"), ("command", command), ("waiting", "Earlier prompt")] {
+            XCTAssertEqual(adapter.perform(.useAsDraft(messageID: id, text: text)), .refused, id)
+            XCTAssertEqual(store.draft, "My draft", id)
+        }
+
+        let reuse = ChatIntent.useAsDraft(messageID: "prompt", text: "Earlier prompt")
+        let notice = ChatNotice(id: "read-only", kind: .unavailable, title: "Read only")
+        let reader = LatchChatAdapter(store: store, host: LatchChatHost(readOnly: notice))
+        XCTAssertEqual(reader.snapshot.messageActions.useAsDraft, .absent)
+        XCTAssertEqual(reader.perform(reuse), .refused)
+        store.isWritable = false
+        XCTAssertEqual(adapter.snapshot.messageActions.useAsDraft, .absent)
+        XCTAssertEqual(adapter.perform(reuse), .refused)
+        XCTAssertEqual(store.draft, "My draft")
+        XCTAssertEqual(store.waitingMessages.map(\.id), ["waiting"])
+        XCTAssertTrue(store.operations.isEmpty)
+        XCTAssertTrue(dispatched.isEmpty)
+    }
+
+    func testUseAsDraftRefusesCurrentDraftConflictsWithReasons() throws {
+        let store = try store([user("prompt", "Earlier prompt", .observed, ordinal: 1)], state: state())
+        let adapter = LatchChatAdapter(store: store)
+        let reuse = ChatIntent.useAsDraft(messageID: "prompt", text: "Earlier prompt")
+        store.draft = "My draft"
+        var quote = LatchChatQuoteSlot()
+        let passage = ChatQuote(conversationID: "ses", messageID: "reply", text: "Excerpt")
+
+        func checkRefusal(_ reason: String, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(adapter.snapshot(quote: quote).messageActions.useAsDraft, .disabled(reason: reason),
+                           file: file, line: line)
+            XCTAssertEqual(adapter.perform(reuse, quote: &quote), .refused, file: file, line: line)
+            XCTAssertEqual(store.draft, "My draft", file: file, line: line)
+        }
+
+        quote.stage(passage, in: adapter.quoteScope)
+        checkRefusal("Send or remove the quote before editing.")
+        XCTAssertEqual(quote.quote(in: adapter.quoteScope), passage)
+        quote.clear()
+
+        let file = ConversationAttachment(name: "log.txt", data: Data(count: 8), kind: .file)
+        store.addAttachment(file, maximumBytes: nil)
+        checkRefusal("Send or remove the staged files before editing.")
+        store.attachmentPhase = .uploading
+        checkRefusal("Wait for the current message to finish sending.")
+        XCTAssertEqual(store.attachments.map(\.id), [file.id])
+        store.attachmentPhase = .idle
+        store.removeAttachment(file.id)
+
+        change(store, to: state(pendingRequest: "req"))
+        checkRefusal("Answer the request first.")
+        XCTAssertTrue(store.waitingMessages.isEmpty)
+        XCTAssertTrue(store.operations.isEmpty)
+        XCTAssertTrue(dispatched.isEmpty)
+    }
+
+    func testUseAsDraftWaitsForTextAlreadyReturningFromTheQueue() throws {
+        let store = try store([user("prompt", "Earlier prompt", .observed, ordinal: 1),
+                               user("waiting", "Queued text", .queued, ordinal: 2)], state: state())
+        let adapter = LatchChatAdapter(store: store)
+        store.draft = "My draft"
+        XCTAssertEqual(adapter.perform(.editWaiting(messageID: "waiting")), .performed)
+        XCTAssertEqual(adapter.snapshot.messageActions.useAsDraft,
+                       .disabled(reason: "Wait for the queued message to return to your draft."))
+        XCTAssertEqual(adapter.perform(.useAsDraft(messageID: "prompt", text: "Earlier prompt")), .refused)
+        XCTAssertEqual(store.draft, "My draft")
+        XCTAssertEqual(dispatched, ["withdraw:waiting"])
+    }
+
+    func testUseAsDraftWaitsForAnInFlightSend() throws {
+        let store = try store([user("prompt", "Earlier prompt", .observed, ordinal: 1)], state: state(phase: "idle"))
+        let adapter = LatchChatAdapter(store: store)
+        store.draft = "Send this"
+        XCTAssertEqual(adapter.perform(.send(ChatOutgoingMessage(text: "Send this"))), .performed)
+        let operation = try XCTUnwrap(store.operations.first)
+        let previousDispatches = dispatched
+        store.draft = "New draft"
+        XCTAssertEqual(adapter.snapshot.messageActions.useAsDraft,
+                       .disabled(reason: "Wait for the current message to finish sending."))
+        XCTAssertEqual(adapter.perform(.useAsDraft(messageID: "prompt", text: "Earlier prompt")), .refused)
+        XCTAssertEqual(store.draft, "New draft")
+        XCTAssertEqual(store.operations.map(\.id), [operation.id])
+        XCTAssertEqual(dispatched, previousDispatches)
+    }
+    #endif
 
     // MARK: - Waiting rows
 

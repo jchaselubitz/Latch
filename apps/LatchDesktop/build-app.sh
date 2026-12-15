@@ -37,8 +37,9 @@ app_dir="$desktop_dir/.build/release/Latch.app"
 contents_dir="$app_dir/Contents"
 
 rm -rf -- "$app_dir"
-mkdir -p "$contents_dir/MacOS" "$contents_dir/Resources"
+mkdir -p "$contents_dir/MacOS" "$contents_dir/Resources" "$contents_dir/Helpers"
 install -m 0755 "$arm64_bin_dir/LatchDesktop" "$contents_dir/MacOS/LatchDesktop"
+install -m 0755 "$arm64_bin_dir/LatchUninstall" "$contents_dir/Helpers/LatchUninstall"
 archs="$(lipo -archs "$contents_dir/MacOS/LatchDesktop")"
 if [[ "$archs" != "arm64" ]]; then
     echo "Expected an arm64-only LatchDesktop binary, got: $archs" >&2
@@ -85,6 +86,8 @@ fi
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$contents_dir/Info.plist"
 
 if [[ -n "${LATCH_CODESIGN_IDENTITY:-}" ]]; then
+    codesign --force --options runtime --timestamp \
+        --sign "$LATCH_CODESIGN_IDENTITY" "$contents_dir/Helpers/LatchUninstall"
     codesign --force --options runtime --timestamp \
         --entitlements "$desktop_dir/LatchDesktop.entitlements" \
         --sign "$LATCH_CODESIGN_IDENTITY" "$app_dir"

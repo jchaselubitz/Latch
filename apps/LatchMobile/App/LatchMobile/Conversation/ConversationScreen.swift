@@ -91,6 +91,14 @@ struct ConversationScreen: View {
             dictation?.stop()
         case .recording(.discard):
             dictation?.reset()
+        #if LATCH_CHATKIT_MESSAGE_ACTIONS
+        case .useAsDraft:
+            // Dictation lives on this screen and can change after the menu opens.
+            switch dictation?.phase {
+            case .preparing, .listening, .transcribing: return
+            default: perform(intent)
+            }
+        #endif
         default:
             perform(intent)
         }

@@ -57,7 +57,7 @@ struct ChatView: View {
     var body: some View {
         // Nil until the store exists. Read once per update: the status chip
         // and the conversation show the same moment.
-        let snapshot = store.map { adapter($0).snapshot }
+        let snapshot = store.map { adapter($0).snapshot(quote: quote) }
         Group {
             if let store, let snapshot {
                 conversation(store, snapshot)

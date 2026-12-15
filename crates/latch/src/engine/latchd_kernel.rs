@@ -87,6 +87,7 @@ fn is_gone(error: &ClientError) -> bool {
 
 pub(super) fn create(request: CreateRequest) -> Result<CreateResult> {
     let mut watch = timing::Stopwatch::start();
+    let _creation_guard = crate::session::lifecycle::creation_guard_or_init(&request.home)?;
     request.home.ensure()?;
     let daemon = latchd_binary()?;
     let mut manifest = request.manifest;

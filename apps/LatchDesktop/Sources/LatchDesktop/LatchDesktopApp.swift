@@ -70,6 +70,10 @@ struct LatchDesktopApp: App {
                     openSessionsWindow()
                     Task { await runtime.updates.check(userInitiated: true) }
                 }
+                Button("Uninstall Latch…") {
+                    openWindow(id: "uninstall")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
             }
 
             // Replacing the default New Window item gives Latch an explicit File
@@ -132,6 +136,12 @@ struct LatchDesktopApp: App {
                 attention: runtime.attention
             )
         }
+        .handlesExternalEvents(matching: [])
+
+        Window("Uninstall Latch", id: "uninstall") {
+            UninstallView(store: runtime.store, beginHandoff: runtime.beginUninstall)
+        }
+        .defaultSize(width: 580, height: 500)
         .handlesExternalEvents(matching: [])
     }
 

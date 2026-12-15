@@ -179,13 +179,18 @@ pub fn socket_dir_at(base: &Path, uid: u32) -> io::Result<PathBuf> {
 /// The home is folded into the name so two homes (a real one and a test
 /// harness's) can hold the same id without meeting.
 pub fn socket_path(home: &Path, id: &str) -> io::Result<PathBuf> {
+    socket_path_at(&socket_dir()?, home, id)
+}
+
+/// Computes the exact socket name without creating or changing any directory.
+pub fn socket_path_at(base: &Path, home: &Path, id: &str) -> io::Result<PathBuf> {
     validate_session_id(id)?;
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in home.as_os_str().as_encoded_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    Ok(socket_dir()?.join(format!("{:08x}-{id}.sock", hash as u32)))
+    Ok(base.join(format!("{:08x}-{id}.sock", hash as u32)))
 }
 
 #[cfg(test)]

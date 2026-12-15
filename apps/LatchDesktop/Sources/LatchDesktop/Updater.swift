@@ -495,6 +495,7 @@ final class UpdateController: ObservableObject {
     private let download: (AvailableUpdate) async throws -> URL
     private let bundleURL: URL
     private var checkTask: Task<Void, Never>?
+    private(set) var isInstalling = false
 
     init(
         feed: ReleaseFeed = GitHubReleaseFeed(),
@@ -568,6 +569,8 @@ final class UpdateController: ObservableObject {
 
     /// Downloads, verifies, and installs an update, then relaunches.
     func install(_ update: AvailableUpdate) async {
+        guard !isInstalling else { return }
+        isInstalling = true
         phase = .downloading
         do {
             guard downloadedUpdate == update, let downloadedArchive else {
@@ -577,6 +580,7 @@ final class UpdateController: ObservableObject {
             isPresented = false
             try UpdateInstaller.relaunch(bundleURL)
         } catch {
+            isInstalling = false
             phase = .failed(error.localizedDescription)
         }
     }

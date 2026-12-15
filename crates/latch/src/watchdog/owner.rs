@@ -232,6 +232,9 @@ pub fn hand_off(home: &LatchHome) {
 
 /// Records that a headless owner was just started.
 fn stamp_spawn(home: &LatchHome) {
+    let Ok(_gate) = crate::session::lifecycle::creation_guard(home) else {
+        return;
+    };
     if let Ok(dir) = ensure_dir(home) {
         let stamp = dir.join("headless.spawned");
         let _ = fs::write(&stamp, b"");
@@ -264,6 +267,7 @@ pub(crate) fn any_session_running(home: &LatchHome) -> bool {
 }
 
 fn spawn_headless(home: &LatchHome, latch: &Path) -> std::io::Result<()> {
+    let _gate = crate::session::lifecycle::creation_guard(home)?;
     ensure_dir(home)?;
     let log = log_path(home);
     let truncate = fs::metadata(&log).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES);
@@ -500,12 +504,14 @@ pub fn run_headless(home: LatchHome) -> anyhow::Result<()> {
     if !enabled(&home) {
         return Ok(());
     }
+    let lease = crate::session::lifecycle::ServiceLease::acquire(&home)?;
     mark_owner_process();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .context("cannot start the watchdog owner runtime")?;
+    let service_lease = &lease;
     runtime.block_on(async move {
         // The lock may still be held for a moment by whoever started this
         // owner as it leaves (`hand_off`), or by a command probing it.
@@ -559,8 +565,8 @@ pub fn run_headless(home: LatchHome) -> anyhow::Result<()> {
                 _ = terminate.recv() => break "signalled",
                 _ = tokio::signal::ctrl_c() => break "interrupted",
             }
-            if !home.root().exists() {
-                break "home removed";
+            if service_lease.removal_requested() {
+                break "home removal requested";
             }
             let running = handle.as_ref().map_or(0, |handle| handle.running());
             if running > 0 || started.elapsed() < grace {

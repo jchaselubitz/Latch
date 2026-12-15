@@ -56,6 +56,34 @@ recovery; this objective establishes the secure link, enrollment, capability
 adapter, and live authorization boundary. `docs/REMOTE_ACCESS_DESKTOP.md` is
 the full design record.
 
+## Uninstalling
+
+Choose **Latch → Uninstall Latch…**. The preview shows the CLI path Desktop
+currently uses and inventories its Latch home without contacting the control
+plane. Select **Allow Latch to stop running sessions** only if you are ready
+to end their agent or terminal processes. Select **Keep nonsecret Latch
+history and settings** to retain history and Desktop preferences. Both modes
+remove credentials and attempt to revoke this Mac’s remote access.
+
+Choose **Quit and Uninstall**. After Desktop exits, a bundled helper runs the
+selected CLI and displays local cleanup, remote revocation, and Desktop
+preferences separately. Keep the helper open until it displays the results.
+Then use **Show App in Finder**, close the helper, and move that copy to Trash.
+For a translocated copy, find the original app in Finder. Finder may require
+permission to remove an app from a managed or read-only location.
+
+Moving Latch to Trash alone leaves the CLI and its local data, credentials, and
+remote registrations in place. If the menu is unavailable, quit Desktop, run
+`uninstall --dry-run` and then `uninstall` using the selected CLI’s full path,
+and follow the [manual Desktop cleanup steps](../../docs/UNINSTALL_CONTRACT.md#manual-desktop-cleanup).
+
+If cleanup is incomplete, use the displayed step details to resolve the issue
+and retry with the same CLI and Latch home. Reinstall a verified CLI if the
+original executable was removed. If remote revocation is unconfirmed, use
+**Show Saved CLI Result** and give that report to the control-plane operator
+for [offline recovery](../../docs/UNINSTALL_CONTRACT.md#independent-operator-recovery).
+The report contains recovery identifiers and contains no credentials.
+
 ## Development
 
 Open `Package.swift` in Xcode 15 or newer and run the `LatchDesktop` scheme on

@@ -122,6 +122,18 @@ extension LatchChatAdapter {
         case .resolveOperation(let id, let action):
             if action == .edit, !canTakeTextBack(quote: slot) { return false }
             return resolveOperation(id, action)
+        #if LATCH_CHATKIT_MESSAGE_ACTIONS
+        case .useAsDraft(let id, let text):
+            guard useAsDraftControl(quote: slot).isEnabled,
+                  snapshot.turns.contains(where: { turn in
+                      guard let prompt = turn.prompt else { return false }
+                      return prompt.id == id && prompt.role == .user && prompt.envelope == nil
+                          && prompt.text.utf8.elementsEqual(text.utf8)
+                  })
+            else { return false }
+            store.draft = ChatDraft.appending(text, to: store.draft)
+            return true
+        #endif
         case .removeFile(let id):
             guard !store.isUploadingAttachments,
                   let file = store.attachments.first(where: { $0.id.uuidString == id })
@@ -172,6 +184,23 @@ extension LatchChatAdapter {
     private func canTakeTextBack(quote slot: LatchChatQuoteSlot) -> Bool {
         slot.quote(in: quoteScope) == nil && store.draftConflict == nil
     }
+
+    #if LATCH_CHATKIT_MESSAGE_ACTIONS
+    func useAsDraftControl(quote slot: LatchChatQuoteSlot) -> ChatControl {
+        guard !isReadOnly, store.isWritable else { return .absent }
+        if let reason = store.draftConflict { return .disabled(reason: reason) }
+        if slot.quote(in: quoteScope) != nil {
+            return .disabled(reason: "Send or remove the quote before editing.")
+        }
+        if store.isReturningText {
+            return .disabled(reason: "Wait for the queued message to return to your draft.")
+        }
+        if store.operations.contains(where: { $0.status == .sending }) {
+            return .disabled(reason: "Wait for the current message to finish sending.")
+        }
+        return .enabled
+    }
+    #endif
 
     private func resolveOperation(_ id: String, _ action: ChatOperation.Action) -> Bool {
         if let returned = store.returnedTexts.first(where: { Self.returnedTextRowID($0.id) == id }) {

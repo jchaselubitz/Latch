@@ -57,6 +57,11 @@ public struct LatchChatAdapter {
     }
 
     public var snapshot: ChatSnapshot {
+        snapshot(quote: LatchChatQuoteSlot())
+    }
+
+    /// Builds the snapshot with the quote staged beside this draft.
+    public func snapshot(quote: LatchChatQuoteSlot) -> ChatSnapshot {
         let viewState = viewState
         // A message still waiting is drawn with its controls above the
         // composer, not as something already said: its own row, a row held
@@ -96,6 +101,9 @@ public struct LatchChatAdapter {
         snapshot.pendingSteers = store.pendingSteers.map {
             ChatPendingSteer(id: $0.id, status: $0.isChecking ? .checking : .steering)
         }
+        #if LATCH_CHATKIT_MESSAGE_ACTIONS
+        snapshot.messageActions.useAsDraft = useAsDraftControl(quote: quote)
+        #endif
         // Enable with the local ChatKit candidate until its compatible tag is available.
         #if LATCH_CHATKIT_PENDING_REQUEST_FALLBACK
         if transcript.pendingRequest == nil, store.state?.pendingRequest != nil {

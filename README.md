@@ -52,6 +52,21 @@ the app, independently of the selected CLI, from **Latch → Check for Updates�
 or its menu-bar extra. Verification there is Gatekeeper's, against the signing
 identity the installed app already has.
 
+## Uninstalling
+
+In Latch Desktop, choose **Latch → Uninstall Latch…** to preview removal
+with the CLI selected in Settings. After reviewing the results, close the
+uninstall helper and move that copy of Latch to Trash in Finder. Moving the
+app to Trash by itself leaves CLI, credential, and remote cleanup pending.
+
+Quit Latch Desktop, then run `latch uninstall --dry-run` to see the selected
+home and CLI payload. Run `latch uninstall` to remove them. If sessions are
+running, use `--stop-sessions` only after deciding to stop them. Add
+`--keep-data` to preserve settings and history while revoking remote access
+and removing credentials. If revocation cannot be confirmed, the CLI saves
+the information an operator needs to retry. See the [uninstall and recovery
+guide](docs/UNINSTALL_CONTRACT.md).
+
 ## Status
 
 The session kernel is the per-session `latchd` daemon behind the Latch

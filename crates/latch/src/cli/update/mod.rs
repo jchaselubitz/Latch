@@ -319,7 +319,7 @@ fn member_reports_version(binary: &Path, argument: &str, expected: &str) -> bool
 /// replacing it makes the app fail Gatekeeper on next launch. A Homebrew
 /// cellar copy is owned by a formula, and silently diverging from it turns the
 /// next `brew upgrade` into a surprise.
-fn refuse_managed_location(target: &Path) -> Result<()> {
+pub(super) fn refuse_managed_location(target: &Path) -> Result<()> {
     let display = target.display();
     if target
         .components()
@@ -421,6 +421,16 @@ fn install(
         );
     }
 
+    let receipt = staging.path().join(super::uninstall::RECEIPT);
+    super::uninstall::stage_receipt(&unpacked, target, &receipt)?;
+    let installed_receipt = parent.join(super::uninstall::RECEIPT);
+    if fs::symlink_metadata(&installed_receipt).is_ok_and(|meta| !meta.is_file()) {
+        bail!(
+            "the install receipt is not a regular file: {}",
+            installed_receipt.display()
+        );
+    }
+
     let mut backups = Vec::new();
     for (name, source, destination) in &siblings {
         let backup = staging.path().join(format!("previous-{name}"));
@@ -445,6 +455,8 @@ fn install(
             )
         });
     }
+    fs::rename(&receipt, &installed_receipt)
+        .context("payload was updated but its uninstall receipt could not be published")?;
     Ok(target.to_path_buf())
 }
 

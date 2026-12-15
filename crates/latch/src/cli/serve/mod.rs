@@ -68,7 +68,7 @@ pub struct ServeOptions {
 /// lock ordering.
 pub fn serve(options: ServeOptions) -> anyhow::Result<()> {
     refuse_non_loopback(&options)?;
-    options.home.ensure()?;
+    let lease = crate::session::lifecycle::ServiceLease::acquire(&options.home)?;
     // A gateway is an owner: it starts no other owner, at any point.
     crate::watchdog::owner::mark_owner_process();
     if options.exit_with_parent {
@@ -86,14 +86,19 @@ pub fn serve(options: ServeOptions) -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("cannot start the serve runtime")?;
-    let result = runtime.block_on(http::run(options));
+    let result = runtime.block_on(async {
+        tokio::select! {
+            result = http::run(options) => result,
+            _ = lease.wait_for_removal() => Ok(()),
+        }
+    });
     // Everything the gateway ran on holds the Conversation Hub, and the Hub
     // holds the gateway lock. Stop the runtime first so the lock is released
     // before the next owner is asked to take it; a task that will not stop
     // within the bound dies with this process a moment later, and the new
     // owner waits for the lock for longer than that.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
-    if result.is_ok() {
+    if result.is_ok() && !crate::session::lifecycle::removal_in_progress(&home) {
         crate::watchdog::owner::hand_off(&home);
     }
     result

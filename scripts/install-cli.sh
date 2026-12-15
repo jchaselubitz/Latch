@@ -76,9 +76,51 @@ verify_payload "$work_dir/extracted"
 "$work_dir/extracted/latch" --version | grep -F " $version"
 "$work_dir/extracted/latch-remote" --version | grep -F " $version"
 "$work_dir/extracted/latchd" version | grep -Fx "latchd $version protocol 1"
-mkdir -p "$HOME/.local/bin"
-install -m 0755 "$work_dir/extracted/latch-remote" "$HOME/.local/bin/latch-remote"
-install -m 0755 "$work_dir/extracted/latchd" "$HOME/.local/bin/latchd"
-install -m 0755 "$work_dir/extracted/latch" "$HOME/.local/bin/latch"
+install_dir="$HOME/.local/bin"
+mkdir -p "$install_dir"
+# Bind the receipt to the real install directory. It is published last, after
+# all three verified files are installed, and describes their exact bytes.
+/usr/bin/python3 - "$work_dir/extracted" "$install_dir" <<'PYTHON'
+import hashlib
+import json
+import os
+import pathlib
+import tempfile
+import sys
+
+source, directory = map(pathlib.Path, sys.argv[1:])
+directory = directory.resolve(strict=True)
+managed = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew", "/usr/local/Cellar",
+           "/opt/local", "/nix/store")
+if any(pathlib.Path(path) == directory or pathlib.Path(path) in directory.parents for path in managed) or any(
+    part.endswith(".app") for part in directory.parts
+):
+    raise SystemExit(f"Use the package manager or app updater for {directory}")
+members = ("latch-remote", "latchd", "latch")
+receipt_name = ".latch-install-receipt.json"
+for name in (*members, receipt_name):
+    path = directory / name
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise SystemExit(f"Unexpected installation target: {path}")
+
+with tempfile.TemporaryDirectory(prefix=".latch-install.", dir=directory) as staging:
+    staging = pathlib.Path(staging)
+    digests = {}
+    for name in members:
+        data = (source / name).read_bytes()
+        destination = staging / name
+        destination.write_bytes(data)
+        destination.chmod(0o755)
+        digests[name] = hashlib.sha256(data).hexdigest()
+    receipt = staging / receipt_name
+    with receipt.open("x", encoding="utf-8") as file:
+        os.fchmod(file.fileno(), 0o600)
+        json.dump({"formatVersion": 1, "directory": str(directory),
+                   "entry": "latch", "sha256": digests}, file)
+        file.flush()
+        os.fsync(file.fileno())
+    for name in (*members, receipt_name):
+        (staging / name).replace(directory / name)
+PYTHON
 printf 'Installed Latch %s payload at %s\n' "$version" "$HOME/.local/bin"
 printf 'If latch is not on PATH, add $HOME/.local/bin to your shell configuration.\n'

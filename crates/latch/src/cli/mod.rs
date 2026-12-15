@@ -18,4 +18,5 @@ pub mod open;
 pub mod remote_access;
 pub mod serve;
 pub mod term;
+pub mod uninstall;
 pub mod update;

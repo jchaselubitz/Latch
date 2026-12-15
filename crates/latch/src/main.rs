@@ -265,6 +265,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Remove the selected Latch home and verified CLI installation.
+    Uninstall(latch::cli::uninstall::Options),
     /// Update the CLI and bundled payload.
     ///
     /// The complete archive is verified before `latch`, `latch-remote`, or
@@ -789,7 +791,7 @@ fn owner_check_for(command: &Option<Command>) -> OwnerCheck {
             | Command::CursorConversationHook,
         ) => OwnerCheck::Never,
         // `attention` runs its own check after it has let go of the lock.
-        Some(Command::Attention { .. }) => OwnerCheck::Never,
+        Some(Command::Attention { .. } | Command::Uninstall(_)) => OwnerCheck::Never,
         // An MCP server answers a client; it starts no owner.
         Some(Command::Mcp { .. }) => OwnerCheck::Never,
         Some(Command::Resume { .. } | Command::Config { .. }) => OwnerCheck::After,
@@ -1176,6 +1178,13 @@ fn run_command(command: Option<Command>) -> Result<()> {
                 println!("{key} = {value}");
             } else if let Some(key) = &report.key {
                 println!("{key} is unset");
+            }
+            Ok(())
+        }
+        Some(Command::Uninstall(options)) => {
+            let code = latch::cli::uninstall::run(options)?;
+            if code != 0 {
+                std::process::exit(code);
             }
             Ok(())
         }
