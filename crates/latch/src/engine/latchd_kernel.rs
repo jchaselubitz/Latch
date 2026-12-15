@@ -336,7 +336,18 @@ pub(super) fn has_session(home: &LatchHome, id: &SessionId) -> bool {
 
 pub(super) fn list(home: &LatchHome) -> Result<Vec<SessionInfo>> {
     let mut sessions = Vec::new();
-    for id in home.session_ids()? {
+    // A fresh install has no sessions directory yet. Listing is read-only and
+    // should report an empty list rather than require initialization first.
+    let ids = match home.session_ids() {
+        Ok(ids) => ids,
+        Err(crate::session::paths::PathsError::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            return Ok(sessions);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    for id in ids {
         if let Some(stat) = stat(home, &id)? {
             sessions.push(info(stat));
         }
