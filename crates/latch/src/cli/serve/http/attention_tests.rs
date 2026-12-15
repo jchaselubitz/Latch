@@ -188,6 +188,7 @@ async fn every_response_validates_against_the_w1_schemas() {
     .await;
     assert_eq!(status, 200, "{prefs}");
     assert_valid("attention-preferences", &prefs);
+    assert_eq!(prefs["completionAlertsEnabled"], true);
 
     let (status, page) = call(&gateway, "GET", "/v2/attention/events", Some("observe"), "").await;
     assert_eq!(status, 200, "{page}");
@@ -227,16 +228,36 @@ async fn every_response_validates_against_the_w1_schemas() {
     assert_eq!(status, 200, "{watched}");
     assert_valid("attention-preferences", &watched);
 
+    let (status, completions_off) = call(
+        &gateway,
+        "PUT",
+        "/v2/attention/preferences/completion-alerts",
+        Some("control"),
+        r#"{"enabled":false}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "{completions_off}");
+    assert_valid("attention-preferences", &completions_off);
+    assert_eq!(completions_off["completionAlertsEnabled"], false);
+    assert_eq!(completions_off["mutedSessions"], watched["mutedSessions"]);
+    assert_eq!(completions_off["explicitWatches"], watched["explicitWatches"]);
+
+    let mut legacy_preferences = muted;
+    legacy_preferences
+        .as_object_mut()
+        .unwrap()
+        .remove("completionAlertsEnabled");
     let (status, stored) = call(
         &gateway,
         "PUT",
         "/v2/attention/preferences",
         Some("control"),
-        &muted.to_string(),
+        &legacy_preferences.to_string(),
     )
     .await;
     assert_eq!(status, 200, "{stored}");
     assert_valid("attention-preferences", &stored);
+    assert_eq!(stored["completionAlertsEnabled"], false);
 }
 
 /// Every attention route, the grant it needs, and a request that is valid at
@@ -279,6 +300,12 @@ fn matrix(id: &str, preferences: &Value) -> Vec<(&'static str, String, &'static 
             "/v2/attention/preferences".into(),
             "control",
             preferences.to_string(),
+        ),
+        (
+            "PUT",
+            "/v2/attention/preferences/completion-alerts".into(),
+            "control",
+            r#"{"enabled":true}"#.into(),
         ),
         (
             "PUT",

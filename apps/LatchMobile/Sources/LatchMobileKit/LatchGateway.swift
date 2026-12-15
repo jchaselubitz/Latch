@@ -305,6 +305,14 @@ public actor LatchGateway {
         )
     }
 
+    public func setCompletionAlertsEnabled(_ enabled: Bool) async throws -> AttentionPreferences {
+        try await request(
+            method: "PUT",
+            path: "/v2/attention/preferences/completion-alerts",
+            body: try JSONEncoder().encode(["enabled": enabled])
+        )
+    }
+
     /// Whether `value` is an incident id the contract could have produced.
     /// It arrives from a notification, and goes into a path.
     static func isIncidentID(_ value: String) -> Bool {

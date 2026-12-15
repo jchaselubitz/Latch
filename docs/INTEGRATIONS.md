@@ -446,6 +446,7 @@ rest of the gateway.
 | `GET /v2/attention/preferences` | Observe | `attention-preferences` |
 | `POST /v2/attention/{id}/acknowledge` (`{"note"?}`) | Interact | the incident; never resolves it |
 | `PUT /v2/attention/preferences` | Control | the stored preferences |
+| `PUT /v2/attention/preferences/completion-alerts` (`{"enabled": bool}`) | Control | the stored preferences |
 | `PUT /v2/attention/sessions/{session}/mute` (`{"muted": bool}`) | Control | the stored preferences |
 | `PUT /v2/attention/sessions/{session}/watch` (`{"agent": "claude"\|"codex"\|null}`) | Control | the stored preferences |
 | `POST /v2/attention/clear` (`{"scope": "history"\|"all"}`) | Control | `latch.attention.clear/1` counts |
@@ -454,6 +455,11 @@ A device with a lower grant gets `403` and no body of the resource; a revoked
 device is refused at the Remote Link proxy and an open event stream is closed
 within a second. The routes answer `503 attention_unavailable` when the
 watchdog is off.
+
+Hosts that support completion alert settings report `completionAlertsEnabled`
+in the preferences. Completion pushes to paired phones are on by default.
+Disabling them leaves incident alerts and the Attention inbox available.
+Full preference writes that omit the setting preserve its current value.
 
 Events are read by cursor (`<storeEpoch>:<seq>`, opaque). Take `asOf` from a
 list or `cursor` from an event, and ask for `events?after=<cursor>`. With

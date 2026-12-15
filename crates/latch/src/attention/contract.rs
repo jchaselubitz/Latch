@@ -1,6 +1,6 @@
 //! Generated from the attention schema set, version 1, by
 //! `scripts/generate-attention-types.py`; do not edit by hand.
-//! Canonical schema set SHA-256: 9c1884cf0a7971e9003183eeb8706d65b5b24db26a2b6139d3e0a5b05bc7536f
+//! Canonical schema set SHA-256: 5fb346bb73a0e4c8de223d5b2033abb738aaad158a98c37cd7d33f6e11902c16
 
 use serde::{Deserialize, Serialize};
 
@@ -718,6 +718,10 @@ pub struct AttentionPreferences {
     pub schema: String,
     /// `protocolVersion` on the wire.
     pub protocol_version: u64,
+    /// Whether the host sends agent completion alerts to paired phones. Hosts
+    /// that support this setting report its value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_alerts_enabled: Option<bool>,
     /// `mutedCategories` on the wire.
     pub muted_categories: Vec<AttentionCategory>,
     /// `mutedSessions` on the wire.

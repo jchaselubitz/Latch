@@ -3,7 +3,7 @@
   "generator": "Tools/generate-contract.py",
   "generated": {
     "path": "Sources/LatchMobileKit/Generated/LatchContract.swift",
-    "sha256": "05c8751921abaf5c1d9745a7efb4b0cbc1a4f95e54262bb818d8235afefe2930"
+    "sha256": "3e2302990e9ef9aca15a18f50d14c5633777645fdbf9246a1037262002a1d435"
   },
   "schemas": [
     {
@@ -136,7 +136,7 @@
     },
     {
       "source": "schemas/attention/v1/attention-preferences.schema.json",
-      "sha256": "e5202de7b9777f501f3a2896b091ca64fc1525c308b6d9475dc99bea90ab5bbb"
+      "sha256": "f2adc90d9d02ccc35ac31b71aa308f48fbc8db38da5db16822e88f88c8aa1f68"
     }
   ]
 }

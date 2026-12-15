@@ -319,6 +319,7 @@ impl AttentionWatcher {
         }
         let mut sessions: Vec<_> = watchers.into_iter().collect();
         sessions.sort();
+        let mut completion_alerts_enabled = None;
         for (session, devices) in sessions {
             let id = ConversationId::new(session.as_str());
             if self.hub.ensure_watched(&id).is_err() {
@@ -435,6 +436,15 @@ impl AttentionWatcher {
             }
             let label = state.labels.get(&session).cloned().unwrap_or_default();
             for (kind, event_revision, request) in events {
+                if kind == AttentionKind::Completion
+                    && !*completion_alerts_enabled.get_or_insert_with(|| {
+                        crate::attention::store::completion_alerts_enabled(
+                            &crate::attention::attention_dir(&self.home),
+                        )
+                    })
+                {
+                    continue;
+                }
                 let request_kind = request
                     .as_ref()
                     .and_then(|request| request.request_kind.as_deref())
@@ -1011,7 +1021,7 @@ pub fn acknowledge(home: &LatchHome, event_id: &str) -> Result<()> {
 /// before each send and each retry. An incident entry that reached its
 /// expiry, whose device was revoked or lost its observe grant, or whose
 /// incident resolved or was muted since it was spooled is removed instead of
-/// returned. Legacy entries are returned as they always were.
+/// returned. Queued completions are dropped when completion alerts are off.
 pub fn pending_events(home: &LatchHome) -> Result<Vec<AttentionEvent>> {
     pending_events_at(home, crate::util::unix_secs())
 }
@@ -1020,8 +1030,17 @@ fn pending_events_at(home: &LatchHome, now: u64) -> Result<Vec<AttentionEvent>> 
     let entries = spool_entries(home);
     let mut devices: Option<Vec<String>> = None;
     let mut open: Option<Option<Vec<AttentionIncident>>> = None;
+    let mut completion_alerts_enabled = None;
     let mut events = Vec::new();
     for (path, event) in entries {
+        if event.kind == AttentionKind::Completion
+            && !*completion_alerts_enabled.get_or_insert_with(|| {
+                crate::attention::store::completion_alerts_enabled(&crate::attention::attention_dir(home))
+            })
+        {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
         if let Some(id) = event.incident_id.as_deref() {
             let devices = devices.get_or_insert_with(|| allowed_devices(home));
             // Read the store once per pass, and only when an incident entry
@@ -1919,7 +1938,7 @@ mod tests {
         /// Mode `on` keeps completions on the legacy path and moves
         /// approvals to incidents; `off` and `shadow` keep both legacy.
         #[test]
-        fn mode_on_keeps_only_completions_on_the_legacy_path() {
+        fn completion_preferences_apply_to_the_legacy_path_in_each_mode() {
             for driven in [false, true] {
                 let (directory, home, device) = enrolled_home();
                 let hub = ConversationHub::with_connector_factory(
@@ -1947,6 +1966,23 @@ mod tests {
                 assert_eq!(completions.len(), 1);
                 assert_eq!(completions[0].kind, AttentionKind::Completion);
                 assert_eq!(completions[0].incident_id, None);
+
+                let service = service(&attention_dir(&home), WatchdogMode::On);
+                service.set_completion_alerts(false).unwrap();
+                set(ConversationPhase::Working);
+                assert!(watcher.tick_at(1_004).unwrap().is_empty());
+                set(ConversationPhase::Idle);
+                assert!(watcher.tick_at(1_005).unwrap().is_empty());
+                assert_eq!(pending_events_at(&home, 1_005).unwrap(), approvals);
+
+                service.set_completion_alerts(true).unwrap();
+                assert!(watcher.tick_at(1_006).unwrap().is_empty());
+                set(ConversationPhase::Working);
+                assert!(watcher.tick_at(1_007).unwrap().is_empty());
+                set(ConversationPhase::Idle);
+                let new_completions = watcher.tick_at(1_008).unwrap();
+                assert_eq!(new_completions.len(), 1);
+                assert_ne!(new_completions[0].event_id, completions[0].event_id);
                 if driven {
                     assert!(approvals.is_empty(), "mode on spooled a legacy approval");
                 } else {

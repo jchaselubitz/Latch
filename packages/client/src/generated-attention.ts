@@ -1,6 +1,6 @@
 // Generated from the attention schema set, version 1, by
 // scripts/generate-attention-types.py; do not edit by hand.
-// Canonical schema set SHA-256: 9c1884cf0a7971e9003183eeb8706d65b5b24db26a2b6139d3e0a5b05bc7536f
+// Canonical schema set SHA-256: 5fb346bb73a0e4c8de223d5b2033abb738aaad158a98c37cd7d33f6e11902c16
 // Readers treat an unknown category, kind, summary code or suggested action
 // as generic.
 
@@ -379,6 +379,8 @@ export type AttentionExplicitWatch = {
 export type AttentionPreferences = {
   schema: 'latch.attention.preferences/1';
   protocolVersion: 1;
+  /** Whether the host sends agent completion alerts to paired phones. Hosts that support this setting report its value. */
+  completionAlertsEnabled?: boolean;
   mutedCategories: AttentionCategory[];
   mutedSessions: AttentionSessionRef[];
   stall: AttentionStallPreference;

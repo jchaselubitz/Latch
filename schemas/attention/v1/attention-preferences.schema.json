@@ -20,6 +20,11 @@
     "protocolVersion": {
       "const": 1
     },
+    "completionAlertsEnabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether the host sends agent completion alerts to paired phones. Hosts that support this setting report its value."
+    },
     "mutedCategories": {
       "type": "array",
       "items": {

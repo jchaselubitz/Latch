@@ -317,6 +317,9 @@ fn register(router: Router<AppState>, spec: RouteSpec) -> Router<AppState> {
         RouteId::AttentionSetPreferences => {
             router.route(spec.pattern, put(attention::set_preferences))
         }
+        RouteId::AttentionSetCompletionAlerts => {
+            router.route(spec.pattern, put(attention::set_completion_alerts))
+        }
         RouteId::AttentionMuteSession => router.route(spec.pattern, put(attention::mute_session)),
         RouteId::AttentionWatchSession => router.route(spec.pattern, put(attention::watch_session)),
         RouteId::AttentionClear => router.route(spec.pattern, post(attention::clear)),

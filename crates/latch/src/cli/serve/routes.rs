@@ -107,6 +107,8 @@ pub(crate) enum RouteId {
     AttentionIncident,
     AttentionAcknowledge,
     AttentionSetPreferences,
+    /// Change whether the host sends completion alerts.
+    AttentionSetCompletionAlerts,
     AttentionMuteSession,
     AttentionWatchSession,
     AttentionClear,
@@ -514,6 +516,13 @@ pub(crate) const ROUTES: &[RouteSpec] = &[
     RouteSpec {
         id: RouteId::AttentionSetPreferences,
         pattern: "/v2/attention/preferences",
+        method: "PUT",
+        required_grant: Grant::Control,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::AttentionSetCompletionAlerts,
+        pattern: "/v2/attention/preferences/completion-alerts",
         method: "PUT",
         required_grant: Grant::Control,
         streamed_body_limit: None,

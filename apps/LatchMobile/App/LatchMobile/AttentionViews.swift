@@ -171,10 +171,24 @@ struct AttentionMuteButton: View {
 /// what the routes behind it require.
 struct AttentionSettingsSection: View {
     @Environment(AppModel.self) private var model
+    @State private var changingCompletionAlerts = false
 
     var body: some View {
         if model.canManageAttention, let preferences = model.attentionPreferences {
             Section {
+                if let enabled = preferences.completionAlertsEnabled {
+                    Toggle("Agent completions", isOn: Binding(
+                        get: { enabled },
+                        set: { enabled in
+                            changingCompletionAlerts = true
+                            Task {
+                                defer { changingCompletionAlerts = false }
+                                await model.setCompletionAlertsEnabled(enabled)
+                            }
+                        }
+                    ))
+                    .disabled(changingCompletionAlerts || !model.linkState.isUsable)
+                }
                 ForEach(AttentionText.switchableCategories, id: \.self) { category in
                     Toggle(AttentionText.category(category), isOn: Binding(
                         get: { !preferences.mutedCategories.contains(category) },
@@ -196,6 +210,9 @@ struct AttentionSettingsSection: View {
                 Text("Attention alerts")
             } footer: {
                 Text("These apply to every device. Muted items stay in the inbox; only their alerts stop.")
+                if let error = model.attentionError {
+                    Text(error)
+                }
             }
             .task { await model.refreshAttentionPreferences() }
         }

@@ -226,7 +226,7 @@ pub(super) async fn acknowledge(
     Ok(Json(incident).into_response())
 }
 
-/// `PUT /v2/attention/preferences`: replaces the preferences.
+/// `PUT /v2/attention/preferences`: replaces the supplied preferences.
 pub(super) async fn set_preferences(
     State(state): State<AppState>,
     bytes: axum::body::Bytes,
@@ -236,6 +236,26 @@ pub(super) async fn set_preferences(
     let stored = tokio::task::spawn_blocking(move || service.set_preferences(preferences))
         .await
         .map_err(|_| super::internal("set attention preferences"))?
+        .map_err(refusal)?;
+    Ok(Json(stored).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompletionAlertsRequest {
+    enabled: bool,
+}
+
+/// `PUT /v2/attention/preferences/completion-alerts`: changes one preference.
+pub(super) async fn set_completion_alerts(
+    State(state): State<AppState>,
+    bytes: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let service = service(&state)?;
+    let request: CompletionAlertsRequest = body(&bytes)?;
+    let stored = tokio::task::spawn_blocking(move || service.set_completion_alerts(request.enabled))
+        .await
+        .map_err(|_| super::internal("set completion alerts"))?
         .map_err(refusal)?;
     Ok(Json(stored).into_response())
 }

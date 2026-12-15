@@ -214,6 +214,11 @@ extension AppModel {
         await changeAttentionPreferences { try await $0.setAttentionCategory(category, muted: !notifies) }
     }
 
+    public func setCompletionAlertsEnabled(_ enabled: Bool) async {
+        guard attentionPreferences?.completionAlertsEnabled != nil else { return }
+        await changeAttentionPreferences { try await $0.setCompletionAlertsEnabled(enabled) }
+    }
+
     private func changeAttentionPreferences(
         _ change: (LatchGateway) async throws -> AttentionPreferences
     ) async {

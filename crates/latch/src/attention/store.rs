@@ -109,6 +109,7 @@ pub fn default_preferences() -> AttentionPreferences {
     AttentionPreferences {
         schema: ATTENTION_PREFERENCES_SCHEMA.to_owned(),
         protocol_version: u64::from(ATTENTION_SCHEMA_VERSION),
+        completion_alerts_enabled: Some(true),
         muted_categories: Vec::new(),
         muted_sessions: Vec::new(),
         stall: AttentionStallPreference {
@@ -186,16 +187,31 @@ pub(crate) struct Store {
 /// No store means nothing is open. A state file that cannot be read or
 /// parsed is an error, so a caller can tell "resolved" from "unknown".
 pub fn read_open_incidents(dir: &Path) -> io::Result<Vec<AttentionIncident>> {
+    Ok(read_persisted_state(dir)?
+        .map(|state| state.open.into_iter().map(|open| open.incident).collect())
+        .unwrap_or_default())
+}
+
+/// Whether to send completion pushes according to the host's on-disk settings.
+pub(crate) fn completion_alerts_enabled(dir: &Path) -> bool {
+    read_persisted_state(dir)
+        .ok()
+        .flatten()
+        .and_then(|state| state.preferences.completion_alerts_enabled)
+        .unwrap_or(true)
+}
+
+fn read_persisted_state(dir: &Path) -> io::Result<Option<StoreState>> {
     let bytes = match fs::read(dir.join(STATE_FILE)) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let state = serde_json::from_slice::<StoreState>(&bytes)
         .ok()
         .filter(|state| state.format == STATE_FORMAT)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable state"))?;
-    Ok(state.open.into_iter().map(|open| open.incident).collect())
+    Ok(Some(state))
 }
 
 /// Parses `<epoch>:<seq>`.

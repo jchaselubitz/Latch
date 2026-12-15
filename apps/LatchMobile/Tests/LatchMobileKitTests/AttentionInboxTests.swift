@@ -305,6 +305,7 @@ final class AttentionInboxTests: XCTestCase {
         await model.acknowledge(incident)
         await model.setAttentionMuted(true, sessionID: Self.session)
         await model.setAttentionNotifies(false, category: .needsInput)
+        await model.setCompletionAlertsEnabled(false)
 
         XCTAssertFalse(StubProtocol.requests.contains { $0.method != "GET" })
     }
@@ -333,6 +334,25 @@ final class AttentionInboxTests: XCTestCase {
         let written = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
         XCTAssertEqual(written["mutedCategories"] as? [String], ["disk_full", "needs_input"])
         XCTAssertEqual((written["explicitWatches"] as? [[String: String]])?.first?["agent"], "codex")
+    }
+
+    func testCompletionAlertsUseTheHostPreferenceAndDedicatedRoute() async throws {
+        let preferencesPath = "/v2/attention/preferences"
+        let completionPath = preferencesPath + "/completion-alerts"
+        let legacy = try Self.fixture("preferences")
+        let model = await linkedModel(.control)
+        XCTAssertNil(model.attentionPreferences?.completionAlertsEnabled)
+        await model.setCompletionAlertsEnabled(false)
+        XCTAssertFalse(StubProtocol.requests.contains { $0.path == completionPath })
+
+        StubProtocol.stub(path: preferencesPath, body: "{\"completionAlertsEnabled\":true," + legacy.dropFirst())
+        StubProtocol.stub(method: "PUT", path: completionPath,
+                          body: "{\"completionAlertsEnabled\":false," + legacy.dropFirst())
+        await model.refreshAttentionPreferences()
+        XCTAssertEqual(model.attentionPreferences?.completionAlertsEnabled, true)
+        await model.setCompletionAlertsEnabled(false)
+        XCTAssertEqual(StubProtocol.requests.first { $0.path == completionPath }?.body, #"{"enabled":false}"#)
+        XCTAssertEqual(model.attentionPreferences?.completionAlertsEnabled, false)
     }
 
     func testAnIncidentIDThatCouldNotBeOneNeverReachesAPath() async throws {

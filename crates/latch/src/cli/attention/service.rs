@@ -274,6 +274,14 @@ impl Service {
         Ok(stored)
     }
 
+    /// Updates completion pushes without replacing the other alert settings.
+    pub fn set_completion_alerts(
+        &self,
+        enabled: bool,
+    ) -> Result<AttentionPreferences, ServiceError> {
+        Ok(self.attention.with(|engine| engine.set_completion_alerts(enabled))?)
+    }
+
     /// Mutes or unmutes one session. A muted incident stays open and
     /// visible; only notifications stop.
     pub fn mute_session(

@@ -1709,7 +1709,23 @@ impl Engine {
 
     /// The owner's preferences.
     pub fn preferences(&self) -> AttentionPreferences {
-        self.store.state.preferences.clone()
+        let mut preferences = self.store.state.preferences.clone();
+        preferences.completion_alerts_enabled.get_or_insert(true);
+        preferences
+    }
+
+    /// Commits the setting before reporting success to a paired device.
+    pub(crate) fn set_completion_alerts(
+        &mut self,
+        enabled: bool,
+    ) -> Result<AttentionPreferences, EngineError> {
+        let previous = self.store.state.preferences.completion_alerts_enabled;
+        self.store.state.preferences.completion_alerts_enabled = Some(enabled);
+        if let Err(error) = self.store.save() {
+            self.store.state.preferences.completion_alerts_enabled = previous;
+            return Err(error.into());
+        }
+        Ok(self.preferences())
     }
 
     // ----- writes for W7 / W12 ------------------------------------------
@@ -1763,7 +1779,7 @@ impl Engine {
     /// incidents (an `updated` revision) and never resolves them.
     pub fn set_preferences(
         &mut self,
-        preferences: AttentionPreferences,
+        mut preferences: AttentionPreferences,
     ) -> Result<AttentionPreferences, EngineError> {
         if preferences.schema != ATTENTION_PREFERENCES_SCHEMA
             || preferences.protocol_version != u64::from(ATTENTION_SCHEMA_VERSION)
@@ -1791,6 +1807,10 @@ impl Engine {
             .all(|session| valid_session(session))
         {
             return Err(EngineError::Invalid("sessionRef"));
+        }
+        if preferences.completion_alerts_enabled.is_none() {
+            // Older clients replace the document without this field.
+            preferences.completion_alerts_enabled = self.preferences().completion_alerts_enabled;
         }
         self.store.state.preferences = preferences.clone();
         self.dirty = true;
