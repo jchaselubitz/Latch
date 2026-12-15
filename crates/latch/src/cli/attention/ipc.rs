@@ -23,10 +23,12 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 
+use super::destinations::McpFilters;
 use super::service::{Service, ServiceError};
 use crate::attention::contract::{
-    AttentionActorKind, AttentionCategory, AttentionDestinationState, AttentionNoteCode,
-    AttentionPreferences, AttentionStatus, AttentionUrgency, AttentionWatchAgent,
+    AttentionActorKind, AttentionCategory, AttentionDestinationState, AttentionEventType,
+    AttentionNoteCode, AttentionPreferences, AttentionStatus, AttentionUrgency,
+    AttentionWatchAgent,
 };
 use crate::attention::ListFilter;
 use crate::cli::json::AttentionClearScope;
@@ -167,6 +169,15 @@ pub enum Request {
         /// Only these sessions.
         #[serde(default)]
         sessions: Vec<String>,
+        /// Only these categories; empty means the defaults at subscribe.
+        #[serde(default)]
+        categories: Vec<AttentionCategory>,
+        /// Only these urgencies; empty means the defaults at subscribe.
+        #[serde(default)]
+        urgencies: Vec<AttentionUrgency>,
+        /// Only these event types; empty means the defaults at subscribe.
+        #[serde(default)]
+        event_types: Vec<AttentionEventType>,
     },
     /// Creates a `webhook` or `local_stream` destination.
     AddDestination {
@@ -281,7 +292,20 @@ pub fn execute(service: &Service, request: &Request) -> Result<Value, ServiceErr
             manage,
             all_sessions,
             sessions,
-        } => json(service.add_mcp_destination(*observe, *manage, *all_sessions, sessions)?),
+            categories,
+            urgencies,
+            event_types,
+        } => json(service.add_mcp_destination_filtered(
+            *observe,
+            *manage,
+            *all_sessions,
+            sessions,
+            McpFilters {
+                categories,
+                urgencies,
+                event_types,
+            },
+        )?),
         Request::SetDestinationState { id, state } => {
             json(service.set_destination_state(id, *state)?)
         }

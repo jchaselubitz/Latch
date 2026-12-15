@@ -1484,3 +1484,64 @@ fn a_lagging_receiver_recovers_from_the_runtime_snapshot() {
     assert!(attention.list(&ListFilter::default()).incidents.is_empty());
     let _: Vec<AttentionIncident> = history;
 }
+
+#[test]
+fn revoked_destinations_do_not_count_toward_the_limit_and_are_bounded() {
+    use latch::attention::{MAX_DESTINATIONS, MAX_REVOKED_DESTINATIONS};
+    let mut harness = Harness::new(WatchdogMode::On);
+    for index in 0..MAX_DESTINATIONS {
+        let id = format!("dst_{index:02}");
+        harness
+            .engine()
+            .put_destination(destination(&id, AttentionDestinationState::Active))
+            .unwrap();
+        harness
+            .engine()
+            .put_destination(destination(&id, AttentionDestinationState::Revoked))
+            .unwrap();
+    }
+    // Every record is revoked, so a new active one fits.
+    harness
+        .engine()
+        .put_destination(destination("dst_new", AttentionDestinationState::Active))
+        .unwrap();
+    let kept = harness.engine().destinations();
+    assert!(
+        kept.iter()
+            .filter(|d| d.state == AttentionDestinationState::Revoked)
+            .count()
+            <= MAX_REVOKED_DESTINATIONS,
+        "revoked records are bounded"
+    );
+    assert!(
+        kept.iter()
+            .any(|d| d.destination_id == "dst_15" && d.state == AttentionDestinationState::Revoked),
+        "the newest revoked record stays readable"
+    );
+    // Fill to the active limit, then one more is refused.
+    for index in 1..MAX_DESTINATIONS {
+        harness
+            .engine()
+            .put_destination(destination(
+                &format!("dst_act_{index:02}"),
+                AttentionDestinationState::Active,
+            ))
+            .unwrap();
+    }
+    assert!(harness
+        .engine()
+        .put_destination(destination("dst_over", AttentionDestinationState::Active))
+        .is_err());
+    // Revoking one frees a slot again.
+    harness
+        .engine()
+        .put_destination(destination(
+            "dst_act_01",
+            AttentionDestinationState::Revoked,
+        ))
+        .unwrap();
+    harness
+        .engine()
+        .put_destination(destination("dst_over", AttentionDestinationState::Active))
+        .unwrap();
+}

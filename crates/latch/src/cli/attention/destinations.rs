@@ -303,6 +303,29 @@ pub(crate) fn valid_session_ref(session: &str) -> bool {
     })
 }
 
+/// Event filters an MCP destination is created with. An empty list means
+/// "not chosen": the first `events/subscribe` fills it with the default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct McpFilters<'a> {
+    /// `--category`.
+    pub categories: &'a [AttentionCategory],
+    /// `--urgency`.
+    pub urgencies: &'a [AttentionUrgency],
+    /// `--event-type`.
+    pub event_types: &'a [AttentionEventType],
+}
+
+/// The values once each, in the order given.
+fn unique_in_order<T: PartialEq + Copy>(values: &[T]) -> Vec<T> {
+    let mut kept: Vec<T> = Vec::new();
+    for value in values {
+        if !kept.contains(value) {
+            kept.push(*value);
+        }
+    }
+    kept
+}
+
 impl Service {
     fn store_dir(&self) -> PathBuf {
         self.attention().with(|engine| engine.dir().to_owned())
@@ -323,6 +346,29 @@ impl Service {
         all_sessions: bool,
         sessions: &[String],
     ) -> Result<DestinationCreated, ServiceError> {
+        self.add_mcp_destination_filtered(
+            observe,
+            manage,
+            all_sessions,
+            sessions,
+            McpFilters::default(),
+        )
+    }
+
+    /// [`Self::add_mcp_destination`] with event filters a person chose.
+    /// Lists left empty get the defaults at the first `events/subscribe`;
+    /// lists given are kept as they are.
+    pub fn add_mcp_destination_filtered(
+        &self,
+        observe: bool,
+        manage: bool,
+        all_sessions: bool,
+        sessions: &[String],
+        filters: McpFilters<'_>,
+    ) -> Result<DestinationCreated, ServiceError> {
+        if filters.categories.contains(&AttentionCategory::Unknown) {
+            return Err(ServiceError::Invalid("categories".to_owned()));
+        }
         if sessions.len() > MAX_FILTER_SESSIONS {
             return Err(ServiceError::Invalid(format!(
                 "sessions: at most {MAX_FILTER_SESSIONS}"
@@ -340,9 +386,9 @@ impl Service {
             filters: AttentionDestinationFilters {
                 all_sessions,
                 sessions: if all_sessions { Vec::new() } else { unique },
-                categories: Vec::new(),
-                urgencies: Vec::new(),
-                event_types: Vec::new(),
+                categories: unique_in_order(filters.categories),
+                urgencies: unique_in_order(filters.urgencies),
+                event_types: unique_in_order(filters.event_types),
             },
             grants: AttentionGrants {
                 observe_incidents: observe,
@@ -773,6 +819,16 @@ pub enum DestinationsAction {
         all_sessions: bool,
         /// `--session`, ids or names.
         sessions: Vec<String>,
+        /// `--url`: refused, an MCP destination has no URL of its own.
+        url: Option<String>,
+        /// `--allow-local-testing`: refused for the same reason.
+        allow_local_testing: bool,
+        /// `--category`; empty means the default at subscribe.
+        categories: Vec<AttentionCategory>,
+        /// `--urgency`; empty means the default at subscribe.
+        urgencies: Vec<AttentionUrgency>,
+        /// `--event-type`; empty means the default at subscribe.
+        event_types: Vec<AttentionEventType>,
     },
     /// `add --kind webhook` or `add --kind local_stream`. Empty category,
     /// urgency and event type lists mean the defaults: every category,
@@ -875,6 +931,8 @@ fn describe_report(report: &DestinationReport) -> String {
     let destination = &report.destination;
     let mut lines = vec![describe(destination)];
     if destination.kind != AttentionDestinationKind::McpEvents
+        || !destination.filters.categories.is_empty()
+        || !destination.filters.urgencies.is_empty()
         || !destination.filters.event_types.is_empty()
     {
         let filters = &destination.filters;
@@ -1173,13 +1231,26 @@ pub(super) fn run(
             manage,
             all_sessions,
             sessions,
+            url,
+            allow_local_testing,
+            categories,
+            urgencies,
+            event_types,
         } => {
+            if url.is_some() || allow_local_testing {
+                return Err(Failure::new(
+                    "invalid_request",
+                    "an MCP destination has no URL of its own: --url and --allow-local-testing \
+                     apply to webhook destinations only",
+                ));
+            }
             if all_sessions == !sessions.is_empty() {
                 return Err(Failure::new(
                     "usage",
                     "exactly one of --all-sessions or --session <id> (repeatable) is required\n\
                      usage: latch attention destinations add --kind mcp [--observe] [--manage] \
-                     (--all-sessions | --session <id>...) [--json]",
+                     (--all-sessions | --session <id>...) [--category <c>...] [--urgency <u>...] \
+                     [--event-type <e>...] [--json]",
                 ));
             }
             let sessions = sessions
@@ -1192,6 +1263,9 @@ pub(super) fn run(
                     manage,
                     all_sessions,
                     sessions,
+                    categories,
+                    urgencies,
+                    event_types,
                 })?;
             if json {
                 return emit(out, &created);

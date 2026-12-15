@@ -838,15 +838,34 @@ fn shell_output_alone_never_marks_a_session_as_an_agent() {
             .output()
             .expect("codesign"),
     );
+    // Where `cat` is one name of a multi-call binary (Ubuntu 26.04 ships
+    // such coreutils), a copy named `claude` is no longer `cat` and prints
+    // nothing. There the stand-in is a copy of bash that prints the file
+    // with builtins and then blocks on a read, so the foreground executable
+    // is still the one named `claude`.
+    let claude = bin.join("claude");
+    let prints = Command::new(&claude)
+        .arg(&fixture)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map(|output| output.status.success() && !output.stdout.is_empty())
+        .unwrap_or(false);
+    let foreground = if prints {
+        format!("'{}' '{}' -", claude.display(), fixture.display())
+    } else {
+        fs::remove_file(&claude).unwrap();
+        fs::copy("/bin/bash", &claude).unwrap();
+        format!(
+            "'{}' -c 'printf %s \"$(<\"$1\")\"; read -r _' claude '{}'",
+            claude.display(),
+            fixture.display()
+        )
+    };
     let agent = harness.create(
         &[
             "/bin/bash",
             "-c",
-            &format!(
-                "set -m; '{}' '{}' -; sleep 600",
-                bin.join("claude").display(),
-                fixture.display()
-            ),
+            &format!("set -m; {foreground}; sleep 600"),
         ],
         100,
         30,

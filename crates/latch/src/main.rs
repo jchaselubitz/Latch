@@ -1317,6 +1317,11 @@ fn run_command(command: Option<Command>) -> Result<()> {
                                 manage,
                                 all_sessions,
                                 sessions,
+                                url,
+                                allow_local_testing,
+                                categories,
+                                urgencies,
+                                event_types,
                             },
                             _ => Do::AddSubscription {
                                 new: latch::cli::attention::destinations::NewDestination {

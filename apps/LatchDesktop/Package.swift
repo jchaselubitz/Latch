@@ -20,7 +20,8 @@ let package = Package(
         .testTarget(
             name: "LatchDesktopTests",
             dependencies: ["LatchDesktop", "LatchUninstallCore"],
-            path: "Tests/LatchDesktopTests"
+            path: "Tests/LatchDesktopTests",
+            exclude: ["Fixtures"]
         )
     ]
 )

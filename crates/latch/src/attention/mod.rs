@@ -28,5 +28,6 @@ pub use driver::{start, start_in, Attention, Driver, Running, TICK_INTERVAL};
 pub use engine::{
     AttentionAlert, Engine, EngineError, ListFilter, ObservationSource, StoreStats,
     DEFAULT_EVENTS_PAGE, DEFAULT_HISTORY_PAGE, EVENT_CHANNEL_CAPACITY, MAX_DESTINATIONS,
+    MAX_REVOKED_DESTINATIONS,
 };
 pub use store::{attention_dir, LoadReport, PruneReport};

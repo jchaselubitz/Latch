@@ -602,7 +602,7 @@ The id is derived from the destination, the callback, the event and the
 arguments, so the same subscribe again is a refresh: it moves `refreshBefore`
 and is not verified again. One destination holds one subscription; a different
 one replaces it once verified. The first subscription fills an MCP
-destination's empty filters with every category, `action_required` and
+destination's empty filter lists (those `--category`, `--urgency` and `--event-type` did not set) with every category, `action_required` and
 `advisory`, and the `opened` and `resolved` events; nothing recorded before it
 is sent.
 
