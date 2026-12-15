@@ -109,7 +109,7 @@ describe('postgres store', { skip: connectionString ? false : 'TEST_DATABASE_URL
     assert.equal((await store.listPendingRelayRevocations(10)).some((item) => item.roomId === link.roomId), true);
   });
 
-  it('keeps one push token per device, dedupes attention, and clears on revoke and unpair', async () => {
+  it('keeps one push token per device, dedupes attention, and keeps it on unpair, clears it on revoke', async () => {
     const account = await store.createAccount({
       id: 'acct_' + 'e'.repeat(32), label: 'Push', tokenDigest: 'push-account-digest',
     });
@@ -136,7 +136,11 @@ describe('postgres store', { skip: connectionString ? false : 'TEST_DATABASE_URL
     assert.equal(await store.recordAttentionEvent(host.id, client.id, '1'.repeat(32), at), true);
 
     assert.equal(await store.revokePairing(host.id, client.id, at), true);
-    assert.equal(await store.getPushRegistration(client.id), null);
+    // The registration belongs to the controller, which may have other hosts;
+    // unpairing only ends this host's right to send (the API refuses an
+    // attention push when getPairing is null, see push.test.ts).
+    assert.equal(await store.getPairing(host.id, client.id), null);
+    assert.equal((await store.getPushRegistration(client.id))?.pushToken, 'cd'.repeat(32));
     await store.upsertPairing(account.id, host.id, client.id, 'interact');
     await store.upsertPushRegistration(client.id, 'ab'.repeat(32), at);
     await store.revokeDevice(client.id, at);

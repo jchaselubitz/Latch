@@ -121,6 +121,9 @@ pub(super) fn remove(path: &Path, expected: &Metadata, parent: &Metadata) -> Res
     }
     // SAFETY: a successful fstatat initialized the result.
     let stat = unsafe { stat.assume_init() };
+    // libc::stat field widths differ between macOS and Linux, so these casts are
+    // redundant on one and required on the other.
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
     if stat.st_dev as u64 != expected.dev()
         || stat.st_ino as u64 != expected.ino()
         || u32::from(stat.st_mode) != expected.mode()

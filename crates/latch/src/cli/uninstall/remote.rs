@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+#[cfg(target_os = "macos")]
+use anyhow::Context;
+use anyhow::{bail, Result};
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;

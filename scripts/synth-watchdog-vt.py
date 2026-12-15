@@ -387,8 +387,12 @@ def codex_bottom(dialog):
 # --- Cases --------------------------------------------------------------------
 
 
+# Rules whose current version is not 1; keep in step with crates/latch/src/watchdog/rules.
+RULE_VERSIONS = {"claude.workspace_trust": 2}
+
+
 def expect(rule_id, category, kind, retry_at=None):
-    value = {"rule_id": rule_id, "rule_version": 1, "category": category, "kind": kind}
+    value = {"rule_id": rule_id, "rule_version": RULE_VERSIONS.get(rule_id, 1), "category": category, "kind": kind}
     if retry_at is not None:
         value["retry_at"] = retry_at
     return value

@@ -7,7 +7,7 @@ import SwiftTerm
 /// `docs/DECISION_EMULATOR.md` set the precedent: an emulator is chosen by
 /// being fed every case in `fixtures/vt/` and checked against each fixture's
 /// hand-authored `expected.json`, not by being compared on documentation. The
-/// eleven fixtures are recorded Claude Code and Codex PTY streams — exactly the
+/// fourteen fixtures are recorded Claude Code and Codex PTY streams — exactly the
 /// traffic the mobile terminal surface will carry — so this is the same
 /// measurement applied to the phone's renderer.
 ///
@@ -20,7 +20,7 @@ import SwiftTerm
 final class EmulatorFixtureTests: XCTestCase {
     func testEveryFixtureReplaysCorrectly() throws {
         let fixtures = try Self.fixtureNames()
-        XCTAssertEqual(fixtures.count, 11, "the recorded suite is eleven cases")
+        XCTAssertEqual(fixtures.count, 14, "the recorded suite is fourteen cases")
 
         for name in fixtures {
             try replay(named: name)
