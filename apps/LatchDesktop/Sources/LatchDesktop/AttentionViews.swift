@@ -275,9 +275,16 @@ struct AttentionSettingsView: View {
                     SettingsSectionHeader("Muted Sessions")
                 }
             }
+
+            if attention.availability == .ready {
+                AttentionDestinationsSection(attention: attention)
+            }
         }
         .formStyle(.grouped)
-        .task { await attention.refresh() }
+        .task {
+            await attention.refresh()
+            await attention.refreshDestinations()
+        }
     }
 
     private var statusText: String {
@@ -300,6 +307,113 @@ struct AttentionSettingsView: View {
                     + "Allow them in System Settings › Notifications."
             }
             return "Alerts are on."
+        }
+    }
+}
+
+// MARK: - Destinations
+
+/// Where attention events are delivered, and how far each delivery got.
+/// Read-only: nothing here creates, pauses, tests or revokes a destination.
+struct AttentionDestinationsSection: View {
+    @ObservedObject var attention: AttentionStore
+
+    var body: some View {
+        Section {
+            if let notice = attention.destinationsNotice {
+                Label(notice, systemImage: "moon.zzz")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let error = attention.destinationsError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if attention.destinations.isEmpty && attention.destinationsError == nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("No destinations").font(.callout)
+                    SettingsFootnote("Add one with:")
+                    Text(AttentionDestinationText.createCommand)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                    SettingsFootnote("Desktop only shows destinations; it does not create or change them.")
+                }
+            }
+            ForEach(attention.destinations, id: \.destination.destinationId) { report in
+                AttentionDestinationRow(report: report)
+            }
+        } header: {
+            HStack {
+                SettingsSectionHeader("Destinations")
+                Spacer()
+                Button { Task { await attention.refreshDestinations() } } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .help("Refresh destinations")
+            }
+        }
+    }
+}
+
+struct AttentionDestinationRow: View {
+    let report: AttentionDestinationReport
+
+    var body: some View {
+        let summary = AttentionDestinationSummary(report)
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(report.destination.destinationId)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                if let host = AttentionDestinationText.host(of: report.endpoint) {
+                    Text("Sends to \(host)").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(summary.failure, id: \.self) { line in
+                    Label(line, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                if let subscription = summary.subscription {
+                    Text(subscription).font(.caption)
+                }
+                if !summary.stages.isEmpty {
+                    ForEach(summary.stages) { stage in
+                        LabeledContent(stage.title) {
+                            Text(stage.detail)
+                                .font(.caption)
+                                .foregroundStyle(stage.status == .notObservable ? .secondary : .primary)
+                        }
+                    }
+                    SettingsFootnote(
+                        "Latch can confirm only that the receiver accepted the delivery. See "
+                            + "\(AttentionDestinationText.guidePath), “\(AttentionDestinationText.guideSection)”, "
+                            + "to check the rest by hand."
+                    )
+                }
+            }
+            .padding(.vertical, 4)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(summary.title)
+                    Text(summary.lastDelivery).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(summary.state)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Self.tint(report.destination.state))
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    static func tint(_ state: String) -> Color {
+        switch state {
+        case "active": return .green
+        case "failing": return .red
+        default: return .secondary
         }
     }
 }

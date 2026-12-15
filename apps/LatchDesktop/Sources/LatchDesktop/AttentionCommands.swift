@@ -9,6 +9,10 @@ protocol AttentionCommands: Sendable {
     func attentionList() async throws -> AttentionList
     func attentionIncident(_ id: String) async throws -> AttentionIncident
     func attentionPreferences() async throws -> AttentionPreferences
+    /// `destinations list --json`. Read-only: Desktop creates and changes none.
+    func attentionDestinations() async throws -> [AttentionDestinationRecord]
+    /// `destinations show <id> --json`.
+    func attentionDestination(_ id: String) async throws -> AttentionDestinationReport
     func muteAttention(session: String, muted: Bool) async throws -> AttentionPreferences
     func setAttentionPreferences(_ change: AttentionPreferenceChange) async throws -> AttentionPreferences
     /// The lines of `latch attention watch --json`, until the process ends.

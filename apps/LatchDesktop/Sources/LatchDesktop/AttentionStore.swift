@@ -27,6 +27,11 @@ final class AttentionStore: ObservableObject {
     @Published private(set) var alertsEnabled = false
     @Published private(set) var notificationsBlocked = false
     @Published var actionError: String?
+    /// `attention.watchdog` as configured; an unset mode is `shadow`.
+    @Published private(set) var watchdogMode = "shadow"
+    @Published private(set) var destinations: [AttentionDestinationReport] = []
+    /// Why the destinations could not be read, when they could not.
+    @Published private(set) var destinationsError: String?
 
     private(set) var cursor: String?
 
@@ -139,6 +144,8 @@ final class AttentionStore: ObservableObject {
             let preferences = try await commands.attentionPreferences()
             if self.preferences != preferences { self.preferences = preferences }
             if alertsEnabled != (mode == "on") { alertsEnabled = mode == "on" }
+            let normalized = AttentionDestinationText.normalizedMode(mode)
+            if watchdogMode != normalized { watchdogMode = normalized }
             consecutiveFailures = 0
             if availability != .ready { availability = .ready }
             apply(list)
@@ -163,6 +170,7 @@ final class AttentionStore: ObservableObject {
         if !coverage.isEmpty { coverage = [] }
         capacity = nil
         health = nil
+        if !destinations.isEmpty { destinations = [] }
         cursor = nil
         notifier.removeAll()
     }
@@ -208,6 +216,34 @@ final class AttentionStore: ObservableObject {
         } catch let error as AttentionCommandError where error.code == "not_found" {
             return nil
         }
+    }
+
+    // MARK: - Destinations
+
+    /// Reads every destination and its detail through the command line. A
+    /// failure keeps the last list and says why; it never blanks the page.
+    func refreshDestinations() async {
+        guard availability == .ready, let (commands, supported) = environment(), supported else { return }
+        do {
+            let records = try await commands.attentionDestinations()
+            var reports: [AttentionDestinationReport] = []
+            for record in records {
+                do {
+                    reports.append(try await commands.attentionDestination(record.destinationId))
+                } catch let error as AttentionCommandError where error.code == "not_found" {
+                    continue // revoked and removed between the two reads
+                }
+            }
+            if destinations != reports { destinations = reports }
+            if destinationsError != nil { destinationsError = nil }
+        } catch {
+            destinationsError = error.localizedDescription
+        }
+    }
+
+    /// The notice that pushes are not being sent, or `nil`.
+    var destinationsNotice: String? {
+        AttentionDestinationText.modeNotice(mode: watchdogMode, destinations: destinations.map(\.destination))
     }
 
     // MARK: - Watching
