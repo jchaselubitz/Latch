@@ -27,6 +27,7 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
 | `codex.approval@1` | Codex | `needs_input` | `permission` | none (synthetic only) | 0 / 3 | 4 |
 | `codex.rate_limit@1` | Codex | `rate_limited` | `rate_limit` | none (synthetic only) | 0 / 4 | 3 |
 | `codex.stream_retry@2` | Codex | `connection_problem` | `retrying`, `retries_exhausted` | none (synthetic only) | 0 / 5 | 3 |
+| `codex.exit_error@1` | Codex | exit: `rate_limited`, `sign_in_required`, `connection_problem` | `rate_limit`, `sign_in`, `retries_exhausted` | none (synthetic only) | 0 / 5 | 3 |
 | `codex.signature@1` | Codex | signature | — | 0.177.3, unrecorded | 0 / 0 | 0 |
 
 ## Rules
@@ -212,6 +213,21 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
 - **Known gaps:**
   - No live capture yet: fixtures are synthetic, and the final-attempt and give-up wording is unverified against a real agent.
 
+### `codex.exit_error@1`
+
+- **Agent:** Codex
+- **Prompt:** Codex ended on an error and the shell prompt is back: its last history cell is an error (usage limit, retry limit, HTTP error status) or it printed a fatal "ERROR:" line
+- **Required evidence:** Read once, when Codex leaves a shell session's foreground and output has settled; primary screen. The last content row is the shell prompt at column 0; above it only blank rows and Codex's exit summary ("Token usage:", "To continue this session") at column 0; above those, ending Codex's output, either an error cell starting with ■ at column 0 (continuation rows indented by two) or a one-row "ERROR: " line at column 0, with a blank row directly above. Classes: "usage limit" or HTTP 429 is rate_limit (rate_limited); "exceeded retry limit, last status: <HTTP status>" is retry_limit, another "unexpected status <code>" is api_error, and the ERROR row is fatal (connection_problem/retries_exhausted); HTTP 401 is auth (sign_in_required). Any other error cell (an interrupted turn) is not matched.
+- **Languages:** en
+- **Positive fixtures:** `wd-codex-exit-error-100x30` (100x30, synthetic); `wd-codex-exit-error-200x50` (200x50, synthetic); `wd-codex-exit-error-80x24` (80x24, synthetic); `wd-codex-exit-error-api-100x30` (100x30, synthetic); `wd-codex-exit-error-fatal-100x30` (100x30, synthetic)
+- **Negative (quoted):** `wd-codex-exit-error-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-codex-exit-error-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-codex-exit-error-stale` (100x30, synthetic)
+- **Known gaps:**
+  - No live capture of Codex ending: fixtures are synthetic, and the exit summary, the fatal ERROR line and the blank row above the error are the author's reading of Codex.
+  - Not read when the whole session exits (the agent was the session's own process): the exit status covers that case.
+  - A shell prompt of more than one row, or a fatal ERROR message wrapped onto more than one row, is not matched.
+
 ### `codex.signature@1`
 
 - **Agent:** Codex
@@ -250,4 +266,5 @@ These prompts have no positive fixture recorded from a live agent. Record each o
 - `codex.approval` — Codex: Approval prompt ("Would you like to run the following command?", edits, permissions)
 - `codex.rate_limit` — Codex: Usage limit reached ("■ You've hit your usage limit … try again in/at …")
 - `codex.stream_retry` — Codex: Stream error retry banner ("Reconnecting… 2/5" in the live status row); the final attempt or the give-up error is retries exhausted
+- `codex.exit_error` — Codex: Codex ended on an error and the shell prompt is back: its last history cell is an error (usage limit, retry limit, HTTP error status) or it printed a fatal "ERROR:" line
 - Re-record with the agent version: `claude-code-trust-prompt`, `codex-startup`

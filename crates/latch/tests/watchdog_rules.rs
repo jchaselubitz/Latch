@@ -6,6 +6,13 @@
 //! rules must produce for it. The bytes are replayed through the real
 //! emulator, `latch_term::Terminal`, exactly as latchd renders a session.
 //!
+//! Exit rules (`RulePurpose::ExitError`) read the shell screen an agent left
+//! behind, and the runtime reads it with them only after an agent it
+//! identified left the foreground. They are therefore checked against every
+//! screen an agent drew and against their own fixture matrix (whose shell-cat
+//! negative must not match either), but not against the other plain-shell
+//! screens: a shell session no agent ran in is never read by them.
+//!
 //! This suite also generates `docs/WATCHDOG_COVERAGE.md`. To regenerate it
 //! after changing a rule or a fixture:
 //!
@@ -23,7 +30,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use latch::watchdog::rules::{
-    evaluate, evaluate_detailed, rules, signature, Agent, Cursor, RulePurpose, Screen,
+    evaluate, evaluate_detailed, exit_error, exit_error_detailed, rule, rules, signature, Agent,
+    Cursor, RulePurpose, Screen,
 };
 use latch_term::{Screen as _, ScreenModel};
 use proptest::prelude::*;
@@ -44,6 +52,16 @@ struct Fixture {
     variant: String,
     expect: Value,
     signature: bool,
+}
+
+impl Fixture {
+    /// Whether this fixture exercises an exit rule.
+    fn of_exit_rule(&self) -> bool {
+        self.rule
+            .as_deref()
+            .and_then(rule)
+            .is_some_and(|rule| matches!(rule.purpose, RulePurpose::ExitError { .. }))
+    }
 }
 
 fn vt_dir() -> PathBuf {
@@ -132,14 +150,27 @@ fn render(case: &Case, chunk: usize) -> Rendered {
     Rendered::of(&case.play_chunked(chunk).model())
 }
 
+/// What the rules say about one screen, for one agent.
+#[derive(Debug, PartialEq)]
+struct Verdict {
+    agent: Agent,
+    /// The blocker rules' observation.
+    live: Value,
+    /// The exit rule's observation.
+    exit: Value,
+    signed: bool,
+}
+
 /// Everything the rules say about one screen, for every agent.
-fn verdicts(rendered: &Rendered) -> Vec<(Agent, Value, bool)> {
+fn verdicts(rendered: &Rendered) -> Vec<Verdict> {
     let screen = rendered.screen();
     Agent::ALL
         .into_iter()
-        .map(|agent| {
-            let observation = serde_json::to_value(evaluate(agent, &screen)).unwrap();
-            (agent, observation, signature(agent, &screen).is_some())
+        .map(|agent| Verdict {
+            agent,
+            live: serde_json::to_value(evaluate(agent, &screen)).unwrap(),
+            exit: serde_json::to_value(exit_error(agent, &screen)).unwrap(),
+            signed: signature(agent, &screen).is_some(),
         })
         .collect()
 }
@@ -149,19 +180,35 @@ fn every_fixture_gets_the_observation_it_states() {
     let mut failures = Vec::new();
     for fixture in fixtures() {
         let rendered = render(&fixture.case, usize::MAX);
-        for (agent, observation, signed) in verdicts(&rendered) {
+        let exit_fixture = fixture.of_exit_rule();
+        for Verdict {
+            agent,
+            live,
+            exit,
+            signed,
+        } in verdicts(&rendered)
+        {
             let own = fixture.agent == Some(agent);
-            let want = if own {
-                fixture.expect.clone()
-            } else {
-                Value::Null
+            let want = |exit_rule: bool| {
+                if own && exit_rule == exit_fixture {
+                    fixture.expect.clone()
+                } else {
+                    Value::Null
+                }
             };
-            if observation != want {
-                failures.push(format!(
-                    "{} as {agent:?}: expected {want}, got {observation}\n{}",
-                    fixture.case.name,
-                    rendered.rows.join("\n")
-                ));
+            let mut checks = vec![("blocker", live, want(false))];
+            // An exit rule reads only a screen an agent left behind.
+            if fixture.agent.is_some() || exit_fixture {
+                checks.push(("exit", exit, want(true)));
+            }
+            for (which, observation, want) in checks {
+                if observation != want {
+                    failures.push(format!(
+                        "{} as {agent:?} ({which} rules): expected {want}, got {observation}\n{}",
+                        fixture.case.name,
+                        rendered.rows.join("\n")
+                    ));
+                }
             }
             if signed != (own && fixture.signature) {
                 failures.push(format!(
@@ -208,7 +255,7 @@ fn every_rule_has_its_fixture_matrix() {
                     missing.push(format!("{}: no captured screen confirms it", rule.id));
                 }
             }
-            RulePurpose::Blocker { .. } => {
+            RulePurpose::Blocker { .. } | RulePurpose::ExitError { .. } => {
                 for (cols, rows) in SIZES {
                     let found = mine.iter().any(|f| {
                         f.variant == "positive"
@@ -250,9 +297,18 @@ fn every_rule_has_its_fixture_matrix() {
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
-/// A positive, rendered: name, agent, rows, alternate screen, and the row
-/// where its prompt ends.
-type Positive = (String, Agent, Vec<String>, bool, usize);
+/// A positive, rendered: name, agent, rows, alternate screen, the row where
+/// its prompt ends, and whether it is an exit rule's.
+type Positive = (String, Agent, Vec<String>, bool, usize, bool);
+
+fn evaluate_as(agent: Agent, screen: &Screen<'_>, exit: bool) -> Option<serde_json::Value> {
+    let observation = if exit {
+        exit_error(agent, screen)
+    } else {
+        evaluate(agent, screen)
+    };
+    observation.map(|observation| serde_json::to_value(observation).unwrap())
+}
 
 /// The positives, rendered, with where each prompt ends.
 fn positives() -> Vec<Positive> {
@@ -262,14 +318,20 @@ fn positives() -> Vec<Positive> {
         .map(|fixture| {
             let agent = fixture.agent.expect("a positive names its agent");
             let rendered = render(&fixture.case, usize::MAX);
-            let finding = evaluate_detailed(agent, &rendered.screen())
-                .unwrap_or_else(|| panic!("{}: positive does not match", fixture.case.name));
+            let exit = fixture.of_exit_rule();
+            let finding = if exit {
+                exit_error_detailed(agent, &rendered.screen())
+            } else {
+                evaluate_detailed(agent, &rendered.screen())
+            }
+            .unwrap_or_else(|| panic!("{}: positive does not match", fixture.case.name));
             (
                 fixture.case.name,
                 agent,
                 rendered.rows,
                 rendered.alternate_screen,
                 finding.dialog_rows.end,
+                exit,
             )
         })
         .collect()
@@ -286,7 +348,8 @@ proptest! {
         row in "[ -~─│●❯›■⎿✻•·…]{0,24}[!-~─│●❯›■⎿✻•·…][ -~─│●❯›■⎿✻•·…]{0,60}",
     ) {
         let positives = positives_cached();
-        let (name, agent, rows, alternate_screen, end) = &positives[pick.index(positives.len())];
+        let (name, agent, rows, alternate_screen, end, exit) =
+            &positives[pick.index(positives.len())];
         let mut rows = rows.clone();
         rows.insert(*end, row.clone());
         // Keep the screen size: drop a blank bottom row, else scroll the top.
@@ -296,7 +359,13 @@ proptest! {
             rows.remove(0);
         }
         let screen = Screen::new(rows.iter().map(String::as_str), *alternate_screen);
-        prop_assert_eq!(evaluate(*agent, &screen), None, "{} followed by {:?}", name, row);
+        prop_assert_eq!(
+            evaluate_as(*agent, &screen, *exit),
+            None,
+            "{} followed by {:?}",
+            name,
+            row
+        );
     }
 }
 
@@ -409,6 +478,23 @@ fn coverage_markdown(fixtures: &[Fixture]) -> String {
                     .join(", "),
             ),
             RulePurpose::Signature => ("signature".to_owned(), "—".to_owned()),
+            RulePurpose::ExitError { outcomes } => {
+                let mut categories: Vec<String> = Vec::new();
+                for (category, _) in outcomes {
+                    let category = format!("`{}`", snake(category));
+                    if !categories.contains(&category) {
+                        categories.push(category);
+                    }
+                }
+                (
+                    format!("exit: {}", categories.join(", ")),
+                    outcomes
+                        .iter()
+                        .map(|(_, kind)| format!("`{}`", snake(kind)))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+            }
         };
         let positives: Vec<&&Fixture> = mine.iter().filter(|f| f.variant == "positive").collect();
         let captured: Vec<&&&Fixture> = positives.iter().filter(|f| !f.synthetic).collect();
@@ -437,7 +523,7 @@ fn coverage_markdown(fixtures: &[Fixture]) -> String {
         } else {
             versions.into_iter().collect::<Vec<_>>().join(", ")
         };
-        if captured.is_empty() && matches!(rule.purpose, RulePurpose::Blocker { .. }) {
+        if captured.is_empty() && !matches!(rule.purpose, RulePurpose::Signature) {
             uncaptured.push(rule);
         }
         let _ = writeln!(

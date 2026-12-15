@@ -23,6 +23,12 @@
 //! The rules do not confirm anything over time. The runtime must still require
 //! two identical observations at least 500 ms apart before it treats one as
 //! real (`docs/DECISION_SESSION_WATCHDOG.md`).
+//!
+//! **Exit rules** ([`exit_error`]) are read differently: once, when an agent
+//! the runtime identified leaves a shell session's foreground and the output
+//! has settled. They read the shell screen the agent left behind and report
+//! only a class ([`ExitClass`]) of the error the agent ended on. A shell
+//! session whose foreground never held a known agent is never read by them.
 
 mod claude;
 mod codex;
@@ -185,6 +191,53 @@ pub struct Observation {
     /// understood.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<RetryAt>,
+    /// The class of the error an agent ended on (exit rules only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class: Option<ExitClass>,
+}
+
+/// The class of the error an agent's last output before the shell prompt
+/// shows: a code, never the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitClass {
+    /// A usage or rate limit (HTTP 429 or the agent's usage-limit error).
+    RateLimit,
+    /// The agent gave up after its last retry.
+    RetryLimit,
+    /// The service refused the credentials (HTTP 401).
+    Auth,
+    /// Any other HTTP error status.
+    ApiError,
+    /// The agent's own fatal error line at exit.
+    Fatal,
+}
+
+impl ExitClass {
+    /// The class as reported in evidence (`request_kind`).
+    pub fn code(self) -> &'static str {
+        match self {
+            ExitClass::RateLimit => "rate_limit",
+            ExitClass::RetryLimit => "retry_limit",
+            ExitClass::Auth => "auth",
+            ExitClass::ApiError => "api_error",
+            ExitClass::Fatal => "fatal",
+        }
+    }
+
+    /// Category and kind, as for a Hub turn error: a limit is a rate limit
+    /// with no known reset, a refused credential is a sign-in, and anything
+    /// else means the agent stopped trying.
+    pub fn attention(self) -> (AttentionCategory, AttentionKind) {
+        match self {
+            ExitClass::RateLimit => (AttentionCategory::RateLimited, AttentionKind::RateLimit),
+            ExitClass::Auth => (AttentionCategory::SignInRequired, AttentionKind::SignIn),
+            ExitClass::RetryLimit | ExitClass::ApiError | ExitClass::Fatal => (
+                AttentionCategory::ConnectionProblem,
+                AttentionKind::RetriesExhausted,
+            ),
+        }
+    }
 }
 
 /// An observation and where on the screen the prompt that produced it is.
@@ -224,6 +277,13 @@ pub enum RulePurpose {
     },
     /// Confirms that a screen belongs to the agent; never opens an incident.
     Signature,
+    /// Reads, once, the shell screen an agent left behind when it ended
+    /// ([`exit_error`]), and reports the class of the error it ended on with
+    /// one of these category and kind pairs.
+    ExitError {
+        /// The category and kind each class maps to.
+        outcomes: &'static [(AttentionCategory, AttentionKind)],
+    },
 }
 
 /// Published metadata of one rule. The coverage document is generated from
@@ -266,6 +326,34 @@ impl RuleMeta {
                 category,
                 kind,
                 retry_at,
+                class: None,
+            },
+            dialog_rows,
+        }
+    }
+
+    pub(crate) fn exit_finding(
+        &'static self,
+        class: ExitClass,
+        dialog_rows: Range<usize>,
+    ) -> Finding {
+        let RulePurpose::ExitError { outcomes } = self.purpose else {
+            unreachable!("only an exit rule reports an exit class");
+        };
+        let (category, kind) = class.attention();
+        debug_assert!(
+            outcomes.contains(&(category, kind)),
+            "{} cannot report {class:?}",
+            self.id
+        );
+        Finding {
+            observation: Observation {
+                rule_id: self.id,
+                rule_version: self.version,
+                category,
+                kind,
+                retry_at: None,
+                class: Some(class),
             },
             dialog_rows,
         }
@@ -302,6 +390,22 @@ pub fn evaluate_detailed(agent: Agent, screen: &Screen<'_>) -> Option<Finding> {
     match agent {
         Agent::ClaudeCode => claude::evaluate(screen),
         Agent::Codex => codex::evaluate(screen),
+    }
+}
+
+/// Evaluates `agent`'s exit rule against the screen it left behind when it
+/// left a shell session's foreground: the class of the error it ended on, if
+/// its last output before the shell prompt is one. Never part of
+/// [`evaluate`]: a live agent's screen is not an exit.
+pub fn exit_error(agent: Agent, screen: &Screen<'_>) -> Option<Observation> {
+    exit_error_detailed(agent, screen).map(|finding| finding.observation)
+}
+
+/// [`exit_error`], with where the error and the shell prompt are.
+pub fn exit_error_detailed(agent: Agent, screen: &Screen<'_>) -> Option<Finding> {
+    match agent {
+        Agent::ClaudeCode => None,
+        Agent::Codex => codex::exit_error(screen),
     }
 }
 

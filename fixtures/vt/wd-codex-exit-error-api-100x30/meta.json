@@ -1,0 +1,30 @@
+{
+  "name": "wd-codex-exit-error-api-100x30",
+  "description": "Codex ended on an HTTP 500 error, with no exit summary.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 620
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). No capture of Codex ending: the exit summary, the fatal ERROR line and the error wording are the author's reading of Codex, unverified against a real agent.",
+    "rule": "codex.exit_error",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.exit_error",
+      "rule_version": 1,
+      "category": "connection_problem",
+      "kind": "retries_exhausted",
+      "class": "api_error"
+    },
+    "signature": false
+  }
+}

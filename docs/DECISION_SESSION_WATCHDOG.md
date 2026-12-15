@@ -168,7 +168,8 @@ version's fixtures stay in the corpus as regression cases:
 `claude.workspace_trust@2` (2.1.346 dialog; the earlier capture still
 matches), `codex.project_trust@2` (0.177.3 "Folder access" dialog; the @1
 synthetic fixtures still match), `claude.api_retry@2` and
-`codex.stream_retry@2` (retries exhausted, below). `scripts/synth-watchdog-vt.py`
+`codex.stream_retry@2` (retries exhausted, below). W20 added
+`codex.exit_error@1`. `scripts/synth-watchdog-vt.py`
 keeps `RULE_VERSIONS` in step with the rules.
 
 ## Codex update prompt (W14 D6, W15)
@@ -218,8 +219,8 @@ The return-to-shell rule (`agent_stopped`/`returned_to_shell`) is unchanged: it
 still requires the Hub's `Working` phase at the moment the agent leaves the
 foreground. Screen progress is **not** used as "confirmed work" there, because
 the user typing `/exit` changes the screen too and would turn an ordinary quit
-into an alert. "An error footer on screen" (plan §4) is not read; it stays an
-open gap.
+into an alert. "An error footer on screen" (plan §4) is read from W20 for
+Codex, as its own observation rather than as "confirmed work" (below).
 
 ## Retries exhausted from the screen (W15)
 
@@ -244,6 +245,61 @@ notice kind, in `request_kind`: `rate_limit` (shown as `rate_limited`/
 `api_error` or `error` (shown as `connection_problem`/`retries_exhausted`: the
 agent stopped trying). The error's message is never read. The evidence clears
 when the next turn starts. No alert category was added.
+
+## Codex error footer at return to shell (W20)
+
+W15 left the error a shell-session Codex ended on unread: when it left the
+foreground the watchdog reported only `Foreground { agent: None }`. From W20:
+
+- **When.** Only when an agent the runtime identified in a shell session's
+  foreground (executable plus screen signature) leaves it **and the shell's own
+  process takes the terminal back**. The worker waits until `bytes_from_child`
+  has been unchanged for 500 ms (the same distance as a confirming read), then
+  reads the screen **once** with the agent's exit rule. If another job or the
+  agent takes the foreground first, or 10 s pass, nothing is read. A shell
+  session whose foreground never held a known agent is never read by it, so
+  shell output alone still never marks a session as an agent.
+- **What.** `codex.exit_error@1`, an exit rule (`RulePurpose::ExitError`,
+  separate from the live blocker rules): on the primary screen, the last
+  content row is the shell prompt at column 0; above it only blank rows and
+  Codex's exit summary ("Token usage:", "To continue this session, run codex
+  resume …"); above those, ending Codex's output, a ■ error cell at column 0
+  (continuation rows indented) or a one-row `ERROR: ` line, with a blank row
+  directly above (Codex separates cells by a blank row; a `cat` command line
+  directly above does not match). An error cell with no known class, such as an
+  interrupted turn, does not match; quoted text (indented inside an answer)
+  and an error above a later successful turn do not either.
+- **Evidence.** One screen observation, key `codex.exit_error`, with the rule,
+  the agent and the error's class in `request_kind` only: `rate_limit` ("usage
+  limit" or HTTP 429) → `rate_limited`/`rate_limit` with no reset time;
+  `auth` (HTTP 401) → `sign_in_required`/`sign_in`; `retry_limit` ("exceeded
+  retry limit"), `api_error` (another HTTP error status) and `fatal` (the
+  `ERROR:` line) → `connection_problem`/`retries_exhausted`. No screen text and
+  no screen hash. No category, kind or schema was added.
+- **One failure, one incident.** The live screen evidence Codex showed before
+  it ended (for example `codex.stream_retry` on the give-up cell) is held until
+  the exit read and cleared after the exit evidence is reported, so the engine
+  merges both into the incident already open instead of resolving it and
+  opening a second. If the Hub reports a turn error (`turn_error`) for the
+  session, the screen observation is not reported, and a turn error arriving
+  later clears it: the Hub's structured class wins. (Today the Hub observes
+  only sessions launched as an agent, which never return to a shell, so the
+  two do not meet in practice.)
+- **Clearing.** When an agent is identified in that session's foreground again,
+  when the watch setting changes, when the session exits (`session_exited`)
+  and when the runtime stops watching it.
+- **Not read: the session's own exit.** When the agent is the session's own
+  process (a launched Codex) and the session exits, the screen is not read: the
+  engine resolves a session's evidence on exit, and the exit status already
+  opens `agent_stopped`. Attaching a class to that incident would change the
+  contract.
+- **Unverified.** No Codex exit has been captured. The fixtures
+  (`wd-codex-exit-error-*`) are synthetic, and the exit summary wording, the
+  `ERROR:` line, the blank row above the error and the "unexpected status
+  <code>" wording are the author's reading of Codex. To verify live: in a
+  plain shell in Latch, run `codex`, end a turn on an error (no network, an
+  invalid API key, or a used-up limit), quit with Ctrl+C, and record the screen
+  after the shell prompt returns (`scripts/capture-vt.py`).
 
 ## Agent state reports (OSC 7501), evaluated in W15: future work
 

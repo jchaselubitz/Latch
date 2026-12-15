@@ -1,0 +1,30 @@
+{
+  "name": "wd-codex-exit-error-200x50",
+  "description": "Codex ended on an HTTP 401 error; the shell prompt is back. 200x50.",
+  "size": {
+    "cols": 200,
+    "rows": 50
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 787
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). No capture of Codex ending: the exit summary, the fatal ERROR line and the error wording are the author's reading of Codex, unverified against a real agent.",
+    "rule": "codex.exit_error",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "codex.exit_error",
+      "rule_version": 1,
+      "category": "sign_in_required",
+      "kind": "sign_in",
+      "class": "auth"
+    },
+    "signature": false
+  }
+}

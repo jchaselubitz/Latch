@@ -30,6 +30,11 @@
 //!
 //!   enter continue · esc skip
 //! ```
+//!
+//! When Codex ends, its viewport is cleared and the history cells stay on the
+//! primary screen, followed by its exit summary (token usage, how to resume)
+//! or, for a fatal error, an `ERROR:` line, and then the shell's prompt. The
+//! exit rule (`codex.exit_error`) reads that screen once.
 
 use crate::attention::contract::{AttentionCategory, AttentionKind};
 
@@ -38,18 +43,19 @@ use super::layout::{
     option_row, prev_content, rows_above, starts_with_ignore_case, starts_with_month,
     trailing_dialog,
 };
-use super::{Agent, Finding, RetryAt, RuleMeta, RulePurpose, Screen, Signature};
+use super::{Agent, ExitClass, Finding, RetryAt, RuleMeta, RulePurpose, Screen, Signature};
 
 const POINTER: char = '›';
 const EN: &[&str] = &["en"];
 
-pub(super) static RULES: [&RuleMeta; 7] = [
+pub(super) static RULES: [&RuleMeta; 8] = [
     &SIGN_IN,
     &PROJECT_TRUST,
     &UPDATE_PROMPT,
     &APPROVAL,
     &RATE_LIMIT,
     &STREAM_RETRY,
+    &EXIT_ERROR,
     &SIGNATURE,
 ];
 
@@ -174,6 +180,43 @@ static STREAM_RETRY: RuleMeta = RuleMeta {
     languages: EN,
     known_gaps: &[
         "No live capture yet: fixtures are synthetic, and the final-attempt and give-up wording is unverified against a real agent.",
+    ],
+};
+
+static EXIT_ERROR: RuleMeta = RuleMeta {
+    id: "codex.exit_error",
+    version: 1,
+    agent: Agent::Codex,
+    purpose: RulePurpose::ExitError {
+        outcomes: &[
+            (AttentionCategory::RateLimited, AttentionKind::RateLimit),
+            (AttentionCategory::SignInRequired, AttentionKind::SignIn),
+            (
+                AttentionCategory::ConnectionProblem,
+                AttentionKind::RetriesExhausted,
+            ),
+        ],
+    },
+    prompt: "Codex ended on an error and the shell prompt is back: its last history cell is an error \
+             (usage limit, retry limit, HTTP error status) or it printed a fatal \"ERROR:\" line",
+    evidence: "Read once, when Codex leaves a shell session's foreground and output has settled; \
+               primary screen. The last content row is the shell prompt at column 0; above it only \
+               blank rows and Codex's exit summary (\"Token usage:\", \"To continue this session\") \
+               at column 0; above those, ending Codex's output, either an error cell starting with ■ \
+               at column 0 (continuation rows indented by two) or a one-row \"ERROR: \" line at \
+               column 0, with a blank row directly above. Classes: \
+               \"usage limit\" or HTTP 429 is rate_limit (rate_limited); \"exceeded retry limit, last \
+               status: <HTTP status>\" is retry_limit, another \"unexpected status <code>\" is \
+               api_error, and the ERROR row is fatal (connection_problem/retries_exhausted); HTTP 401 \
+               is auth (sign_in_required). Any other error cell (an interrupted turn) is not matched.",
+    languages: EN,
+    known_gaps: &[
+        "No live capture of Codex ending: fixtures are synthetic, and the exit summary, the \
+         fatal ERROR line and the blank row above the error are the author's reading of Codex.",
+        "Not read when the whole session exits (the agent was the session's own process): the \
+         exit status covers that case.",
+        "A shell prompt of more than one row, or a fatal ERROR message wrapped onto more than \
+         one row, is not matched.",
     ],
 };
 
@@ -437,6 +480,91 @@ fn stream_gave_up(screen: &Screen<'_>) -> Option<Finding> {
         .is_some_and(|status| is_http_status(status.trim()));
     ends_with_status
         .then(|| STREAM_RETRY.finding(AttentionKind::RetriesExhausted, head..last + 1, None))
+}
+
+/// The error Codex ended on, read from the shell screen it left behind.
+pub(super) fn exit_error(screen: &Screen<'_>) -> Option<Finding> {
+    if screen.alternate_screen() {
+        return None;
+    }
+    let rows = screen.rows();
+    let prompt = screen.last_content()?;
+    if indent(rows[prompt]) > 0 || is_exit_output(rows[prompt]) {
+        return None;
+    }
+    // Codex's exit summary sits between its last cell and the prompt.
+    let end = (prompt.saturating_sub(6)..prompt)
+        .rev()
+        .find(|&index| !is_blank(rows[index]) && !is_exit_summary(rows[index]))?;
+    if rows[end + 1..prompt]
+        .iter()
+        .any(|row| !is_blank(row) && !is_exit_summary(row))
+    {
+        return None;
+    }
+    let (head, class) = fatal_line(rows, end).or_else(|| error_cell(rows, end))?;
+    // Codex separates its output from what came before by a blank row; a
+    // command line directly above (`cat`) is not Codex's.
+    if head == 0 || !is_blank(rows[head - 1]) {
+        return None;
+    }
+    Some(EXIT_ERROR.exit_finding(class, head..prompt + 1))
+}
+
+/// Rows Codex prints when it ends: its exit summary or a fatal error.
+fn is_exit_output(row: &str) -> bool {
+    row.starts_with('■') || row.starts_with("ERROR: ") || is_exit_summary(row)
+}
+
+fn is_exit_summary(row: &str) -> bool {
+    row.starts_with("Token usage:") || row.starts_with("To continue this session, run codex resume")
+}
+
+/// The fatal "ERROR: …" line Codex prints on its way out, as the row at
+/// `end`. A message wrapped onto more rows is not told apart from a shell
+/// prompt below it, so only a one-row message is read.
+fn fatal_line(rows: &[&str], end: usize) -> Option<(usize, ExitClass)> {
+    rows[end]
+        .starts_with("ERROR: ")
+        .then_some((end, ExitClass::Fatal))
+}
+
+/// The ■ error cell ending at `end`, and its class. An error cell without a
+/// known class (an interrupted turn) is not an error exit.
+fn error_cell(rows: &[&str], end: usize) -> Option<(usize, ExitClass)> {
+    let head = history_cell_head(rows, end)?;
+    if !rows[head].starts_with("■ ") || rows[head + 1..=end].iter().any(|row| indent(row) < 2) {
+        return None;
+    }
+    let text = rows[head..=end]
+        .iter()
+        .map(|row| row.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let status = |marker: &str| {
+        after_ignore_case(&text, marker).and_then(|rest| {
+            let code = rest.trim_start().get(..3)?;
+            code.chars()
+                .all(|c| c.is_ascii_digit())
+                .then(|| code.parse::<u16>().ok())
+                .flatten()
+        })
+    };
+    let class = if contains_ignore_case(&text, "usage limit") {
+        ExitClass::RateLimit
+    } else if after_ignore_case(&text, "exceeded retry limit, last status:")
+        .is_some_and(|status| is_http_status(status.trim()))
+    {
+        ExitClass::RetryLimit
+    } else {
+        match status("unexpected status ")? {
+            401 => ExitClass::Auth,
+            429 => ExitClass::RateLimit,
+            400..=599 => ExitClass::ApiError,
+            _ => return None,
+        }
+    };
+    Some((head, class))
 }
 
 /// "503", "429 Too Many Requests": a three-digit code and its reason phrase.

@@ -1,0 +1,24 @@
+{
+  "name": "wd-codex-exit-error-shell-cat",
+  "description": "The give-up error printed by cat in a plain shell, prompt below it.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 173
+  },
+  "watchdog": {
+    "agent": null,
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). No capture of Codex ending: the exit summary, the fatal ERROR line and the error wording are the author's reading of Codex, unverified against a real agent.",
+    "rule": "codex.exit_error",
+    "variant": "shell-cat",
+    "expect": null,
+    "signature": false
+  }
+}

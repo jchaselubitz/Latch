@@ -77,11 +77,14 @@ fn text_alone_never_matches() {
         "Trust this folder?",
         "› 1. Trust and continue",
         "■ stream disconnected: exceeded retry limit, last status: 503",
+        "ERROR: Failed to start the session",
+        "user@host:~/project$",
     ];
     for agent in Agent::ALL {
         let screen = Screen::new(rows, false);
         assert_eq!(evaluate(agent, &screen), None, "{agent:?}");
         assert_eq!(signature(agent, &screen), None, "{agent:?}");
+        assert_eq!(exit_error(agent, &screen), None, "{agent:?}");
     }
 }
 
@@ -208,4 +211,132 @@ fn both_codex_trust_dialog_wordings_match_the_current_rule_version() {
     }
     // The @1 wording stays primary-screen only, as before.
     assert_eq!(kind_of(Agent::Codex, &old, true), None);
+}
+
+/// A Codex exit screen: history, the exit tail, then the shell prompt.
+fn codex_exit(history: &[&'static str], tail: &[&'static str]) -> Vec<&'static str> {
+    let mut rows = vec![
+        "╭──────────────────────────────╮",
+        "│ >_ OpenAI Codex (v0.177.3)   │",
+        "╰──────────────────────────────╯",
+        "",
+        "› run the tests",
+        "",
+    ];
+    rows.extend_from_slice(history);
+    rows.extend_from_slice(tail);
+    rows.push("user@host:~/project$");
+    rows
+}
+
+fn exit_class(rows: &[&str]) -> Option<ExitClass> {
+    let screen = Screen::new(rows.iter().copied(), false);
+    assert_eq!(evaluate(Agent::Codex, &screen), None, "not a live screen");
+    assert_eq!(signature(Agent::Codex, &screen), None, "not a live screen");
+    assert_eq!(exit_error(Agent::ClaudeCode, &screen), None);
+    exit_error(Agent::Codex, &screen).map(|observation| observation.class.expect("a class"))
+}
+
+const SUMMARY: [&str; 3] = [
+    "",
+    "Token usage: total=12,345 input=10,000 (+ 8,000 cached) output=2,345",
+    "To continue this session, run codex resume 0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+];
+
+#[test]
+fn the_error_codex_ended_on_is_read_as_its_class() {
+    let gave_up = ["■ stream disconnected before completion: exceeded retry limit, last status: 503 Service Unavailable"];
+    assert_eq!(
+        exit_class(&codex_exit(&gave_up, &SUMMARY)),
+        Some(ExitClass::RetryLimit)
+    );
+    assert_eq!(
+        exit_class(&codex_exit(&gave_up, &[""])),
+        Some(ExitClass::RetryLimit)
+    );
+    assert_eq!(
+        exit_class(&codex_exit(&gave_up, &[])),
+        Some(ExitClass::RetryLimit)
+    );
+    let limit = [
+        "■ You've hit your usage limit. Upgrade to Pro (https://example.invalid/pricing), or try",
+        "  again in 2 hours 5 minutes.",
+    ];
+    assert_eq!(
+        exit_class(&codex_exit(&limit, &SUMMARY)),
+        Some(ExitClass::RateLimit)
+    );
+    let unauthorized = [
+        "■ unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+    ];
+    assert_eq!(
+        exit_class(&codex_exit(&unauthorized, &SUMMARY)),
+        Some(ExitClass::Auth)
+    );
+    let too_many = ["■ unexpected status 429 Too Many Requests: slow down"];
+    assert_eq!(
+        exit_class(&codex_exit(&too_many, &SUMMARY)),
+        Some(ExitClass::RateLimit)
+    );
+    let server = ["■ unexpected status 500 Internal Server Error: upstream failed"];
+    assert_eq!(
+        exit_class(&codex_exit(&server, &SUMMARY)),
+        Some(ExitClass::ApiError)
+    );
+    let fatal = [
+        "• Working on it.",
+        "",
+        "ERROR: Failed to start the session: connection refused",
+    ];
+    assert_eq!(exit_class(&codex_exit(&fatal, &[])), Some(ExitClass::Fatal));
+}
+
+#[test]
+fn no_exit_error_without_the_structure_of_one() {
+    // An interrupted turn is an error cell without an error class.
+    let interrupted = ["■ Conversation interrupted - tell the model what to do differently."];
+    assert_eq!(exit_class(&codex_exit(&interrupted, &SUMMARY)), None);
+    // Quoted inside an assistant cell.
+    let quoted = [
+        "• It looks like this:",
+        "    ■ stream disconnected: exceeded retry limit, last status: 503",
+    ];
+    assert_eq!(exit_class(&codex_exit(&quoted, &SUMMARY)), None);
+    // Stale: a later turn succeeded before Codex ended.
+    let stale = [
+        "■ stream disconnected: exceeded retry limit, last status: 503",
+        "",
+        "› try again",
+        "",
+        "• Done: the tests pass.",
+    ];
+    assert_eq!(exit_class(&codex_exit(&stale, &SUMMARY)), None);
+    // Printed by a command: no blank row between it and the command line.
+    let cat = [
+        "user@host:~/project$ cat log.txt",
+        "■ stream disconnected: exceeded retry limit, last status: 503",
+        "user@host:~/project$",
+    ];
+    assert_eq!(exit_class(&cat), None);
+    let cat_fatal = [
+        "user@host:~/project$ cat log.txt",
+        "ERROR: Failed to start the session",
+        "user@host:~/project$",
+    ];
+    assert_eq!(exit_class(&cat_fatal), None);
+    // Output after the error that is not Codex's exit summary.
+    let gave_up = ["■ stream disconnected: exceeded retry limit, last status: 503"];
+    let mut later = codex_exit(&gave_up, &SUMMARY);
+    later.insert(later.len() - 1, "user@host:~/project$ ls");
+    assert_eq!(exit_class(&later), None);
+    // The prompt not drawn yet: the last row is Codex's own.
+    let mut unsettled = codex_exit(&gave_up, &SUMMARY);
+    unsettled.pop();
+    assert_eq!(exit_class(&unsettled), None);
+    // The same screen on the alternate screen is not a shell.
+    let rows = codex_exit(&gave_up, &SUMMARY);
+    assert_eq!(
+        exit_error(Agent::Codex, &Screen::new(rows.iter().copied(), true)),
+        None
+    );
 }

@@ -1,0 +1,13 @@
+[H[2J╭────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.177.3)                 │
+│                                            │
+│ model:     default        /model to change │
+│ directory: ~/project                       │
+╰────────────────────────────────────────────╯
+
+› run the tests
+
+• I'll run the test suite.
+
+ERROR: Failed to start the session: connection refused
+user@host:~/project$[?25h

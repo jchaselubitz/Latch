@@ -14,6 +14,13 @@
 //! the agent started has held the terminal's foreground for two reads (a
 //! process group, never its name). Progress is sent at most once per
 //! [`PROGRESS_INTERVAL`].
+//!
+//! When an agent identified in a shell session's foreground leaves it and the
+//! shell's own process takes the terminal back, the worker waits for output
+//! to settle and reads the screen once with the agent's exit rule
+//! ([`rules::exit_error`]). An error the agent ended on is reported as one
+//! observation of its class only; it clears when an agent is started again
+//! in that session or the session ends.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -28,7 +35,7 @@ use super::kernel::{Events, KernelFailure, PassiveKernel};
 use super::observation::{
     ClearReason, Evidence, ProgressSignal, RuleRef, SessionCoverage, UnwatchReason, WatchChange,
 };
-use super::rules::{self, Agent, Screen};
+use super::rules::{self, Agent, ExitClass, Screen};
 use super::runtime::{Shared, WatchSetting};
 use super::structured::{PendingRequest, StructuredView, TurnErrorClass};
 use crate::attention::contract::{
@@ -49,6 +56,11 @@ pub const MIN_SNAPSHOT_GAP: Duration = Duration::from_secs(2);
 pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 /// Blocker key of structured evidence for a turn that ended in an error.
 pub(crate) const TURN_ERROR_KEY: &str = "turn_error";
+/// How long output must stay unchanged after an agent left the foreground
+/// before the screen it left behind is read.
+const EXIT_SETTLE: Duration = super::confirm::CONFIRM_AFTER;
+/// How long after the agent left its exit screen may still be read.
+const EXIT_WINDOW: Duration = Duration::from_secs(10);
 /// Longest single wait, so a stop request and a Hub change are noticed.
 const MAX_WAIT: Duration = Duration::from_secs(1);
 /// Wait before re-subscribing after the event stream broke.
@@ -107,6 +119,20 @@ impl Identity {
     }
 }
 
+/// The one read of the screen an agent left behind when it left a shell
+/// session's foreground.
+struct ExitCheck {
+    agent: Agent,
+    /// `bytes_from_child` at the last look, and since when it is unchanged.
+    bytes: u64,
+    since: Instant,
+    /// The read is dropped after this.
+    until: Instant,
+    /// The agent's confirmed screen evidence, cleared only after the read so
+    /// that the error it showed and the error it ended on stay one incident.
+    held: Option<Candidate>,
+}
+
 struct Worker {
     shared: Arc<Shared>,
     stop: Arc<StopSignal>,
@@ -132,6 +158,9 @@ struct Worker {
     structured_on: bool,
     structured: Option<StructuredView>,
     coverage: SessionCoverage,
+    exit_check: Option<ExitCheck>,
+    /// Rule id of the exit-error evidence open now.
+    exit_error: Option<&'static str>,
 }
 
 /// Runs one session's worker until the session ends or the runtime stops it.
@@ -162,6 +191,8 @@ pub(crate) fn run(shared: Arc<Shared>, stop: Arc<StopSignal>, target: Target) {
         foreground_job: None,
         structured_on: false,
         structured: None,
+        exit_check: None,
+        exit_error: None,
     };
     worker.identity = worker.declared_identity();
     let agent = worker.identity.agent();
@@ -271,19 +302,33 @@ impl Worker {
     }
 
     fn change_identity(&mut self, identity: Identity) {
+        self.change_identity_holding(identity, false);
+    }
+
+    /// [`Self::change_identity`]; with `hold`, the leaving agent's confirmed
+    /// screen evidence is returned instead of cleared.
+    fn change_identity_holding(&mut self, identity: Identity, hold: bool) -> Option<Candidate> {
         let was_foreground = matches!(self.identity, Identity::Foreground { .. });
         let is_foreground = matches!(identity, Identity::Foreground { .. });
         self.identity = identity;
         // Progress is measured against the new agent's screen.
         self.last_progress_hash = None;
         self.foreground_job = None;
+        // What the previous agent ended on no longer stands.
+        self.end_exit_check();
+        self.clear_exit_error(ClearReason::Gone);
         // Screen evidence belongs to the agent that drew it.
+        let mut held = None;
         if let Some(confirmed) = self.confirmer.take() {
-            self.emit(WatchChange::Cleared {
-                source: AttentionSource::Screen,
-                key: confirmed.rule_id.to_owned(),
-                reason: ClearReason::Gone,
-            });
+            if hold {
+                held = Some(confirmed);
+            } else {
+                self.emit(WatchChange::Cleared {
+                    source: AttentionSource::Screen,
+                    key: confirmed.rule_id.to_owned(),
+                    reason: ClearReason::Gone,
+                });
+            }
         }
         if was_foreground || is_foreground {
             self.emit(WatchChange::Foreground {
@@ -295,6 +340,36 @@ impl Worker {
             view.agent_from_foreground = is_foreground;
         });
         self.update_coverage();
+        held
+    }
+
+    /// Ends a pending exit read, clearing the evidence it held.
+    fn end_exit_check(&mut self) {
+        if let Some(held) = self.exit_check.take().and_then(|check| check.held) {
+            self.emit(WatchChange::Cleared {
+                source: AttentionSource::Screen,
+                key: held.rule_id.to_owned(),
+                reason: ClearReason::Gone,
+            });
+        }
+    }
+
+    fn clear_exit_error(&mut self, reason: ClearReason) {
+        if let Some(key) = self.exit_error.take() {
+            self.emit(WatchChange::Cleared {
+                source: AttentionSource::Screen,
+                key: key.to_owned(),
+                reason,
+            });
+        }
+    }
+
+    /// Whether the Hub reports that the newest turn ended in an error: then
+    /// it, not the screen, is the evidence of that failure.
+    fn hub_turn_error(&self) -> bool {
+        self.structured
+            .as_ref()
+            .is_some_and(|view| view.turn_error.is_some())
     }
 
     fn poll_structured(&mut self) {
@@ -327,6 +402,8 @@ impl Worker {
                 });
             }
             if let Some(class) = new_turn_error {
+                // The same failure read from the screen gives way to the Hub.
+                self.clear_exit_error(ClearReason::Gone);
                 self.emit(WatchChange::Observed {
                     evidence: turn_error_evidence(class, self.identity.agent()),
                 });
@@ -394,7 +471,24 @@ impl Worker {
         // foreground.
         if let Identity::Foreground { agent, pgid } = self.identity {
             if foreground != Some((agent, pgid)) {
-                self.change_identity(Identity::None);
+                // Back at the shell: read once what the agent ended on.
+                let returned = foreground.is_none() && shell_holds_foreground(&stat);
+                let held = self.change_identity_holding(Identity::None, returned);
+                if returned {
+                    self.exit_check = Some(ExitCheck {
+                        agent,
+                        bytes: stat.bytes_from_child,
+                        since: at,
+                        until: at + EXIT_WINDOW,
+                        held,
+                    });
+                }
+            }
+        }
+        if self.exit_check.is_some() {
+            if let Some(next) = self.check_exit(&stat, foreground.is_some(), at) {
+                self.next_eval = next;
+                return None;
             }
         }
         let wants_screen = self.identity.agent().is_some() || foreground.is_some();
@@ -525,6 +619,53 @@ impl Worker {
         }
     }
 
+    /// Advances the pending exit read. Returns when to evaluate next while it
+    /// is still pending; `None` once it is over.
+    fn check_exit(&mut self, stat: &Stat, agent_back: bool, at: Instant) -> Option<Instant> {
+        let check = self.exit_check.as_mut()?;
+        // Another job (or the agent again) took the terminal, or too late:
+        // what is on screen now is not what the agent left behind.
+        if agent_back || !shell_holds_foreground(stat) || at >= check.until {
+            self.end_exit_check();
+            return None;
+        }
+        if check.bytes != stat.bytes_from_child {
+            check.bytes = stat.bytes_from_child;
+            check.since = at;
+        }
+        if at.saturating_duration_since(check.since) < EXIT_SETTLE {
+            return Some(check.since + EXIT_SETTLE);
+        }
+        let agent = check.agent;
+        let text = match self.kernel.screen_text() {
+            Ok(text) => text,
+            Err(_) => {
+                // One read only: an unreadable screen reports nothing.
+                self.end_exit_check();
+                return None;
+            }
+        };
+        self.last_snapshot = Some(at);
+        let found = rules::exit_error(agent, &Screen::from_text(&text, stat.alternate_screen));
+        drop(text);
+        if let Some(observation) = found.filter(|_| !self.hub_turn_error()) {
+            if let Some(class) = observation.class {
+                self.emit(WatchChange::Observed {
+                    evidence: exit_error_evidence(
+                        observation.rule_id,
+                        observation.rule_version,
+                        class,
+                        agent,
+                    ),
+                });
+                self.exit_error = Some(observation.rule_id);
+            }
+        }
+        // Cleared after the new evidence, so one failure stays one incident.
+        self.end_exit_check();
+        None
+    }
+
     /// Reports progress, at most once per [`PROGRESS_INTERVAL`].
     fn note_progress(&mut self, signal: ProgressSignal, at: Instant) {
         if self
@@ -617,6 +758,14 @@ impl Worker {
     }
 
     fn clear_all(&mut self, reason: ClearReason) {
+        if let Some(held) = self.exit_check.take().and_then(|check| check.held) {
+            self.emit(WatchChange::Cleared {
+                source: AttentionSource::Screen,
+                key: held.rule_id.to_owned(),
+                reason,
+            });
+        }
+        self.clear_exit_error(reason);
         if let Some(confirmed) = self.confirmer.take() {
             self.emit(WatchChange::Cleared {
                 source: AttentionSource::Screen,
@@ -747,6 +896,38 @@ pub(crate) fn turn_error_evidence(class: TurnErrorClass, agent: Option<Agent>) -
     }
 }
 
+/// Screen evidence for the error an agent ended on: the rule and the error's
+/// class only. No screen hash: the screen it was read from is a shell's.
+pub(crate) fn exit_error_evidence(
+    rule_id: &'static str,
+    rule_version: u32,
+    class: ExitClass,
+    agent: Agent,
+) -> Evidence {
+    let (category, kind) = class.attention();
+    Evidence {
+        source: AttentionSource::Screen,
+        key: rule_id.to_owned(),
+        category,
+        kind,
+        retry_at: None,
+        rule: Some(RuleRef {
+            id: rule_id,
+            version: rule_version,
+        }),
+        request_kind: Some(class.code().to_owned()),
+        agent: Some(agent),
+        screen_hash: None,
+    }
+}
+
+/// Whether the session's own process (the shell) holds the terminal's
+/// foreground.
+fn shell_holds_foreground(stat: &Stat) -> bool {
+    stat.foreground
+        .is_some_and(|foreground| foreground.is_leader)
+}
+
 /// A hash of the screen without the agent's own status rows, so that a
 /// spinner, an elapsed-time counter or a retry countdown never counts as
 /// progress. Like [`screen_hash`], it names the screen without carrying it.
@@ -852,6 +1033,42 @@ mod tests {
             json,
             r#"{"source":"structured","key":"turn_error","category":"connection_problem","kind":"retries_exhausted","request_kind":"api_error","agent":"claude"}"#
         );
+    }
+
+    #[test]
+    fn an_exit_error_is_evidence_of_its_class_only() {
+        let evidence =
+            exit_error_evidence("codex.exit_error", 1, ExitClass::RetryLimit, Agent::Codex);
+        // The rule, the class and the agent: no screen text, command,
+        // directory or hash of the shell screen it was read from.
+        assert_eq!(
+            serde_json::to_string(&evidence).unwrap(),
+            r#"{"source":"screen","key":"codex.exit_error","category":"connection_problem","kind":"retries_exhausted","rule":{"id":"codex.exit_error","version":1},"request_kind":"retry_limit","agent":"codex"}"#
+        );
+        let limit = exit_error_evidence("codex.exit_error", 1, ExitClass::RateLimit, Agent::Codex);
+        assert_eq!(
+            (limit.category, limit.kind, limit.retry_at),
+            (
+                AttentionCategory::RateLimited,
+                AttentionKind::RateLimit,
+                None
+            )
+        );
+        let auth = exit_error_evidence("codex.exit_error", 1, ExitClass::Auth, Agent::Codex);
+        assert_eq!(
+            (auth.category, auth.kind),
+            (AttentionCategory::SignInRequired, AttentionKind::SignIn)
+        );
+        for class in [ExitClass::ApiError, ExitClass::Fatal] {
+            let other = exit_error_evidence("codex.exit_error", 1, class, Agent::Codex);
+            assert_eq!(
+                (other.category, other.kind),
+                (
+                    AttentionCategory::ConnectionProblem,
+                    AttentionKind::RetriesExhausted
+                )
+            );
+        }
     }
 
     #[test]

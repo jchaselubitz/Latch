@@ -1,0 +1,15 @@
+[H[2J╭────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.177.3)                 │
+│                                            │
+│ model:     default        /model to change │
+│ directory: ~/project                       │
+╰────────────────────────────────────────────╯
+
+› run the tests
+
+■ stream disconnected before completion: exceeded retry limit, last status: 503
+  Service Unavailable
+
+Token usage: total=12,345 input=10,000 (+ 8,000 cached) output=2,345
+To continue this session, run codex resume 0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
+user@host:~/project$[?25h

@@ -301,8 +301,35 @@ def codex_retry(cols, count="2/5"):
 
 
 def codex_gave_up(cols):
+    return ["› run the tests", ""] + codex_gave_up_cell(cols)
+
+
+def codex_gave_up_cell(cols):
     text = "stream disconnected before completion: exceeded retry limit, last status: 503 Service Unavailable"
-    return ["› run the tests", ""] + wrap(text, cols, indent="■ ", hanging="  ")
+    return wrap(text, cols, indent="■ ", hanging="  ")
+
+
+def codex_unauthorized_cell(cols):
+    text = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"
+    return wrap(text, cols, indent="■ ", hanging="  ")
+
+
+def codex_server_error_cell(cols):
+    text = "unexpected status 500 Internal Server Error: upstream request failed"
+    return wrap(text, cols, indent="■ ", hanging="  ")
+
+
+def codex_usage_limit_cell(cols):
+    return codex_rate_limit(cols)[2:]
+
+
+def codex_exit_summary():
+    """What Codex prints after its viewport is cleared, before the shell prompt."""
+    return [
+        "",
+        "Token usage: total=12,345 input=10,000 (+ 8,000 cached) output=2,345",
+        "To continue this session, run codex resume 0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    ]
 
 
 # --- Screens ------------------------------------------------------------------
@@ -426,6 +453,23 @@ def codex_bottom(dialog):
         return Screen(codex_tui(cols, history, dialog(cols))[-height:])
 
     return screen
+
+
+def codex_exit(history, tail=None):
+    """Codex has ended: its history cells stay on the primary screen, its exit
+    summary (or a fatal error line) follows, then the shell prompt."""
+
+    def screen(cols, height):
+        rows = codex_header() + history(cols)
+        rows += codex_exit_summary() if tail is None else tail
+        rows += [SHELL]
+        return Screen(rows[-height:])
+
+    return screen
+
+
+def codex_exit_turn(cell):
+    return codex_exit(lambda cols: ["› run the tests", ""] + cell(cols))
 
 
 # --- Cases --------------------------------------------------------------------
@@ -646,6 +690,54 @@ def cases():
         signature=True, modeled_on=CODEX_MODEL + ". Usage-limit wording not captured.",
         description="The usage-limit cell with a wall-clock retry time.",
     )
+
+    # codex.exit_error: the shell screen Codex leaves behind when it ends.
+    exit_model = (
+        CODEX_MODEL + ". No capture of Codex ending: the exit summary, the fatal ERROR line and "
+        "the error wording are the author's reading of Codex, unverified against a real agent."
+    )
+
+    def exit_case(name, size, screen, expect_class, description, agent="codex"):
+        want = None
+        if expect_class is not None:
+            category, kind = {
+                "rate_limit": ("rate_limited", "rate_limit"),
+                "auth": ("sign_in_required", "sign_in"),
+            }.get(expect_class, ("connection_problem", "retries_exhausted"))
+            want = expect("codex.exit_error", category, kind)
+            want["class"] = expect_class
+        variant = "positive" if expect_class is not None else name.rsplit("-", 1)[-1]
+        if name.endswith("shell-cat"):
+            variant = "shell-cat"
+        out["wd-codex-exit-error-" + name] = dict(
+            agent=agent, rule="codex.exit_error", variant=variant, size=size, screen=screen,
+            expect=want, signature=False, modeled_on=exit_model, description=description,
+        )
+
+    exit_case("80x24", (80, 24), codex_exit_turn(codex_gave_up_cell), "retry_limit",
+              "Codex ended after giving up on a stream; the shell prompt is back. 80x24.")
+    exit_case("100x30", (100, 30), codex_exit_turn(codex_usage_limit_cell), "rate_limit",
+              "Codex ended on its usage-limit error; the shell prompt is back. 100x30.")
+    exit_case("200x50", (200, 50), codex_exit_turn(codex_unauthorized_cell), "auth",
+              "Codex ended on an HTTP 401 error; the shell prompt is back. 200x50.")
+    exit_case("api-100x30", (100, 30),
+              codex_exit(lambda cols: ["› run the tests", ""] + codex_server_error_cell(cols), tail=[""]),
+              "api_error", "Codex ended on an HTTP 500 error, with no exit summary.")
+    exit_case("fatal-100x30", (100, 30),
+              codex_exit(lambda cols: ["› run the tests", "", "• I'll run the test suite."],
+                         tail=["", "ERROR: Failed to start the session: connection refused"]),
+              "fatal", "Codex printed a fatal ERROR line as it ended.")
+    exit_case("quoted", (100, 30),
+              codex_exit(lambda cols: ["› what does that error look like?", "", "• It looks like this:", ""]
+                         + ["    " + row.strip() for row in codex_gave_up_cell(cols - 4)]),
+              None, "The give-up error quoted in Codex's answer, then Codex ended normally.")
+    exit_case("stale", (100, 30),
+              codex_exit(lambda cols: ["› run the tests", ""] + codex_gave_up_cell(cols)
+                         + ["", "› try again", "", "• Ran cargo test", "  └ test result: ok.", "",
+                            "• The tests pass now."]),
+              None, "An earlier give-up error above a later successful turn, then Codex ended.")
+    exit_case("shell-cat", (100, 30), shell_cat(codex_gave_up_cell), None,
+              "The give-up error printed by cat in a plain shell, prompt below it.", agent=None)
 
     # Shared negatives: evaluated against every rule of both agents.
     shell_history = [SHELL + " ls", "Cargo.toml  README.md  src", SHELL + " git status --short", " M src/lib.rs"]

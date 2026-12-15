@@ -1,0 +1,12 @@
+[H[2J╭────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.177.3)                 │
+│                                            │
+│ model:     default        /model to change │
+│ directory: ~/project                       │
+╰────────────────────────────────────────────╯
+
+› run the tests
+
+■ unexpected status 500 Internal Server Error: upstream request failed
+
+user@host:~/project$[?25h

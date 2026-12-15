@@ -1,0 +1,24 @@
+{
+  "name": "wd-codex-exit-error-stale",
+  "description": "An earlier give-up error above a later successful turn, then Codex ended.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 890
+  },
+  "watchdog": {
+    "agent": "codex",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the Codex TUI (inline viewport, › pointer, indented footer). No capture of Codex ending: the exit summary, the fatal ERROR line and the error wording are the author's reading of Codex, unverified against a real agent.",
+    "rule": "codex.exit_error",
+    "variant": "stale",
+    "expect": null,
+    "signature": false
+  }
+}

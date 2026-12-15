@@ -1528,3 +1528,273 @@ fn a_hub_turn_that_ends_in_an_error_is_one_structured_observation() {
     harness.stop(&id);
     runtime.stop();
 }
+
+impl Harness {
+    /// A stand-in `codex` the foreground check recognises: a copy of bash
+    /// named `codex`, so the executable leading the foreground job is one
+    /// named `codex` while it runs a script.
+    fn codex_binary(&self) -> PathBuf {
+        let bin = self.path("codex-exit-bin");
+        fs::create_dir_all(&bin).unwrap();
+        let codex = bin.join("codex");
+        if !codex.is_file() {
+            fs::copy("/bin/bash", &codex).unwrap();
+            // macOS kills a copied system binary on launch; an ad-hoc
+            // signature makes the copy an ordinary program.
+            #[cfg(target_os = "macos")]
+            assert_success(
+                &Command::new("/usr/bin/codesign")
+                    .args(["--force", "--sign", "-"])
+                    .arg(&codex)
+                    .output()
+                    .expect("codesign"),
+            );
+        }
+        codex
+    }
+}
+
+fn vt_input(name: &str) -> PathBuf {
+    repo_root().join("fixtures/vt").join(name).join("input.bin")
+}
+
+fn exit_error_observed(session: &str) -> impl Fn(&WatchEvent) -> bool + '_ {
+    observed(session, "codex.exit_error")
+}
+
+/// W20: Codex ending on an error in a shell session's foreground, with the
+/// shell back, is one observation of the error's class: no screen text, and
+/// one incident together with the error the live screen already showed. An
+/// agent started again in that session clears it.
+#[test]
+fn codex_ending_on_an_error_in_a_shell_is_one_observation_of_its_class() {
+    use latch::attention::{EngineConfig, ListFilter, SystemClock, WatchdogMode};
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let attention_dir = harness.path("attention");
+    let running = latch::attention::start_in(
+        &attention_dir,
+        EngineConfig {
+            mode: WatchdogMode::Shadow,
+            ..EngineConfig::default()
+        },
+        std::sync::Arc::new(SystemClock),
+        std::sync::Arc::new(runtime.handle()),
+    )
+    .expect("engine starts");
+    let mut stream = Stream::of(&runtime);
+    let codex = harness.codex_binary();
+    let (ended, restart) = (harness.path("ended"), harness.path("restart"));
+    // A job-control shell runs Codex, which shows its give-up error, then
+    // ends; the shell waits (builtins only, so it keeps the foreground) and
+    // starts Codex again. The trailing command keeps bash from replacing
+    // itself with the last Codex, which would make Codex the session leader.
+    let script = format!(
+        "set -m\n\
+         '{codex}' -c 'cat \"$1\"; until [ -e \"$2\" ]; do sleep 0.1; done; cat \"$3\"' codex '{live}' '{ended}' '{exit}'\n\
+         until [ -e '{restart}' ]; do read -t 0.1 -r _; done\n\
+         '{codex}' -c 'cat \"$1\"; while :; do sleep 1; done' codex '{idle}'\n\
+         exit 0\n",
+        codex = codex.display(),
+        live = vt_input("wd-codex-stream-retry-gave-up-80x24").display(),
+        exit = vt_input("wd-codex-exit-error-80x24").display(),
+        idle = vt_input("wd-codex-idle").display(),
+        ended = ended.display(),
+        restart = restart.display(),
+    );
+    let id = harness.create(&["/bin/bash", "-c", &script], 80, 24);
+    stream
+        .wait(Duration::from_secs(10), observed(&id, "codex.stream_retry"))
+        .expect("the live give-up error was observed");
+    let attention = running.attention();
+    wait_until(
+        || attention.list(&ListFilter::default()).incidents.len() == 1,
+        "no incident opened for the live give-up error",
+        Duration::from_secs(5),
+    );
+
+    fs::write(&ended, b"").unwrap();
+    let (event, _) = stream
+        .wait(Duration::from_secs(10), exit_error_observed(&id))
+        .expect("the error Codex ended on was observed");
+    let WatchChange::Observed { evidence } = &event.change else {
+        unreachable!()
+    };
+    assert_eq!(
+        serde_json::to_string(evidence).unwrap(),
+        r#"{"source":"screen","key":"codex.exit_error","category":"connection_problem","kind":"retries_exhausted","rule":{"id":"codex.exit_error","version":1},"request_kind":"retry_limit","agent":"codex"}"#
+    );
+    thread::sleep(Duration::from_secs(3));
+    stream.drain();
+    let changes: Vec<&WatchChange> = stream.for_session(&id).collect();
+    let exit_observed = changes
+        .iter()
+        .position(|change| matches!(change, WatchChange::Observed { evidence } if evidence.key == "codex.exit_error"))
+        .unwrap();
+    let live_cleared = changes
+        .iter()
+        .position(|change| matches!(change, WatchChange::Cleared { key, .. } if key == "codex.stream_retry"))
+        .expect("the live screen evidence was cleared");
+    assert!(
+        exit_observed < live_cleared,
+        "the exit error must be reported before the live error clears: {changes:#?}"
+    );
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|change| matches!(change, WatchChange::Observed { evidence } if evidence.key == "codex.exit_error"))
+            .count(),
+        1,
+        "{changes:#?}"
+    );
+    assert!(changes
+        .iter()
+        .any(|change| matches!(change, WatchChange::Foreground { agent: None })));
+    // One failure, one incident, still open.
+    let incidents = attention.list(&ListFilter::default()).incidents;
+    assert_eq!(incidents.len(), 1, "{incidents:#?}");
+    assert_eq!(incidents[0].category, AttentionCategory::ConnectionProblem);
+    assert_eq!(incidents[0].kind, AttentionKind::RetriesExhausted);
+    assert_eq!(incidents[0].resolution, None);
+
+    fs::write(&restart, b"").unwrap();
+    stream
+        .wait(Duration::from_secs(10), |event| {
+            event.session == id
+                && matches!(&event.change, WatchChange::Cleared { source: AttentionSource::Screen, key, reason: ClearReason::Gone } if key == "codex.exit_error")
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "starting Codex again did not clear the exit error: {:#?}",
+                stream.for_session(&id).collect::<Vec<_>>()
+            )
+        });
+    for event in &stream.seen {
+        let json = serde_json::to_string(event).unwrap();
+        for text in [
+            "503",
+            "Unavailable",
+            "disconnected",
+            "project",
+            "resume",
+            "Token",
+        ] {
+            assert!(!json.contains(text), "screen text in an event: {json}");
+        }
+    }
+    harness.stop(&id);
+    running.stop();
+    runtime.stop();
+}
+
+/// W20 negatives: the same error printed by `cat` in a plain shell, and
+/// Codex ending normally with an older error scrolled above a later
+/// successful turn, report nothing.
+#[test]
+fn a_printed_or_stale_codex_error_is_not_an_exit_error() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    let codex = harness.codex_binary();
+    let printed = harness.create(
+        &[
+            "/bin/bash",
+            "-c",
+            &format!(
+                "set -m; cat '{}'; while :; do read -t 1 -r _; done",
+                vt_input("wd-codex-exit-error-80x24").display()
+            ),
+        ],
+        80,
+        24,
+    );
+    let stale = harness.create(
+        &[
+            "/bin/bash",
+            "-c",
+            &format!(
+                "set -m\n'{codex}' -c 'cat \"$1\"; sleep 3; cat \"$2\"' codex '{idle}' '{stale}'\nwhile :; do read -t 1 -r _; done\n",
+                codex = codex.display(),
+                idle = vt_input("wd-codex-idle").display(),
+                stale = vt_input("wd-codex-exit-error-stale").display(),
+            ),
+        ],
+        100,
+        30,
+    );
+    stream
+        .wait(Duration::from_secs(10), |event| {
+            event.session == stale
+                && matches!(
+                    event.change,
+                    WatchChange::Foreground {
+                        agent: Some(Agent::Codex)
+                    }
+                )
+        })
+        .expect("Codex was identified in the shell's foreground");
+    stream
+        .wait(Duration::from_secs(10), |event| {
+            event.session == stale
+                && matches!(event.change, WatchChange::Foreground { agent: None })
+        })
+        .expect("Codex left the foreground");
+    // The exit read and several evaluation periods after it.
+    thread::sleep(Duration::from_secs(4));
+    stream.drain();
+    for session in [&printed, &stale] {
+        assert!(
+            !stream
+                .for_session(session)
+                .any(|change| matches!(change, WatchChange::Observed { .. })),
+            "{:#?}",
+            stream.for_session(session).collect::<Vec<_>>()
+        );
+    }
+    let views = runtime.handle().sessions();
+    let shell = views.iter().find(|view| view.session == printed).unwrap();
+    assert_eq!(shell.agent, None);
+    runtime.stop();
+}
+
+/// W20: the exit error clears when the session itself ends.
+#[test]
+fn an_exit_error_clears_when_the_session_exits() {
+    let _serial = serial();
+    let harness = Harness::new(false);
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    let codex = harness.codex_binary();
+    let quit = harness.path("quit");
+    let script = format!(
+        "set -m\n\
+         '{codex}' -c 'cat \"$1\"; sleep 2; cat \"$2\"' codex '{live}' '{exit}'\n\
+         until [ -e '{quit}' ]; do read -t 0.1 -r _; done\n\
+         exit 0\n",
+        codex = codex.display(),
+        live = vt_input("wd-codex-idle").display(),
+        exit = vt_input("wd-codex-exit-error-100x30").display(),
+        quit = quit.display(),
+    );
+    let id = harness.create(&["/bin/bash", "-c", &script], 100, 30);
+    let (event, _) = stream
+        .wait(Duration::from_secs(15), exit_error_observed(&id))
+        .expect("the error Codex ended on was observed");
+    let WatchChange::Observed { evidence } = &event.change else {
+        unreachable!()
+    };
+    assert_eq!(evidence.category, AttentionCategory::RateLimited);
+    assert_eq!(evidence.kind, AttentionKind::RateLimit);
+    assert_eq!(evidence.request_kind.as_deref(), Some("rate_limit"));
+    assert_eq!(evidence.retry_at, None);
+    fs::write(&quit, b"").unwrap();
+    stream
+        .wait(Duration::from_secs(10), |event| {
+            event.session == id
+                && matches!(&event.change, WatchChange::Cleared { source: AttentionSource::Screen, key, reason: ClearReason::SessionExited } if key == "codex.exit_error")
+        })
+        .expect("the session's exit cleared the exit error");
+    runtime.stop();
+}
