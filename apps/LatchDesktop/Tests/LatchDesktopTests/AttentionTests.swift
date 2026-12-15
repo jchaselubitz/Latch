@@ -78,6 +78,19 @@ private final class FakeCommands: AttentionCommands, @unchecked Sendable {
         return found
     }
     func attentionPreferences() async throws -> AttentionPreferences { preferences }
+    var destinationRecords: [AttentionDestinationRecord] = []
+    var destinationReports: [String: AttentionDestinationReport] = [:]
+    var destinationsError: Error?
+    func attentionDestinations() async throws -> [AttentionDestinationRecord] {
+        if let destinationsError { throw destinationsError }
+        return destinationRecords
+    }
+    func attentionDestination(_ id: String) async throws -> AttentionDestinationReport {
+        guard let found = destinationReports[id] else {
+            throw AttentionCommandError(code: "not_found", message: "no such destination")
+        }
+        return found
+    }
     func muteAttention(session: String, muted: Bool) async throws -> AttentionPreferences {
         mutes.append("\(muted ? "mute" : "unmute") \(session)")
         preferences.mutedSessions = muted ? [session] : []
@@ -758,5 +771,218 @@ final class AttentionClickThroughUITests: XCTestCase {
     private func tables(in view: NSView?) -> [NSTableView] {
         guard let view else { return [] }
         return (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap { tables(in: $0) }
+    }
+}
+
+// MARK: - Destinations
+
+/// Output of the branch's `latch attention destinations … --json`, recorded
+/// from a throwaway `LATCH_HOME` and never written by hand.
+private func destinationData(_ name: String) throws -> Data {
+    var url = URL(fileURLWithPath: #filePath)
+    url.deleteLastPathComponent()
+    return try Data(contentsOf: url.appendingPathComponent("Fixtures/destinations/\(name).json"))
+}
+
+private func destination(_ name: String) throws -> AttentionDestinationReport {
+    try JSONDecoder().decode(AttentionDestinationReport.self, from: destinationData(name))
+}
+
+private let shownFixtures = [
+    "show-local", "show-webhook-active", "show-webhook-failing", "show-webhook-paused",
+    "show-webhook-revoked", "show-mcp-none", "show-mcp-active", "show-mcp-lapsed", "show-mcp-gone",
+]
+
+/// Every string a report can put on screen.
+private func rendered(_ report: AttentionDestinationReport) -> [String] {
+    let summary = AttentionDestinationSummary(report)
+    var lines = [summary.title, summary.state, summary.lastDelivery, report.destination.destinationId]
+    lines += summary.failure
+    lines += summary.subscription.map { [$0] } ?? []
+    lines += summary.stages.flatMap { [$0.title, $0.detail] }
+    lines += AttentionDestinationText.host(of: report.endpoint).map { [$0] } ?? []
+    return lines
+}
+
+final class AttentionDestinationsTests: XCTestCase {
+    func testListDecodes() throws {
+        let report = try JSONDecoder().decode(
+            AttentionDestinationsReport.self, from: destinationData("list"))
+        XCTAssertEqual(report.destinations.count, 9)
+        XCTAssertEqual(
+            Set(report.destinations.map(\.kind)), ["local_stream", "webhook", "mcp_events"])
+        XCTAssertEqual(
+            Set(report.destinations.map(\.state)), ["active", "paused", "revoked", "failing"])
+    }
+
+    func testEachKindAndStateDecodes() throws {
+        let local = try destination("show-local")
+        XCTAssertEqual(local.destination.kind, "local_stream")
+        XCTAssertEqual(local.destination.state, "active")
+        XCTAssertNil(local.stages)
+        XCTAssertTrue(AttentionDestinationSummary(local).stages.isEmpty)
+
+        let active = try destination("show-webhook-active")
+        XCTAssertEqual(active.destination.state, "active")
+        XCTAssertEqual(active.stages?.transportAcceptedEvent, "evt_w18_accepted")
+        XCTAssertEqual(active.destination.lastDelivery?.outcome, "accepted")
+
+        let failing = try destination("show-webhook-failing")
+        XCTAssertEqual(failing.destination.state, "failing")
+        XCTAssertEqual(failing.destination.failureCount, 4)
+        XCTAssertEqual(failing.destination.lastDelivery?.failure, "timeout")
+        XCTAssertNotNil(failing.nextAttemptAt)
+
+        XCTAssertEqual(try destination("show-webhook-paused").destination.state, "paused")
+        XCTAssertEqual(try destination("show-webhook-revoked").destination.state, "revoked")
+
+        XCTAssertNil(try destination("show-mcp-none").subscription)
+        let subscribed = try destination("show-mcp-active")
+        XCTAssertEqual(subscribed.subscription?.status, "active")
+        XCTAssertEqual(subscribed.subscription?.callbackHost, "connectors.api.openai.com")
+        XCTAssertEqual(try destination("show-mcp-lapsed").subscription?.status, "lapsed")
+        XCTAssertEqual(try destination("show-mcp-gone").subscription?.status, "gone")
+    }
+
+    func testSubscriptionStatusLines() throws {
+        let line = { try AttentionDestinationSummary(destination($0)).subscription ?? "" }
+        XCTAssertTrue(try line("show-mcp-none").hasPrefix("Subscription: none"))
+        XCTAssertTrue(try line("show-mcp-active").hasPrefix("Subscription: active (connectors.api.openai.com), renew before"))
+        XCTAssertTrue(try line("show-mcp-lapsed").hasPrefix("Subscription: lapsed"))
+        XCTAssertTrue(try line("show-mcp-gone").hasPrefix("Subscription: gone"))
+        XCTAssertNil(try AttentionDestinationSummary(destination("show-webhook-active")).subscription)
+    }
+
+    func testFailingDestinationShowsCountClassAndNextAttempt() throws {
+        let lines = AttentionDestinationSummary(try destination("show-webhook-failing")).failure
+        XCTAssertEqual(lines.first, "4 failed deliveries in a row")
+        XCTAssertTrue(lines.contains("The receiver did not answer in time"))
+        XCTAssertTrue(lines.contains { $0.hasPrefix("Next attempt ") }, "\(lines)")
+        XCTAssertTrue(AttentionDestinationSummary(try destination("show-webhook-active")).failure.isEmpty)
+    }
+
+    func testStagesAreFourRowsAndOnlyTheFirstShowsAResult() throws {
+        let rows = AttentionDestinationSummary(try destination("show-webhook-active")).stages
+        XCTAssertEqual(rows.map(\.title), [
+            "Accepted by transport", "Shown in the intended chat",
+            "A turn started without a prompt", "You were notified",
+        ])
+        guard case .accepted(_, let event) = rows[0].status else { return XCTFail("\(rows[0])") }
+        XCTAssertEqual(event, "evt_w18_accepted")
+        XCTAssertTrue(rows[0].detail.hasPrefix("Accepted "))
+        let none = AttentionDestinationSummary(try destination("show-mcp-none")).stages
+        XCTAssertEqual(none[0].status, .notYetAccepted)
+    }
+
+    func testAnUnobservableStageNeverRendersAsPassed() throws {
+        for name in shownFixtures {
+            for report in [try destination(name), try hostile(name)] {
+                for stage in AttentionDestinationSummary(report).stages.dropFirst() {
+                    XCTAssertEqual(stage.status, .notObservable, "\(name) \(stage.title)")
+                    XCTAssertEqual(stage.detail, "not observable by Latch")
+                    for word in ["accepted", "passed", "confirmed", "ok", "delivered"] {
+                        XCTAssertFalse(stage.detail.lowercased().contains(word), "\(name) \(stage.detail)")
+                    }
+                }
+            }
+        }
+        // A report that claims nothing about the stages still cannot pass them.
+        let bare = AttentionDestinationReport(
+            destination: try destination("show-webhook-active").destination,
+            stages: AttentionDeliveryStages(notObservable: [], guide: "x"))
+        XCTAssertEqual(AttentionDestinationSummary(bare).stages.dropFirst().map(\.status),
+                       [.notObservable, .notObservable, .notObservable])
+    }
+
+    /// The recorded fixtures plus every field a secret could ride in.
+    private func hostile(_ name: String) throws -> AttentionDestinationReport {
+        var object = try JSONSerialization.jsonObject(with: destinationData(name)) as! [String: Any]
+        object["secret"] = "whsec_TOPSECRET"
+        object["token"] = "lmcp_TOPSECRET"
+        object["responseBody"] = "{\"error\":\"body-TOPSECRET\"}"
+        object["endpoint"] = "https://user:pass@hooks.example.com/path/TOPSECRET?token=TOPSECRET#frag"
+        if var subscription = object["subscription"] as? [String: Any] {
+            subscription["callbackUrl"] = "https://x.example/cb?token=TOPSECRET"
+            subscription["secret"] = "whsec_TOPSECRET"
+            object["subscription"] = subscription
+        }
+        let data = try JSONSerialization.data(withJSONObject: object)
+        return try JSONDecoder().decode(AttentionDestinationReport.self, from: data)
+    }
+
+    func testNoSecretShapedValueReachesARenderedString() throws {
+        let markers = ["whsec_", "lmcp_", "TOPSECRET", "QUERYSECRET", "token=", "?", "#", "user:pass", "/path", "hooks/abc"]
+        for name in shownFixtures {
+            for report in [try destination(name), try hostile(name)] {
+                for text in rendered(report) {
+                    for marker in markers {
+                        XCTAssertFalse(text.contains(marker), "\(name): \(marker) in \(text)")
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(
+            AttentionDestinationText.host(of: try hostile("show-webhook-active").endpoint),
+            "https://hooks.example.com")
+    }
+
+    func testShadowModeNotice() throws {
+        let webhook = try destination("show-webhook-active").destination
+        let local = try destination("show-local").destination
+        for mode in [nil, "", "shadow", " Shadow "] {
+            let notice = AttentionDestinationText.modeNotice(
+                mode: AttentionDestinationText.normalizedMode(mode), destinations: [webhook])
+            XCTAssertNotNil(notice, "\(String(describing: mode))")
+            XCTAssertTrue(notice?.contains("shadow mode") == true)
+            XCTAssertTrue(notice?.contains("send nothing") == true)
+        }
+        XCTAssertNil(AttentionDestinationText.modeNotice(mode: "on", destinations: [webhook]))
+        XCTAssertNil(AttentionDestinationText.modeNotice(mode: "shadow", destinations: [local]))
+        XCTAssertNil(AttentionDestinationText.modeNotice(mode: "shadow", destinations: []))
+    }
+
+    @MainActor
+    func testStoreReadsDestinationsAndSaysShadowWhenModeIsUnset() async throws {
+        let commands = FakeCommands()
+        commands.mode = nil
+        let names = ["show-webhook-active", "show-mcp-active"]
+        let reports = try names.map { try destination($0) }
+        commands.destinationRecords = reports.map(\.destination)
+        for report in reports { commands.destinationReports[report.destination.destinationId] = report }
+        let store = makeStore(commands)
+        await store.refresh()
+        await store.refreshDestinations()
+        XCTAssertEqual(store.destinations, reports)
+        XCTAssertEqual(store.watchdogMode, "shadow")
+        XCTAssertTrue(store.destinationsNotice?.contains("shadow mode") == true)
+
+        commands.mode = "on"
+        await store.refresh()
+        XCTAssertNil(store.destinationsNotice)
+    }
+
+    @MainActor
+    func testStoreKeepsTheLastListWhenAReadFails() async throws {
+        let commands = FakeCommands()
+        let report = try destination("show-webhook-active")
+        commands.destinationRecords = [report.destination]
+        commands.destinationReports[report.destination.destinationId] = report
+        let store = makeStore(commands)
+        await store.refresh()
+        await store.refreshDestinations()
+        commands.destinationsError = AttentionCommandError(code: "unavailable", message: "no gateway")
+        await store.refreshDestinations()
+        XCTAssertEqual(store.destinations, [report])
+        XCTAssertEqual(store.destinationsError, "no gateway")
+    }
+
+    @MainActor
+    func testEmptyStateNamesTheCreatingCommand() async throws {
+        let commands = FakeCommands()
+        let store = makeStore(commands)
+        await store.refresh()
+        await store.refreshDestinations()
+        XCTAssertTrue(store.destinations.isEmpty)
+        XCTAssertTrue(AttentionDestinationText.createCommand.hasPrefix("latch attention destinations add --kind "))
     }
 }

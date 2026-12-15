@@ -277,6 +277,15 @@ actor LatchClient: AttentionCommands {
         try attentionRequest(["prefs", "get", "--json"])
     }
 
+    func attentionDestinations() throws -> [AttentionDestinationRecord] {
+        let report: AttentionDestinationsReport = try attentionRequest(["destinations", "list", "--json"])
+        return report.destinations
+    }
+
+    func attentionDestination(_ id: String) throws -> AttentionDestinationReport {
+        try attentionRequest(["destinations", "show", id, "--json"])
+    }
+
     func muteAttention(session: String, muted: Bool) throws -> AttentionPreferences {
         try attentionRequest([muted ? "mute" : "unmute", session, "--json"])
     }
