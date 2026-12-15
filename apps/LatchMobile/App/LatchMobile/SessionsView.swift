@@ -44,7 +44,10 @@ struct SessionsView: View {
     /// What the search field filters the list by: title, folder, or agent.
     @State private var searchQuery = ""
 
-    var body: some View {
+    /// The browser with its selection tracking and the attention notice and
+    /// inbox. It is a separate property so that `body` stays a chain the
+    /// compiler can type-check in reasonable time.
+    private var attentionBrowser: some View {
         Group {
             if browserLayout == .columns {
                 columnBrowser
@@ -91,6 +94,10 @@ struct SessionsView: View {
         .sheet(isPresented: $showingAttention) {
             AttentionInboxView()
         }
+    }
+
+    var body: some View {
+        attentionBrowser
         .alert(
             "Can't open that session",
             isPresented: Binding(
