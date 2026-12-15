@@ -194,11 +194,16 @@ impl Harness {
     }
 
     /// When the prompt was first on screen, polled every 5 ms.
+    ///
+    /// This is a precondition, not a measured claim: detection latency is
+    /// timed from the instant returned here. The deadline is generous
+    /// because a loaded CI runner can take longer than five seconds to start
+    /// a session and paint.
     fn wait_painted(&self, id: &str) -> Instant {
         wait_until(
             || self.visible(id).contains(TRUST_TEXT),
             "the fake agent never painted the trust prompt",
-            Duration::from_secs(5),
+            Duration::from_secs(20),
         );
         Instant::now()
     }
