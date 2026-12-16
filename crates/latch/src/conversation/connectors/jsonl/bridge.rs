@@ -389,7 +389,7 @@ fn queue_update(object: &serde_json::Map<String, Value>) -> Option<ConnectorMuta
         "uncertain" => QueueDelivery::Uncertain,
         "refused" => QueueDelivery::Refused {
             reason: bounded_chars(
-                string(object, "detail")
+                &string(object, "detail")
                     .filter(|detail| !detail.is_empty())
                     .unwrap_or_else(|| "Claude refused the queued message.".to_owned()),
                 300,
@@ -460,11 +460,11 @@ fn bridge_commands(list: &[Value]) -> Vec<crate::conversation::AdvertisedCommand
             Some(crate::conversation::AdvertisedCommand {
                 name,
                 description: bounded_chars(
-                    string(object, "description").unwrap_or_default(),
+                    &string(object, "description").unwrap_or_default(),
                     MAX_COMMAND_DESCRIPTION_CHARS,
                 ),
                 source: string(object, "source")
-                    .map(|source| bounded_chars(source, MAX_COMMAND_SOURCE_CHARS)),
+                    .map(|source| bounded_chars(&source, MAX_COMMAND_SOURCE_CHARS)),
             })
         })
         .take(MAX_ADVERTISED_COMMANDS)
@@ -481,14 +481,6 @@ pub(super) fn bridge_permission_decision(label: &str) -> Option<&'static str> {
         Some("deny")
     } else {
         None
-    }
-}
-
-fn bounded_chars(text: String, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text
-    } else {
-        text.chars().take(max_chars).collect()
     }
 }
 

@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, Context};
 use serde::{Deserialize, Serialize};
 
+use super::control_grant_revision;
 use super::devices::{ensure_private_directory, read_json_or_default, write_json};
-use super::{control_grant_revision, random_hex};
 use crate::cli::serve::{directory, shared_files};
 use crate::session::paths::{LatchHome, FILE_MODE};
+use crate::util::random_hex;
 
 const MAX_GRANTS: usize = 128;
 

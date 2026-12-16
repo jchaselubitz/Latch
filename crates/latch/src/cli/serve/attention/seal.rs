@@ -189,10 +189,7 @@ mod tests {
         event_id: &str,
         wire: &str,
     ) -> Vec<u8> {
-        let bytes: Vec<u8> = (0..wire.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&wire[i..i + 2], 16).unwrap())
-            .collect();
+        let bytes = crate::hex::decode(wire).unwrap();
         let (encapped, ciphertext) = bytes.split_at(32);
         let encapped = <X25519HkdfSha256 as hpke::Kem>::EncappedKey::from_bytes(encapped).unwrap();
         hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
@@ -236,10 +233,7 @@ mod tests {
             serde_json::json!({"v": 2, "s": "ses_1", "n": "auth-refactor", "t": "Refactor auth", "k": "approval"})
         );
 
-        let bytes: Vec<u8> = (0..wire.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&wire[i..i + 2], 16).unwrap())
-            .collect();
+        let bytes = crate::hex::decode(&wire).unwrap();
         let (encapped, ciphertext) = bytes.split_at(32);
         let encapped = <X25519HkdfSha256 as hpke::Kem>::EncappedKey::from_bytes(encapped).unwrap();
         let wrong_event = hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
@@ -363,12 +357,7 @@ mod tests {
     /// build moved to version 2. A current phone still opens them.
     #[test]
     fn a_current_phone_still_opens_the_version_1_vectors() {
-        let unhex = |value: &str| -> Vec<u8> {
-            (0..value.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
-                .collect()
-        };
+        let unhex = |value: &str| -> Vec<u8> { crate::hex::decode(value).unwrap() };
         let secret =
             <X25519HkdfSha256 as hpke::Kem>::PrivateKey::from_bytes(&unhex(interop::SECRET))
                 .unwrap();
@@ -385,12 +374,7 @@ mod tests {
     /// and a phone that accepts only versions 1 and 2 refuses version 3.
     #[test]
     fn the_version_2_incident_vector_opens_and_version_3_is_refused() {
-        let unhex = |value: &str| -> Vec<u8> {
-            (0..value.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
-                .collect()
-        };
+        let unhex = |value: &str| -> Vec<u8> { crate::hex::decode(value).unwrap() };
         let secret =
             <X25519HkdfSha256 as hpke::Kem>::PrivateKey::from_bytes(&unhex(interop::SECRET))
                 .unwrap();
@@ -490,12 +474,7 @@ pub(crate) mod interop {
     fn the_shared_vector_opens() {
         use super::*;
         use hpke::OpModeR;
-        let unhex = |value: &str| -> Vec<u8> {
-            (0..value.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
-                .collect()
-        };
+        let unhex = |value: &str| -> Vec<u8> { crate::hex::decode(value).unwrap() };
         let secret =
             <X25519HkdfSha256 as hpke::Kem>::PrivateKey::from_bytes(&unhex(SECRET)).unwrap();
         let wire = unhex(WIRE);

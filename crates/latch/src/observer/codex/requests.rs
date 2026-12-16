@@ -701,11 +701,8 @@ fn fully_displayed(s: &str, limit: usize) -> bool {
 fn display(input: &str, limit: usize) -> String {
     let mut text = crate::conversation::codex_request_text(input, limit);
     if text.len() > limit {
-        let mut end = limit.saturating_sub('…'.len_utf8());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
+        let end = limit.saturating_sub('…'.len_utf8());
+        text.truncate(crate::util::floor_char_boundary(&text, end));
         text.push('…');
     }
     text

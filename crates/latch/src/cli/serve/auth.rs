@@ -1,7 +1,7 @@
 //! Bearer-token minting and request authentication.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -23,13 +23,7 @@ pub fn mint_token(path: &Path) -> anyhow::Result<String> {
                 .with_context(|| format!("cannot tighten {}", parent.display()))?;
         }
     }
-    let mut bytes = [0u8; TOKEN_BYTES];
-    OpenOptions::new()
-        .read(true)
-        .open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .context("cannot read /dev/urandom")?;
-    let token = crate::hex::encode(&bytes);
+    let token = crate::util::random_hex(TOKEN_BYTES).context("cannot read /dev/urandom")?;
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -77,16 +71,7 @@ pub fn token_matches(expected: &str, presented: &str) -> bool {
     if expected.is_empty() {
         return false;
     }
-    let left = expected.as_bytes();
-    let right = presented.as_bytes();
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (a, b) in left.iter().zip(right) {
-        diff |= a ^ b;
-    }
-    diff == 0
+    crate::util::constant_time_eq(expected.as_bytes(), presented.as_bytes())
 }
 
 /// The gateway only binds loopback, so a browser Origin is accepted only when

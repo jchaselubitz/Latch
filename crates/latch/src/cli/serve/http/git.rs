@@ -504,10 +504,7 @@ fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
 }
 
 fn is_hex(value: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
-    lengths.contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    crate::hex::is_lower_hex_in(value, lengths)
 }
 
 fn is_oid(value: &str) -> bool {

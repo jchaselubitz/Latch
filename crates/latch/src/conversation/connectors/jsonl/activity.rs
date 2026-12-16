@@ -190,11 +190,10 @@ fn bounded_text(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_owned();
     }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &text[..end])
+    format!(
+        "{}…",
+        &text[..crate::util::floor_char_boundary(text, max_bytes)]
+    )
 }
 
 fn clamp_percent(value: Option<&Value>) -> Option<u8> {

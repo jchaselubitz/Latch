@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -132,7 +132,7 @@ pub enum OperationOutcome {
 pub struct OperationRecord {
     pub id: String,
     pub epoch: OperationEpoch,
-    pub at_ms: u128,
+    pub at_ms: u64,
     pub outcome: OperationOutcome,
     #[serde(default)]
     pub action: Option<ConnectorAction>,
@@ -1164,7 +1164,7 @@ impl ConversationHub {
         let record = OperationRecord {
             id: operation_id,
             epoch: epoch.clone(),
-            at_ms: now_ms(),
+            at_ms: crate::util::unix_millis(),
             outcome: OperationOutcome::Started,
             action: Some(action.clone()),
             reconciled: false,
@@ -1745,9 +1745,9 @@ fn restore_operations(records: &mut VecDeque<OperationRecord>, values: Vec<serde
 /// forced out a record the client may still automatically retry, which the
 /// caller must answer by rotating the operation epoch.
 fn prune_operations(records: &mut VecDeque<OperationRecord>) -> bool {
-    let now = now_ms();
-    let cutoff = now.saturating_sub(OPERATION_RETENTION.as_millis());
-    let retry_cutoff = now.saturating_sub(CLIENT_RETRY_HORIZON.as_millis());
+    let now = crate::util::unix_millis();
+    let cutoff = now.saturating_sub(OPERATION_RETENTION.as_millis() as u64);
+    let retry_cutoff = now.saturating_sub(CLIENT_RETRY_HORIZON.as_millis() as u64);
     let mut evicted_retryable = false;
     let evictable = |record: &OperationRecord| {
         record.outcome != OperationOutcome::Started
@@ -1828,18 +1828,9 @@ fn canonical_json(value: &serde_json::Value) -> String {
         other => other.to_string(),
     }
 }
-fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-}
 fn fresh_epoch() -> OperationEpoch {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let nanos = crate::util::unix_nanos();
     OperationEpoch::new(format!(
         "op-{:x}-{nanos:x}-{:x}",
         std::process::id(),

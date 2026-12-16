@@ -284,9 +284,7 @@ fn write_temporary(dir: &Path, stored: &Stored) -> anyhow::Result<PathBuf> {
         ".{}.{}.{}.tmp",
         stored.receipt.request_id.to_ascii_lowercase(),
         std::process::id(),
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos())
+        crate::util::unix_nanos()
     ));
     let mut out = OpenOptions::new()
         .write(true)

@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -232,16 +232,16 @@ fn cursor(epoch: &str, seq: u64) -> AttentionCursor {
 
 /// A fresh random store epoch: 16 lowercase hex characters.
 pub(crate) fn new_epoch() -> String {
-    let mut bytes = [0u8; 8];
-    let random = File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
-    if random.is_err() {
-        use sha2::Digest;
-        let mut digest = sha2::Sha256::new();
-        digest.update(crate::util::unix_nanos().to_le_bytes());
-        digest.update(std::process::id().to_le_bytes());
-        bytes.copy_from_slice(&digest.finalize()[..8]);
+    match crate::util::random_bytes(8) {
+        Ok(bytes) => crate::hex::encode(&bytes),
+        Err(_) => {
+            use sha2::Digest;
+            let mut digest = sha2::Sha256::new();
+            digest.update(crate::util::unix_nanos().to_le_bytes());
+            digest.update(std::process::id().to_le_bytes());
+            crate::hex::encode(&digest.finalize()[..8])
+        }
     }
-    crate::hex::encode(&bytes)
 }
 
 fn io_error(message: impl Into<String>) -> io::Error {

@@ -279,7 +279,9 @@ impl Service {
         &self,
         enabled: bool,
     ) -> Result<AttentionPreferences, ServiceError> {
-        Ok(self.attention.with(|engine| engine.set_completion_alerts(enabled))?)
+        Ok(self
+            .attention
+            .with(|engine| engine.set_completion_alerts(enabled))?)
     }
 
     /// Mutes or unmutes one session. A muted incident stays open and
@@ -458,12 +460,7 @@ pub fn actor_ref_for_device(device: &str) -> String {
         return device.to_owned();
     }
     let digest = Sha256::digest(device.as_bytes());
-    let hex: String = digest
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("dev_{hex}")
+    format!("dev_{}", crate::hex::encode(&digest[..16]))
 }
 
 /// The actor reference of the person at this Mac's terminal.

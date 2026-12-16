@@ -8,7 +8,6 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -277,10 +276,7 @@ fn fresh_generation() -> String {
     format!(
         "{:x}-{:x}-{:x}",
         std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos(),
+        crate::util::unix_nanos(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )
 }

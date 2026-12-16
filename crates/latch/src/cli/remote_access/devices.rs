@@ -6,7 +6,7 @@ use anyhow::{anyhow, bail, Context};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -239,7 +239,7 @@ pub fn authorize_enrollment(
         bail!("controller identity is already enrolled");
     }
     let record = DeviceRecord {
-        device_id: random_hex(16)?,
+        device_id: crate::util::random_hex(16)?,
         name: name.to_owned(),
         public_key: device_public_key.to_owned(),
         permission,
@@ -513,11 +513,11 @@ fn identity(paths: &Paths) -> anyhow::Result<Identity> {
         return Ok(identity);
     }
     let mut private = [0_u8; 32];
-    fill_random(&mut private)?;
+    private.copy_from_slice(&crate::util::random_bytes(32)?);
     let secret = StaticSecret::from(private);
     let public = PublicKey::from(&secret);
     let identity = Identity {
-        device_id: random_hex(16)?,
+        device_id: crate::util::random_hex(16)?,
         private_key: crate::hex::encode(secret.as_bytes()),
         public_key: crate::hex::encode(public.as_bytes()),
         key_generation: initial_key_generation(),
@@ -597,7 +597,7 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         path.file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("state"),
-        random_hex(8)?
+        crate::util::random_hex(8)?
     ));
     let mut file = OpenOptions::new()
         .write(true)
@@ -698,37 +698,14 @@ fn load_identity_secret(paths: &Paths, _account: &str) -> anyhow::Result<String>
         .context("stored remote-access identity is not UTF-8")
 }
 
-fn fill_random(bytes: &mut [u8]) -> anyhow::Result<()> {
-    OpenOptions::new()
-        .read(true)
-        .open("/dev/urandom")?
-        .read_exact(bytes)?;
-    Ok(())
-}
-
-pub(crate) fn random_hex(bytes: usize) -> anyhow::Result<String> {
-    let mut data = vec![0_u8; bytes];
-    fill_random(&mut data)?;
-    Ok(crate::hex::encode(&data))
-}
-
 fn valid_prefixed_id(value: &str, prefix: &str) -> bool {
     value
         .strip_prefix(&format!("{prefix}_"))
-        .is_some_and(|hex| {
-            hex.len() == 32
-                && hex
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
+        .is_some_and(|hex| crate::hex::is_lower_hex(hex, 32))
 }
 
 fn decode_static_key(value: &str) -> anyhow::Result<Vec<u8>> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !crate::hex::is_lower_hex(value, 64) {
         bail!("device key must be 32-byte lowercase hexadecimal");
     }
     crate::hex::decode(value).ok_or_else(|| anyhow!("invalid hex value"))

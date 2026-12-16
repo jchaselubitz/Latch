@@ -158,7 +158,7 @@ fn fingerprint(path: &Path, entries: &[DirectoryEntry]) -> String {
         digest.update([0]);
         digest.update(entry.path.as_bytes());
     }
-    format!("{:x}", digest.finalize())
+    crate::hex::encode(&digest.finalize())
 }
 
 fn parse_cursor(cursor: &str, fingerprint: &str, len: usize) -> Result<usize, BrowseError> {

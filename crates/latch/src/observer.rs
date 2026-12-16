@@ -196,10 +196,7 @@ pub fn queue_claude_bridge_command(
     fs::set_permissions(&inbox, fs::Permissions::from_mode(DIR_MODE))?;
     payload.insert("id".to_owned(), Value::from(id));
     payload.insert("kind".to_owned(), Value::from(kind));
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let nanos = crate::util::unix_nanos();
     let name = format!("{nanos:032}-{}", std::process::id());
     let path = inbox.join(format!("{name}.json"));
     // The module may take the command the instant it carries its final name,
@@ -424,11 +421,7 @@ fn bound_hook_fields(object: &mut serde_json::Map<String, Value>) {
         if text.len() <= MAX_HOOK_FIELD_BYTES {
             continue;
         }
-        let mut end = MAX_HOOK_FIELD_BYTES;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
+        text.truncate(crate::util::floor_char_boundary(text, MAX_HOOK_FIELD_BYTES));
         text.push('…');
     }
 }
@@ -748,10 +741,7 @@ fn write_private(request: PrivateWrite<'_>) -> anyhow::Result<()> {
         .path
         .parent()
         .context("private file has no parent")?;
-    let nonce = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let nonce = crate::util::unix_nanos();
     let temp = parent.join(format!(".tmp-{}-{nonce}", std::process::id()));
     let mut file = OpenOptions::new()
         .create_new(true)

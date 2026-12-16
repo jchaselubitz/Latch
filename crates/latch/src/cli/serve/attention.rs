@@ -1035,7 +1035,9 @@ fn pending_events_at(home: &LatchHome, now: u64) -> Result<Vec<AttentionEvent>> 
     for (path, event) in entries {
         if event.kind == AttentionKind::Completion
             && !*completion_alerts_enabled.get_or_insert_with(|| {
-                crate::attention::store::completion_alerts_enabled(&crate::attention::attention_dir(home))
+                crate::attention::store::completion_alerts_enabled(
+                    &crate::attention::attention_dir(home),
+                )
             })
         {
             let _ = fs::remove_file(&path);
@@ -1476,10 +1478,7 @@ mod tests {
         assert_eq!(keyed.session_id.as_deref(), Some("ses_shared"));
 
         let wire = keyed.sealed.as_deref().expect("sealed payload");
-        let bytes: Vec<u8> = (0..wire.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&wire[i..i + 2], 16).unwrap())
-            .collect();
+        let bytes = crate::hex::decode(wire).unwrap();
         let (encapped, ciphertext) = bytes.split_at(32);
         let opened =
             hpke::single_shot_open::<hpke::aead::ChaCha20Poly1305, hpke::kdf::HkdfSha256, Kem>(
@@ -1648,10 +1647,7 @@ mod tests {
         }
 
         fn unhex(value: &str) -> Vec<u8> {
-            (0..value.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
-                .collect()
+            crate::hex::decode(value).unwrap()
         }
 
         fn open_sealed(rig: &Rig, event: &AttentionEvent) -> serde_json::Value {

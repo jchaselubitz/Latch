@@ -19,10 +19,9 @@ use super::contract::{
     SharedRoots,
 };
 use super::directory::MAX_PATH_BYTES;
-use crate::cli::remote_access::{
-    control_grant_revision, list_shared_roots, random_hex, SharedRootGrant,
-};
+use crate::cli::remote_access::{control_grant_revision, list_shared_roots, SharedRootGrant};
 use crate::session::paths::LatchHome;
+use crate::util::random_hex;
 
 const MAX_COMPONENTS: usize = 64;
 const MAX_NAME_BYTES: usize = 1024;

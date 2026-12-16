@@ -1,8 +1,7 @@
 //! Request lifetimes are scoped to one app-server connection. The private
 //! answer endpoint can only reach the current connection's exact request.
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use anyhow::Result;
@@ -28,10 +27,8 @@ pub(super) struct LiveRequests {
 
 impl LiveRequests {
     pub fn new() -> Result<Self> {
-        let mut nonce = [0; 16];
-        File::open("/dev/urandom")?.read_exact(&mut nonce)?;
         Ok(Self {
-            nonce: crate::hex::encode(&nonce),
+            nonce: crate::util::random_hex(16)?,
             next_request: 0,
             pending: HashMap::new(),
             patches: HashMap::new(),
@@ -178,6 +175,8 @@ fn close(relay: &mut Relay, id: &str, source: &str, decision: Option<String>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
+    use std::io::Read;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tungstenite::protocol::Role;

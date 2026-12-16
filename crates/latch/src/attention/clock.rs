@@ -6,7 +6,6 @@
 //! [`Clock`], so tests drive them with a [`FakeClock`] instead of sleeping.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A source of "now", in Unix milliseconds.
 pub trait Clock: Send + Sync + 'static {
@@ -20,10 +19,7 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_millis() as u64)
-            .unwrap_or_default()
+        crate::util::unix_millis()
     }
 }
 

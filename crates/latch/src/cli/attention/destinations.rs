@@ -28,7 +28,7 @@
 //! points to the guide for checking them by hand.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -253,13 +253,8 @@ fn digest(token: &str) -> String {
 }
 
 fn random_hex(bytes: usize) -> Result<String, ServiceError> {
-    let mut buffer = vec![0u8; bytes];
-    OpenOptions::new()
-        .read(true)
-        .open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut buffer))
-        .map_err(|error| ServiceError::Store(format!("cannot read /dev/urandom: {error}")))?;
-    Ok(crate::hex::encode(&buffer))
+    crate::util::random_hex(bytes)
+        .map_err(|error| ServiceError::Store(format!("cannot read /dev/urandom: {error}")))
 }
 
 fn write_digest(store: &Path, destination: &str, token: &str) -> std::io::Result<()> {
@@ -285,16 +280,6 @@ fn remove_digest(store: &Path, destination: &str) -> std::io::Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
-}
-
-/// Constant-time comparison of two equal-length ASCII digests.
-fn same(left: &str, right: &str) -> bool {
-    left.len() == right.len()
-        && left
-            .bytes()
-            .zip(right.bytes())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
 }
 
 pub(crate) fn valid_session_ref(session: &str) -> bool {
@@ -791,7 +776,9 @@ impl Service {
                 continue;
             };
             // Compare against every record, so timing does not say which.
-            if same(stored.trim(), &presented) && found.is_none() {
+            if crate::util::constant_time_eq(stored.trim().as_bytes(), presented.as_bytes())
+                && found.is_none()
+            {
                 found = Some(destination.destination_id);
             }
         }

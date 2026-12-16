@@ -20,7 +20,7 @@ pub mod service;
 pub(crate) mod testing;
 
 use std::io::{BufRead, Write};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -211,12 +211,6 @@ fn say(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
         .map_err(|error| Failure::new("failed", error.to_string()))
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
-
 fn incident_report(incident: AttentionIncident) -> AttentionIncidentReport {
     AttentionIncidentReport {
         schema: ATTENTION_INCIDENT_REPORT_SCHEMA.to_owned(),
@@ -244,7 +238,7 @@ fn print_incidents(
     out: &mut dyn Write,
     incidents: &[AttentionIncident],
 ) -> Result<(), Failure> {
-    let now = now_ms();
+    let now = crate::util::unix_millis();
     for incident in incidents {
         let name = session_name(home, &incident.session_ref);
         say(out, &render::incident(incident, now, name.as_deref()))?;

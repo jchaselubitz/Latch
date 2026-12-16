@@ -226,10 +226,7 @@ fn chat_id_for_session(metadata: &meta::SessionMeta) -> String {
     // and launch registration agree without using an integration's request ID.
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(format!("latch:saved-chat:{}", metadata.id));
-    let hex: String = hash[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hex = crate::hex::encode(&hash[..16]);
     format!(
         "{}-{}-8{}-a{}-{}",
         &hex[..8],

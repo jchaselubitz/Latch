@@ -124,7 +124,7 @@ impl Shared {
         let event = WatchEvent {
             seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1,
             session: session.to_owned(),
-            at_unix_ms: unix_ms(),
+            at_unix_ms: crate::util::unix_millis(),
             change,
         };
         if self.config.log {
@@ -222,13 +222,6 @@ fn apply(view: &mut SessionView, change: &WatchChange) {
         | WatchChange::StopRequested
         | WatchChange::Unwatched { .. } => {}
     }
-}
-
-fn unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or_default()
 }
 
 /// A running watchdog. Dropping it without [`Runtime::stop`] stops it too.

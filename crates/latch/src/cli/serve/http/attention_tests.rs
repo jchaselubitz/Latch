@@ -240,7 +240,10 @@ async fn every_response_validates_against_the_w1_schemas() {
     assert_valid("attention-preferences", &completions_off);
     assert_eq!(completions_off["completionAlertsEnabled"], false);
     assert_eq!(completions_off["mutedSessions"], watched["mutedSessions"]);
-    assert_eq!(completions_off["explicitWatches"], watched["explicitWatches"]);
+    assert_eq!(
+        completions_off["explicitWatches"],
+        watched["explicitWatches"]
+    );
 
     let mut legacy_preferences = muted;
     legacy_preferences

@@ -596,10 +596,7 @@ fn reasoning_arguments(agent: SessionAgent, effort: &str) -> [String; 2] {
 /// Hex SHA-256 of an orientation, the only form a receipt keeps.
 fn digest_instructions(text: &str) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::hex::encode(&Sha256::digest(text.as_bytes()))
 }
 
 fn failed(error: impl Into<anyhow::Error>) -> RemoteSessionError {
@@ -849,7 +846,7 @@ impl LocalLaunchBinding {
         Self {
             cwd: comparable_directory(&launch.cwd),
             program,
-            digest: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+            digest: crate::hex::encode(&digest),
         }
     }
 }

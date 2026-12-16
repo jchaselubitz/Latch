@@ -10,9 +10,10 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use super::{worktree, GitError, Worktree};
-use crate::cli::remote_access::{control_grant_revision, random_hex};
+use crate::cli::remote_access::control_grant_revision;
 use crate::cli::serve::contract::GitWorktreeOpen;
 use crate::session::paths::LatchHome;
+use crate::util::random_hex;
 
 const REFERENCE_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_PER_DEVICE: usize = 32;
