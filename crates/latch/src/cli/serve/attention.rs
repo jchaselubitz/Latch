@@ -53,7 +53,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -72,7 +71,7 @@ use crate::conversation::{
     ConversationHub, ConversationId, ConversationItemKind, ConversationPhase, MutationEffect,
     RequestStatus, SubscriberEvent,
 };
-use crate::session::paths::{LatchHome, DIR_MODE, FILE_MODE};
+use crate::session::paths::LatchHome;
 
 pub mod forward;
 pub mod seal;
@@ -923,30 +922,14 @@ fn watches_path(home: &LatchHome) -> PathBuf {
 }
 
 fn ensure_private(path: &Path) -> Result<()> {
-    fs::create_dir_all(path).with_context(|| format!("cannot create {}", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE))?;
-    Ok(())
+    crate::fsio::ensure_private_dir(path)
+        .with_context(|| format!("cannot create {}", path.display()))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().context("spool path has no parent")?;
     ensure_private(parent)?;
-    let temporary = parent.join(format!(
-        ".{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("event")
-    ));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(&temporary)?;
-    use std::io::Write;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&temporary, path)?;
+    crate::fsio::write_private_atomic_with(path, bytes, crate::fsio::WriteOptions::no_dir_sync())?;
     Ok(())
 }
 

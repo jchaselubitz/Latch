@@ -23,14 +23,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::attention::contract::AttentionEvent;
 use crate::attention::store::{valid_destination_id, write_atomic};
-use crate::session::paths::DIR_MODE;
 
 /// The directory under the attention store.
 pub const DELIVERY_DIR: &str = "delivery";
@@ -189,8 +187,7 @@ fn dir(store: &Path) -> PathBuf {
 
 fn ensure_dir(store: &Path) -> io::Result<PathBuf> {
     let dir = dir(store);
-    fs::create_dir_all(&dir)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(DIR_MODE))?;
+    crate::fsio::ensure_private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -308,6 +305,7 @@ pub fn remove_all(store: &Path, id: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn secrets_are_owner_only_and_removed_with_the_destination() {

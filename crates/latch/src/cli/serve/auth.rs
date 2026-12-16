@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::Context;
 use axum::http::{header, HeaderMap, HeaderValue};
 
-use crate::session::paths::{DIR_MODE, FILE_MODE};
+use crate::session::paths::FILE_MODE;
 
 const TOKEN_BYTES: usize = 32;
 const SUBPROTOCOL_PREFIX: &str = "latch.v2.";
@@ -17,10 +17,8 @@ const SUBPROTOCOL_PREFIX: &str = "latch.v2.";
 pub fn mint_token(path: &Path) -> anyhow::Result<String> {
     if let Some(parent) = path.parent() {
         if parent != Path::new("") {
-            fs::create_dir_all(parent)
+            crate::fsio::ensure_private_dir(parent)
                 .with_context(|| format!("cannot create {}", parent.display()))?;
-            fs::set_permissions(parent, fs::Permissions::from_mode(DIR_MODE))
-                .with_context(|| format!("cannot tighten {}", parent.display()))?;
         }
     }
     let token = crate::util::random_hex(TOKEN_BYTES).context("cannot read /dev/urandom")?;

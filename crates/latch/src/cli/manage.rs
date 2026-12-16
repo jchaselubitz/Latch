@@ -1,9 +1,8 @@
 //! Session management backed by authenticated latchd queries.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -19,7 +18,7 @@ use crate::conversation::connector_kind;
 use crate::engine::{self, SessionState, PROTOCOL_VERSION};
 use crate::session::manifest::TerminalSize;
 use crate::session::meta;
-use crate::session::paths::{LatchHome, SessionId, DIR_MODE, FILE_MODE};
+use crate::session::paths::{LatchHome, SessionId, DIR_MODE};
 use crate::session::timing;
 
 /// Default dead-pane retention.
@@ -623,18 +622,12 @@ fn write_config(path: &Path, values: &BTreeMap<String, String>) -> anyhow::Resul
             )
         })
         .collect::<String>();
-    let parent = path.parent().context("config path has no parent")?;
-    let temp = parent.join(format!(".config.toml.tmp-{}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(FILE_MODE)
-        .open(&temp)?;
-    file.write_all(body.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temp, path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(FILE_MODE))?;
+    path.parent().context("config path has no parent")?;
+    crate::fsio::write_private_atomic_with(
+        path,
+        body.as_bytes(),
+        crate::fsio::WriteOptions::no_dir_sync(),
+    )?;
     Ok(())
 }
 

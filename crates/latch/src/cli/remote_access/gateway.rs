@@ -6,14 +6,12 @@ use super::devices::{
 };
 use super::framing::{authorize_and_inject, request_framing, MAX_INITIAL_REQUEST};
 use crate::cli::serve::{load_token, mint_token};
-use crate::session::paths::{LatchHome, FILE_MODE};
+use crate::session::lifecycle::{PidLock, PidLockError};
+use crate::session::paths::LatchHome;
 use anyhow::{anyhow, bail, Context};
 use serde::Deserialize;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::net::SocketAddr;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -79,35 +77,21 @@ pub struct SharedGatewayOwner {
 }
 
 pub(super) struct GatewayOwnerLock {
-    file: fs::File,
+    _lock: PidLock,
 }
 
 impl GatewayOwnerLock {
     pub(super) fn acquire(path: &Path) -> anyhow::Result<Self> {
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(FILE_MODE)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .with_context(|| format!("cannot open {}", path.display()))?;
-        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if locked != 0 {
-            bail!("another Remote Link gateway supervisor is already running");
+        match PidLock::acquire(path) {
+            Ok(lock) => Ok(Self { _lock: lock }),
+            Err(PidLockError::Open(error)) => {
+                Err(error).with_context(|| format!("cannot open {}", path.display()))
+            }
+            Err(PidLockError::Held) => {
+                bail!("another Remote Link gateway supervisor is already running")
+            }
+            Err(PidLockError::Write(error)) => Err(error.into()),
         }
-        file.set_permissions(fs::Permissions::from_mode(FILE_MODE))?;
-        file.set_len(0)?;
-        writeln!(&file, "{}", std::process::id())?;
-        file.sync_data()?;
-        Ok(Self { file })
-    }
-}
-
-impl Drop for GatewayOwnerLock {
-    fn drop(&mut self) {
-        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 

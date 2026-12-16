@@ -1,13 +1,12 @@
 //! Host identity, enrollment, controller grants, and bounded audit storage.
 
 use super::DevicePermission;
-use crate::session::paths::{LatchHome, DIR_MODE, FILE_MODE};
+use crate::session::paths::LatchHome;
 use anyhow::{anyhow, bail, Context};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use x25519_dalek::{PublicKey, StaticSecret};
 const MAX_PAIRED_DEVICES: usize = 32;
@@ -543,11 +542,16 @@ fn ensure_root(paths: &Paths) -> anyhow::Result<()> {
 }
 
 pub(super) fn ensure_private_directory(path: &Path) -> anyhow::Result<()> {
-    fs::create_dir_all(path).with_context(|| format!("cannot create {}", path.display()))?;
+    // Checked before tightening too, so a symlink's target is never chmodded.
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        fs::metadata(path).with_context(|| format!("cannot create {}", path.display()))?;
+        bail!("refusing symlinked private directory {}", path.display());
+    }
+    crate::fsio::ensure_private_dir(path)
+        .with_context(|| format!("cannot create {}", path.display()))?;
     if fs::symlink_metadata(path)?.file_type().is_symlink() {
         bail!("refusing symlinked private directory {}", path.display());
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE))?;
     if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
         bail!("refusing non-private directory {}", path.display());
     }
@@ -592,24 +596,7 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         .parent()
         .ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
     ensure_private_directory(parent)?;
-    let temporary = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("state"),
-        crate::util::random_hex(8)?
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(FILE_MODE))?;
-    fs::rename(&temporary, path)?;
-    OpenOptions::new().read(true).open(parent)?.sync_all()?;
+    crate::fsio::write_private_atomic(path, bytes)?;
     Ok(())
 }
 

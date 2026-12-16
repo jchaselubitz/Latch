@@ -25,7 +25,6 @@
 //! (`0600`) so a person or a tunnel client can find it.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -44,7 +43,7 @@ use super::{
     MAX_MESSAGE_BYTES, PARSE_ERROR, SUPPORTED_VERSIONS,
 };
 use crate::cli::attention::service::Service;
-use crate::session::paths::{LatchHome, FILE_MODE};
+use crate::session::paths::LatchHome;
 
 /// Config key in `~/.latch/config.toml`: the loopback port to serve MCP on.
 pub const PORT_KEY: &str = "attention.mcp_http_port";
@@ -151,15 +150,7 @@ pub fn start_configured(home: &LatchHome, service: Service) -> Result<Option<Lis
 }
 
 fn write_private(path: &std::path::Path, document: &Value) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(path)?;
-    file.write_all(&serde_json::to_vec(document).expect("document serializes"))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(FILE_MODE))
+    crate::fsio::write_json_private_atomic(path, document)
 }
 
 /// Serves MCP for `service` on `127.0.0.1:port` (`0` picks a free port).

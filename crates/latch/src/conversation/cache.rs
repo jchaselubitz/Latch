@@ -4,13 +4,15 @@
 //! is asked to rebuild from its agent-owned source.
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+
+use crate::session::lifecycle::{PidLock, PidLockError};
+use crate::session::paths::GATEWAY_LOCK;
 
 use super::{CheckpointDelta, ConversationSnapshot, StampedMutation, MAX_CONVERSATION_BATCH_BYTES};
 
@@ -50,38 +52,25 @@ struct JournalHeader {
     journal_generation: String,
 }
 
+/// Exclusive ownership of the Conversation Hub cache under one root.
 pub struct GatewayLock {
-    file: File,
+    _lock: PidLock,
 }
 impl GatewayLock {
     pub fn acquire(root: &Path) -> Result<Self> {
         fs::create_dir_all(root)?;
-        let path = root.join("conversation-gateway.lock");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)?;
+        let path = root.join(GATEWAY_LOCK);
         // An advisory kernel lock survives neither process exit nor a crash.
         // A create-new sentinel would leave the gateway permanently wedged
         // after SIGKILL, precisely when restart recovery is most important.
-        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if locked != 0 {
-            bail!(
+        match PidLock::acquire(&path) {
+            Ok(lock) => Ok(Self { _lock: lock }),
+            Err(PidLockError::Held) => bail!(
                 "another latch serve process already owns the Conversation Hub cache at {}",
                 path.display()
-            );
+            ),
+            Err(PidLockError::Open(error) | PidLockError::Write(error)) => Err(error.into()),
         }
-        file.set_len(0)?;
-        writeln!(file, "{}", std::process::id())?;
-        file.sync_data()?;
-        Ok(Self { file })
-    }
-}
-impl Drop for GatewayLock {
-    fn drop(&mut self) {
-        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 

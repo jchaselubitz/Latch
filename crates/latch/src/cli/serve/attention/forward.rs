@@ -32,7 +32,6 @@ pub mod lease;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -43,7 +42,7 @@ use self::credential::{CredentialProblem, CredentialSource, ForwardingCredential
 use self::lease::Acquire;
 use super::AttentionEvent;
 use crate::cli::remote_access;
-use crate::session::paths::{LatchHome, DIR_MODE, FILE_MODE};
+use crate::session::paths::LatchHome;
 
 /// How often the forwarder looks at the spool, as Desktop's does.
 pub const INTERVAL: Duration = Duration::from_secs(2);
@@ -147,22 +146,14 @@ fn write_status(home: &LatchHome, status: &ForwarderStatus) {
     }
     let path = status_path(home);
     let Some(parent) = path.parent() else { return };
-    if fs::create_dir_all(parent).is_err()
-        || fs::set_permissions(parent, fs::Permissions::from_mode(DIR_MODE)).is_err()
-    {
+    if crate::fsio::ensure_private_dir(parent).is_err() {
         return;
     }
-    let temporary = parent.join(".attention-forwarder-status.json.tmp");
-    let written = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(&serde_json::to_vec(status).unwrap_or_default()));
-    if written.is_ok() {
-        let _ = fs::rename(&temporary, &path);
-    }
+    let _ = crate::fsio::write_private_atomic_with(
+        &path,
+        &serde_json::to_vec(status).unwrap_or_default(),
+        crate::fsio::WriteOptions::no_dir_sync(),
+    );
 }
 
 /// Why phone alerts are not reaching the control plane right now, for the

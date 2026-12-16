@@ -551,21 +551,12 @@ fn status(home: &LatchHome, state: &str) -> serde_json::Value {
 }
 
 fn write_file(path: &Path, contents: &str) -> anyhow::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| -> anyhow::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)?;
-        Ok(())
-    })();
-    let _ = std::fs::remove_file(temporary);
-    result.context("cannot save commit-message configuration")
+    crate::fsio::write_private_atomic_with(
+        path,
+        contents.as_bytes(),
+        crate::fsio::WriteOptions::no_dir_sync(),
+    )
+    .context("cannot save commit-message configuration")
 }
 
 fn read_key(stdin: bool, provider: Provider) -> anyhow::Result<Zeroizing<String>> {

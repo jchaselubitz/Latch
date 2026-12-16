@@ -4,7 +4,6 @@ use super::*;
 use crate::conversation::{ApplyResult, ConversationItemId, QueueDelivery};
 use std::collections::VecDeque;
 use std::io::Read;
-use std::os::fd::AsRawFd;
 
 const OWNER: &str = "codex-queue-owner";
 const RPC_PREFIX: &str = "latch-host-queue-";
@@ -89,12 +88,9 @@ pub(crate) fn status(paths: &SessionPaths, thread: &str) -> OwnerStatus {
     if fs::read_to_string(path).ok().as_deref() != Some(thread) {
         return OwnerStatus::Unsupported;
     }
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
-        OwnerStatus::Lost
-    } else if std::io::Error::last_os_error().kind() == ErrorKind::WouldBlock {
-        OwnerStatus::Live
-    } else {
-        OwnerStatus::Lost
+    match crate::session::lifecycle::try_lock(&file, libc::LOCK_SH) {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => OwnerStatus::Live,
+        _ => OwnerStatus::Lost,
     }
 }
 
@@ -442,9 +438,7 @@ impl Owner {
             .write(true)
             .mode(FILE_MODE)
             .open(&self.marker)?;
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
+        crate::session::lifecycle::try_lock(&file, libc::LOCK_EX)?;
         file.write_all(thread.as_bytes())?;
         Ok(file)
     }

@@ -1,9 +1,9 @@
 //! Coordinates session creation and service owners with removal of one home.
 
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,12 +12,91 @@ use super::paths::LatchHome;
 pub(crate) const OWNER_LEASE: &str = "uninstall-owner.lock";
 pub(crate) const REMOVAL_REQUEST: &str = "uninstall-request.lock";
 
-pub(crate) fn lock(file: &File, kind: libc::c_int) -> io::Result<()> {
+fn flock(file: &File, operation: libc::c_int) -> io::Result<()> {
     // SAFETY: the descriptor stays open for this call.
-    if unsafe { libc::flock(file.as_raw_fd(), kind | libc::LOCK_NB) } == 0 {
+    if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
+    }
+}
+
+/// Takes an advisory `flock` of `kind` (`LOCK_SH` or `LOCK_EX`) without
+/// waiting; a lock held elsewhere fails with [`io::ErrorKind::WouldBlock`].
+pub(crate) fn try_lock(file: &File, kind: libc::c_int) -> io::Result<()> {
+    flock(file, kind | libc::LOCK_NB)
+}
+
+/// Takes an advisory `flock` of `kind`, waiting for other holders.
+pub(crate) fn lock_blocking(file: &File, kind: libc::c_int) -> io::Result<()> {
+    flock(file, kind)
+}
+
+/// Releases this descriptor's advisory lock. Closing it does the same.
+pub(crate) fn unlock(file: &File) {
+    let _ = flock(file, libc::LOCK_UN);
+}
+
+/// Whether another open file description holds a lock on `path`. A missing
+/// or unreadable file counts as unheld; any failure to probe counts as held.
+pub(crate) fn held_by_other(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    if try_lock(&file, libc::LOCK_SH).is_err() {
+        return true;
+    }
+    unlock(&file);
+    false
+}
+
+/// Why [`PidLock::acquire`] failed.
+#[derive(Debug)]
+pub(crate) enum PidLockError {
+    /// The lock file could not be opened.
+    Open(io::Error),
+    /// Another process holds the lock.
+    Held,
+    /// The lock was taken but recording the pid failed.
+    Write(io::Error),
+}
+
+/// An exclusive, non-blocking `flock` on a private file that records the
+/// holder's pid. The kernel drops it when the process exits or crashes, so
+/// it never wedges after SIGKILL the way a create-new sentinel would.
+#[derive(Debug)]
+pub(crate) struct PidLock {
+    file: File,
+}
+
+impl PidLock {
+    /// Opens `path` (mode 0600, never through a symlink, without
+    /// truncating), locks it exclusively and writes this process's pid.
+    pub(crate) fn acquire(path: &Path) -> Result<Self, PidLockError> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(super::paths::FILE_MODE)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(PidLockError::Open)?;
+        try_lock(&file, libc::LOCK_EX).map_err(|_| PidLockError::Held)?;
+        let lock = Self { file };
+        let file = &lock.file;
+        file.set_permissions(std::fs::Permissions::from_mode(super::paths::FILE_MODE))
+            .and_then(|()| file.set_len(0))
+            .and_then(|()| writeln!(&*file, "{}", std::process::id()))
+            .and_then(|()| file.sync_data())
+            .map_err(PidLockError::Write)?;
+        Ok(lock)
+    }
+}
+
+impl Drop for PidLock {
+    fn drop(&mut self) {
+        unlock(&self.file);
     }
 }
 
@@ -26,7 +105,7 @@ pub(crate) fn directory_lock(path: &Path, kind: libc::c_int) -> io::Result<File>
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
         .open(path)?;
-    lock(&dir, kind)?;
+    try_lock(&dir, kind)?;
     let opened = dir.metadata()?;
     let current = std::fs::symlink_metadata(path)?;
     if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
@@ -46,10 +125,7 @@ pub(crate) fn creation_guard(home: &LatchHome) -> io::Result<File> {
 pub(crate) fn creation_guard_or_init(home: &LatchHome) -> io::Result<File> {
     match creation_guard(home) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(home.root())?;
+            crate::fsio::ensure_private_dir(home.root())?;
             creation_guard(home)
         }
         result => result,
@@ -84,7 +160,7 @@ impl ServiceLease {
         {
             anyhow::bail!("invalid Latch service lease");
         }
-        lock(&lease, libc::LOCK_SH)?;
+        try_lock(&lease, libc::LOCK_SH)?;
         Ok(Self {
             home: home.clone(),
             _lease: lease,
@@ -98,7 +174,8 @@ impl ServiceLease {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(self.home.root().join(REMOVAL_REQUEST));
         request.is_ok_and(|file| {
-            lock(&file, libc::LOCK_SH).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+            try_lock(&file, libc::LOCK_SH)
+                .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
         }) || !self.home.root().is_dir()
     }
 
@@ -113,4 +190,60 @@ impl ServiceLease {
 /// A dispatch-side check before launching a replacement service.
 pub(crate) fn removal_in_progress(home: &LatchHome) -> bool {
     creation_guard(home).is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_lock_is_exclusive_private_and_records_the_pid() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("owner.lock");
+        std::fs::write(&path, b"stale contents that are longer than a pid\n").unwrap();
+        let first = PidLock::acquire(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{}\n", std::process::id())
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().mode() & 0o777,
+            super::super::paths::FILE_MODE
+        );
+        assert!(matches!(PidLock::acquire(&path), Err(PidLockError::Held)));
+        assert!(held_by_other(&path));
+        drop(first);
+        assert!(!held_by_other(&path));
+        let _again = PidLock::acquire(&path).unwrap();
+    }
+
+    #[test]
+    fn pid_lock_refuses_a_symlink() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("target");
+        std::fs::write(&target, b"keep").unwrap();
+        let path = temp.path().join("owner.lock");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(matches!(
+            PidLock::acquire(&path),
+            Err(PidLockError::Open(_))
+        ));
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn try_lock_reports_would_block_and_blocking_lock_waits() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.lock");
+        let first = File::create(&path).unwrap();
+        let second = File::open(&path).unwrap();
+        try_lock(&first, libc::LOCK_EX).unwrap();
+        let error = try_lock(&second, libc::LOCK_SH).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(!held_by_other(&temp.path().join("missing.lock")));
+        let waiter = std::thread::spawn(move || lock_blocking(&second, libc::LOCK_EX));
+        std::thread::sleep(Duration::from_millis(50));
+        unlock(&first);
+        waiter.join().unwrap().unwrap();
+    }
 }

@@ -640,7 +640,7 @@ fn probe_lock(root: &Path, relative: &str) -> Result<bool> {
     if !files::same(&meta, &file.metadata()?) {
         bail!("an owner lock changed: {relative}");
     }
-    match lifecycle::lock(&file, libc::LOCK_EX) {
+    match lifecycle::try_lock(&file, libc::LOCK_EX) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
         Err(error) => Err(error.into()),
@@ -660,14 +660,14 @@ fn result_request(root: &Path) -> Result<File> {
     if !meta.is_file() || !files::owned(&meta, true) {
         bail!("unsafe uninstall request lock");
     }
-    lifecycle::lock(&file, libc::LOCK_EX)?;
+    lifecycle::try_lock(&file, libc::LOCK_EX)?;
     Ok(file)
 }
 
 fn wait_for_owners(root: &Path) -> Result<()> {
     let locks = [
         OWNER_LEASE,
-        "conversation-gateway.lock",
+        crate::session::paths::GATEWAY_LOCK,
         "remote-access/runtime/remote-link-gateway-owner.lock",
         "remote-access/runtime/attention-forwarder.lock",
     ];
@@ -838,7 +838,7 @@ impl ResultFile {
         if !meta.is_file() || !files::owned(&meta, true) {
             bail!("The uninstall result lock is unsafe.");
         }
-        lifecycle::lock(&file, libc::LOCK_EX)?;
+        lifecycle::try_lock(&file, libc::LOCK_EX)?;
         Ok(file)
     }
 

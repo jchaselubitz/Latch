@@ -6,9 +6,8 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -293,22 +292,13 @@ fn write_store_receipt(
     receipt: &CreationReceipt,
 ) -> anyhow::Result<()> {
     let dir = store.dir(home);
-    std::fs::create_dir_all(&dir)?;
-    std::fs::set_permissions(
-        &dir,
-        std::fs::Permissions::from_mode(crate::session::paths::DIR_MODE),
-    )?;
+    crate::fsio::ensure_private_dir(&dir)?;
     let path = store_receipt_path(store, home, &receipt.request_id);
-    let temporary = dir.join(format!(".{}.tmp", receipt.request_id));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(&temporary)?;
-    file.write_all(&serde_json::to_vec(receipt)?)?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, &path)?;
+    crate::fsio::write_private_atomic_with(
+        &path,
+        &serde_json::to_vec(receipt)?,
+        crate::fsio::WriteOptions::no_dir_sync(),
+    )?;
     prune_receipts(&dir);
     Ok(())
 }
@@ -1085,19 +1075,15 @@ impl CreationLock {
             .mode(FILE_MODE)
             .open(&path)
             .with_context(|| format!("cannot open the creation lock {}", path.display()))?;
-        // SAFETY: `file` outlives the lock; the guard unlocks it on drop.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error())
-                .with_context(|| format!("cannot lock {}", path.display()));
-        }
+        crate::session::lifecycle::lock_blocking(&file, libc::LOCK_EX)
+            .with_context(|| format!("cannot lock {}", path.display()))?;
         Ok(Self { file })
     }
 }
 
 impl Drop for CreationLock {
     fn drop(&mut self) {
-        // SAFETY: the descriptor is still open here.
-        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        crate::session::lifecycle::unlock(&self.file);
     }
 }
 

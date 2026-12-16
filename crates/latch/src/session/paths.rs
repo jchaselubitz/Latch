@@ -1,13 +1,15 @@
 //! Private on-disk layout used by Latch.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// Directory mode for private Latch state.
 pub const DIR_MODE: u32 = 0o700;
 /// File mode for private metadata and configuration.
 pub const FILE_MODE: u32 = 0o600;
+/// Lock file, in the Latch root, held by the process that owns the
+/// Conversation Hub (and so the watchdog).
+pub const GATEWAY_LOCK: &str = "conversation-gateway.lock";
 /// Environment variable that relocates Latch state.
 pub const HOME_ENV: &str = "LATCH_HOME";
 /// Environment marker exported into a hosted session.
@@ -273,24 +275,9 @@ impl SessionPaths {
 }
 
 fn ensure_directory(path: &Path) -> Result<(), PathsError> {
-    fs::create_dir_all(path).map_err(|source| PathsError::Io {
+    // Creating fails on an existing non-directory, before any chmod.
+    crate::fsio::ensure_private_dir(path).map_err(|source| PathsError::Io {
         path: path.to_owned(),
         source,
-    })?;
-    let metadata = fs::metadata(path).map_err(|source| PathsError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !metadata.is_dir() {
-        return Err(PathsError::WrongKind {
-            path: path.to_owned(),
-            expected: "directory",
-        });
-    }
-    fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE)).map_err(|source| {
-        PathsError::Io {
-            path: path.to_owned(),
-            source,
-        }
     })
 }

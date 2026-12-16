@@ -1,8 +1,6 @@
 //! Host-owner administration of durable, per-pairing read scopes.
 
 use std::fs::{File, OpenOptions};
-use std::io;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -45,10 +43,7 @@ fn lock_store(home: &LatchHome) -> anyhow::Result<File> {
         .mode(FILE_MODE)
         .custom_flags(libc::O_NOFOLLOW)
         .open(dir.join("shared-roots.lock"))?;
-    // SAFETY: the owned descriptor stays open for the caller's transaction.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io::Error::last_os_error()).context("lock shared roots");
-    }
+    crate::session::lifecycle::lock_blocking(&lock, libc::LOCK_EX).context("lock shared roots")?;
     Ok(lock)
 }
 

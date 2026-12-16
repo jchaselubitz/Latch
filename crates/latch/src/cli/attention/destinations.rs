@@ -27,9 +27,8 @@
 //! `destinations show` reports the others as not observable by Latch and
 //! points to the guide for checking them by hand.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,7 +48,7 @@ use crate::attention::contract::{
 };
 use crate::attention::delivery::{self, files as delivery_files, webhook};
 use crate::attention::Clock;
-use crate::session::paths::{LatchHome, DIR_MODE, FILE_MODE};
+use crate::session::paths::LatchHome;
 
 /// The `schema` of `latch attention destinations add --json`.
 pub const DESTINATION_CREATED_SCHEMA: &str = "latch.attention.destination-created/1";
@@ -258,21 +257,12 @@ fn random_hex(bytes: usize) -> Result<String, ServiceError> {
 }
 
 fn write_digest(store: &Path, destination: &str, token: &str) -> std::io::Result<()> {
-    let dir = token_dir(store);
-    fs::create_dir_all(&dir)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(DIR_MODE))?;
-    let path = token_path(store, destination);
-    let temporary = dir.join(format!(".{destination}.tmp"));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(&temporary)?;
-    file.write_all(digest(token).as_bytes())?;
-    file.sync_all()?;
-    fs::rename(&temporary, &path)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(FILE_MODE))
+    crate::fsio::ensure_private_dir(&token_dir(store))?;
+    crate::fsio::write_private_atomic_with(
+        &token_path(store, destination),
+        digest(token).as_bytes(),
+        crate::fsio::WriteOptions::no_dir_sync(),
+    )
 }
 
 fn remove_digest(store: &Path, destination: &str) -> std::io::Result<()> {
@@ -1284,6 +1274,7 @@ mod tests {
     use super::*;
     use crate::attention::WatchdogMode;
     use crate::cli::attention::testing::service;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_new_destination_has_only_the_grants_asked_for_and_a_private_token() {

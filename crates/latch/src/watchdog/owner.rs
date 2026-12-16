@@ -23,7 +23,6 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::CommandExt;
@@ -37,7 +36,7 @@ use anyhow::Context;
 use super::runtime::{creation_socket, Runtime, RuntimeConfig, RuntimeHandle};
 use super::structured::HubSource;
 use crate::conversation::ConversationHub;
-use crate::session::paths::{LatchHome, SessionId, DIR_MODE, FILE_MODE, SESSION_ID_ENV};
+use crate::session::paths::{LatchHome, SessionId, FILE_MODE, SESSION_ID_ENV};
 
 /// The `latch` subcommand that runs the headless owner.
 pub const HEADLESS_COMMAND: &str = "__watchdog-owner";
@@ -97,7 +96,7 @@ fn log_path(home: &LatchHome) -> PathBuf {
 
 fn lock_path(home: &LatchHome) -> PathBuf {
     // The Hub's cache root is the Latch root; see `ConversationHub`.
-    home.root().join("conversation-gateway.lock")
+    home.root().join(crate::session::paths::GATEWAY_LOCK)
 }
 
 /// Whether the owner turned the watchdog off (`attention.watchdog = "off"`).
@@ -107,8 +106,7 @@ pub fn enabled(home: &LatchHome) -> bool {
 
 pub(crate) fn ensure_dir(home: &LatchHome) -> std::io::Result<PathBuf> {
     let dir = watchdog_dir(home);
-    fs::create_dir_all(&dir)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(DIR_MODE))?;
+    crate::fsio::ensure_private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -155,17 +153,7 @@ pub(crate) fn remove_creation_socket(home: &LatchHome) {
 
 /// Whether some process holds the gateway lock.
 pub fn owner_running(home: &LatchHome) -> bool {
-    let Ok(file) = OpenOptions::new().read(true).open(lock_path(home)) else {
-        return false;
-    };
-    // SAFETY: flock on a descriptor we own.
-    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
-    if locked != 0 {
-        return true;
-    }
-    // SAFETY: releasing the probe lock taken above.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
-    false
+    crate::session::lifecycle::held_by_other(&lock_path(home))
 }
 
 /// Decision D1: makes sure a gateway owner runs the watchdog, starting a
