@@ -137,7 +137,8 @@ fn parse_header(field: &[u8], branch: &mut Branch) {
     };
     match key {
         "branch.oid" => {
-            branch.oid = (value != "(initial)" && is_object_id(value)).then(|| value.to_owned())
+            branch.oid = (value != "(initial)" && super::is_object_id_any_case(value))
+                .then(|| value.to_owned())
         }
         "branch.head" => branch.head = (value != "(detached)").then(|| value.to_owned()),
         "branch.upstream" => branch.upstream = Some(value.to_owned()),
@@ -212,10 +213,6 @@ pub(super) fn summarize(
         summary.behind = Some(behind);
     }
     Ok(summary)
-}
-
-fn is_object_id(value: &str) -> bool {
-    (40..=64).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Splits off `count` space-separated fields and returns them with the rest,

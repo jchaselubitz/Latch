@@ -16,8 +16,8 @@ use crate::session::paths::LatchHome;
 pub const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 /// The same default model, addressed through OpenRouter.
 pub const DEFAULT_OPENROUTER_MODEL: &str = "google/gemini-3.5-flash-lite";
-#[cfg(target_os = "macos")]
-const ACCOUNT: &str = "api-key";
+/// Keychain account every provider's API key is stored under.
+pub(crate) const ACCOUNT: &str = "api-key";
 /// Legacy location of the Gemini model; kept so existing setups keep working.
 const GEMINI_MODEL_FILE: &str = "commit-message-model";
 /// Non-secret provider choice and OpenRouter model/routing preferences.
@@ -71,8 +71,8 @@ impl Provider {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn keychain_service(self) -> &'static str {
+    /// Keychain service holding this provider's API key.
+    pub(crate) fn keychain_service(self) -> &'static str {
         match self {
             Provider::Gemini => "dev.cooperativ.latch.commit-message.gemini",
             Provider::OpenRouter => "dev.cooperativ.latch.commit-message.openrouter",

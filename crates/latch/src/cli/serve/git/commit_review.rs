@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use super::command::{self, args, Extras};
 use super::{GitError, Worktree};
+use crate::util::shell_quote;
 
 #[derive(Debug)]
 pub(crate) struct Review {
@@ -22,10 +23,6 @@ impl Drop for Review {
         // This uniquely named private folder was created by this request.
         let _ = fs::remove_dir_all(&self.directory);
     }
-}
-
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 pub(crate) async fn prepare(worktree: &Worktree) -> Result<Arc<Review>, GitError> {
@@ -65,7 +62,7 @@ pub(crate) async fn prepare(worktree: &Worktree) -> Result<Arc<Review>, GitError
         return Err(GitError::Failed);
     }
     let tree = String::from_utf8_lossy(&tree.stdout).trim().to_owned();
-    if !(40..=64).contains(&tree.len()) || !tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !super::is_object_id_any_case(&tree) {
         return Err(GitError::Failed);
     }
     let hooks = command::run(
@@ -108,7 +105,7 @@ pub(crate) async fn prepare(worktree: &Worktree) -> Result<Arc<Review>, GitError
         // Every word here is fixed or a Mac-derived path/hex tree quoted
         // literally. No phone argument or commit message becomes shell text.
         let script = format!("#!/bin/sh\nif [ -x {hook} ]; then\n  {hook} \"$@\"\n  result=$?\n  [ \"$result\" -eq 0 ] || exit \"$result\"\nfi\nactual=$({git} --no-pager -c core.fsmonitor=false write-tree) || exit $?\nif [ \"$actual\" != {tree} ]; then\n  printf '%s\\n' '[Latch] commit hook changed the reviewed index; review the files on your Mac.' >&2\n  exit 1\nfi\n",
-            hook=quote(original), git=quote(git), tree=quote(&tree));
+            hook=shell_quote(original), git=shell_quote(git), tree=shell_quote(&tree));
         let path = target.join(name);
         fs::write(&path, script).map_err(|_| GitError::Failed)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))

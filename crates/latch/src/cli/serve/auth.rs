@@ -42,19 +42,26 @@ pub fn load_token(path: &Path) -> anyhow::Result<String> {
     Ok(token.trim().to_owned())
 }
 
-/// Token presented on an HTTP or WebSocket handshake.
+/// Token presented on an HTTP or WebSocket handshake: the Authorization
+/// bearer token, else the `latch.v2.<token>` subprotocol.
+///
+/// An Authorization header that carries no bearer token presents nothing;
+/// the subprotocol is read only when that header is absent.
 pub fn presented_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(value) = headers.get(header::AUTHORIZATION) {
-        let value = value.to_str().ok()?.trim();
-        let token = value
-            .strip_prefix("Bearer ")
-            .or_else(|| value.strip_prefix("bearer "))?;
-        let token = token.trim();
-        if !token.is_empty() {
-            return Some(token.to_owned());
-        }
+    if headers.contains_key(header::AUTHORIZATION) {
+        return bearer_token(headers).map(str::to_owned);
     }
     subprotocol_token(headers)
+}
+
+/// The non-empty token of an `Authorization: Bearer <token>` header.
+pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let token = value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("bearer "))?
+        .trim();
+    (!token.is_empty()).then_some(token)
 }
 
 /// The protocol-major-2 `latch.v2.<token>` subprotocol, when offered.
@@ -119,7 +126,9 @@ fn parse_protocols(value: &HeaderValue) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{origin_allowed, presented_token, selected_subprotocol, token_matches};
+    use super::{
+        bearer_token, origin_allowed, presented_token, selected_subprotocol, token_matches,
+    };
     use axum::http::{header, HeaderMap, HeaderValue};
 
     #[test]
@@ -169,5 +178,35 @@ mod tests {
         );
         assert_eq!(presented_token(&headers), None);
         assert_eq!(selected_subprotocol(&headers), None);
+    }
+
+    #[test]
+    fn bearer_token_reads_only_the_authorization_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("latch.v2.secret"),
+        );
+        assert_eq!(bearer_token(&headers), None);
+
+        assert_eq!(presented_token(&headers).as_deref(), Some("secret"));
+
+        // An Authorization header without a token presents nothing; the
+        // subprotocol does not stand in for it.
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer  "));
+        assert_eq!(bearer_token(&headers), None);
+        assert_eq!(presented_token(&headers), None);
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("bearer  token "),
+        );
+        assert_eq!(bearer_token(&headers), Some("token"));
+        assert_eq!(presented_token(&headers).as_deref(), Some("token"));
+
+        // A non-bearer Authorization header presents nothing at all.
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
+        assert_eq!(bearer_token(&headers), None);
+        assert_eq!(presented_token(&headers), None);
     }
 }

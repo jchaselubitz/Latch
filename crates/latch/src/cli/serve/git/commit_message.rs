@@ -78,9 +78,10 @@ async fn capture(
 ) -> Result<Context, GitDraftFailureCode> {
     if expected.index.len() != 64
         || !expected.index.bytes().all(|b| b.is_ascii_hexdigit())
-        || expected.head.as_ref().is_some_and(|oid| {
-            !(40..=64).contains(&oid.len()) || !oid.bytes().all(|b| b.is_ascii_hexdigit())
-        })
+        || !expected
+            .head
+            .as_deref()
+            .is_none_or(super::is_object_id_any_case)
     {
         return Err(GitDraftFailureCode::InvalidRequest);
     }
@@ -121,11 +122,7 @@ async fn capture(
             let oid = String::from_utf8(output.stdout.clone())
                 .map_err(|_| GitDraftFailureCode::UnusableContext)?;
             let oid = oid.trim();
-            if !output.succeeded()
-                || output.truncated
-                || !(40..=64).contains(&oid.len())
-                || !oid.bytes().all(|b| b.is_ascii_hexdigit())
-            {
+            if !output.succeeded() || output.truncated || !super::is_object_id_any_case(oid) {
                 return Err(GitDraftFailureCode::UnusableContext);
             }
             oid.to_owned()

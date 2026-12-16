@@ -79,6 +79,15 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
+    /// Every hosted agent Latch can observe.
+    pub const ALL: [AgentKind; 3] = [Self::Claude, Self::Codex, Self::Cursor];
+
+    /// The agent whose harness marker is `harness`, the inverse of
+    /// [`AgentKind::harness`].
+    pub fn from_harness(harness: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.harness() == harness)
+    }
+
     /// The harness marker persisted for sessions running this agent, which is
     /// independent of the executable name.
     pub const fn harness(self) -> &'static str {
@@ -398,7 +407,7 @@ mod tests {
             );
             assert_eq!(
                 crate::session::meta::harness_kind(&declared.launch.argv),
-                Some("cursor")
+                Some(AgentKind::Cursor)
             );
         }
         assert!(reads(&manifest(&["cursor"], Some(AgentKind::Cursor))).is_err());

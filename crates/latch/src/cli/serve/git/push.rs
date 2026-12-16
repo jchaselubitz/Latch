@@ -25,6 +25,7 @@ use crate::cli::serve::contract::{
     GitCommitSummary, GitPushPreview, GitPushSelectedBy, GitPushSource, GitPushSuggestion,
     GitPushTarget, GitRemote,
 };
+use crate::cli::serve::paging;
 
 /// Uploading a large branch over a slow link, plus `pre-push` and the
 /// remote's own hooks. Past this the whole process group (including `ssh`
@@ -141,19 +142,18 @@ async fn upstream_destination(worktree: &Worktree, branch: &str) -> Option<(Stri
 }
 
 pub(crate) fn cursor(source: &str, destination: Option<&str>, skip: usize) -> String {
-    format!(
-        "{CURSOR_PREFIX}-{source}-{}-{skip}",
-        destination.unwrap_or("none")
-    )
+    paging::cursor(CURSOR_PREFIX, &cursor_binding(source, destination), skip)
 }
 
 /// The page start a cursor names, if it was made for this source and
 /// destination.
 pub(crate) fn parse_cursor(cursor: &str, source: &str, destination: Option<&str>) -> Option<usize> {
-    let rest = cursor.strip_prefix(CURSOR_PREFIX)?.strip_prefix('-')?;
-    let (made_for, skip) = rest.rsplit_once('-')?;
-    (made_for == format!("{source}-{}", destination.unwrap_or("none"))).then_some(())?;
-    skip.parse().ok()
+    let binding = cursor_binding(source, destination);
+    paging::parse_cursor(cursor, CURSOR_PREFIX, &binding, usize::MAX)
+}
+
+fn cursor_binding(source: &str, destination: Option<&str>) -> String {
+    format!("{source}-{}", destination.unwrap_or("none"))
 }
 
 /// The revision arguments naming what a push would send: the source minus

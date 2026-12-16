@@ -193,11 +193,10 @@ pub(super) fn register(request: &RemoteSessionRequest, cwd: &Path) -> anyhow::Re
 }
 
 fn session_agent(metadata: &meta::SessionMeta) -> Option<SessionAgent> {
-    match metadata.harness.as_deref() {
-        Some("claude") => Some(SessionAgent::Claude),
-        Some("codex") => Some(SessionAgent::Codex),
-        _ => None,
-    }
+    metadata
+        .harness
+        .as_deref()
+        .and_then(super::agent_from_harness)
 }
 
 fn chat_id_for_session(metadata: &meta::SessionMeta) -> String {

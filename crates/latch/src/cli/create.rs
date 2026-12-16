@@ -522,6 +522,17 @@ fn hosted_agent_kind(agent: SessionAgent) -> AgentKind {
     }
 }
 
+/// The creatable agent whose recorded harness marker is `harness`, the
+/// inverse of [`SessionAgent::harness`]. Hosted agents a phone cannot create
+/// (Cursor) have none.
+pub(crate) fn agent_from_harness(harness: &str) -> Option<SessionAgent> {
+    match AgentKind::from_harness(harness)? {
+        AgentKind::Claude => Some(SessionAgent::Claude),
+        AgentKind::Codex => Some(SessionAgent::Codex),
+        AgentKind::Cursor => None,
+    }
+}
+
 /// Largest orientation, in UTF-8 bytes, a phone may ask an agent to start
 /// with. A few paragraphs: enough for orientation, small enough that the
 /// create body stays far below the paired proxy's initial-request limit.
@@ -1566,7 +1577,7 @@ mod tests {
         assert_eq!(launch.login_shell.unwrap().path, login_shell_path());
         assert_eq!(
             crate::session::meta::harness_kind(&launch.argv),
-            Some("claude")
+            Some(AgentKind::Claude)
         );
         assert_eq!(launch.cwd, cwd.canonicalize().unwrap());
         assert_eq!(launch.size, REMOTE_INITIAL_SIZE);

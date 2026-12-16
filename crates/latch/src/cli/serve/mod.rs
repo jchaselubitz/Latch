@@ -12,13 +12,14 @@
 
 mod attachments;
 pub mod attention;
-mod auth;
+pub(crate) mod auth;
 mod contract;
 mod conversation;
 pub(crate) mod directory;
 mod git;
 mod http;
 mod overlord;
+mod paging;
 mod pty;
 pub(crate) mod routes;
 pub(crate) mod shared_files;

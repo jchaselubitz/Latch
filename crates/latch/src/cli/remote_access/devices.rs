@@ -12,8 +12,8 @@ use x25519_dalek::{PublicKey, StaticSecret};
 const MAX_PAIRED_DEVICES: usize = 32;
 const MAX_AUDIT_EVENTS: usize = 1_024;
 const MAX_AUDIT_BYTES: usize = 512 * 1024;
-#[cfg(all(target_os = "macos", not(test)))]
-const SECRET_SERVICE: &str = "co.cooperativ.latch.remote-access";
+/// Keychain service holding the remote-access identity secret.
+pub(crate) const SECRET_SERVICE: &str = "co.cooperativ.latch.remote-access";
 
 /// Public data for an enrolled controller.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

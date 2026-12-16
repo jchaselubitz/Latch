@@ -10,7 +10,7 @@ mod framing;
 mod gateway;
 pub(crate) mod shared_roots;
 
-pub(crate) use devices::control_grant_revision;
+pub(crate) use devices::{control_grant_revision, SECRET_SERVICE};
 
 pub use crate::cli::serve::routes::Grant as DevicePermission;
 pub use devices::{

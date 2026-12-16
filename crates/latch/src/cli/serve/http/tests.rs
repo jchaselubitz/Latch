@@ -2289,3 +2289,17 @@ async fn git_push_preview_and_checks_through_the_router() {
     assert_eq!(status, 404, "{theirs}");
     assert_eq!(theirs["error"], "receipt_not_found");
 }
+
+#[test]
+fn session_list_phase_uses_the_conversation_contract_spelling() {
+    for (phase, spelling) in [
+        (ConversationPhase::Starting, "starting"),
+        (ConversationPhase::Idle, "idle"),
+        (ConversationPhase::Working, "working"),
+        (ConversationPhase::AwaitingInput, "awaiting_input"),
+        (ConversationPhase::Exited, "exited"),
+        (ConversationPhase::Unavailable, "unavailable"),
+    ] {
+        assert_eq!(super::phase_wire(&phase).as_deref(), Some(spelling));
+    }
+}

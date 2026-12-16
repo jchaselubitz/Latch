@@ -16,9 +16,10 @@ use super::Backend;
 use crate::attention::contract::{
     AttentionActorKind, AttentionCategory, AttentionDestination, AttentionEventsResponse,
     AttentionGrants, AttentionHistory, AttentionIncident, AttentionList, AttentionNoteCode,
-    AttentionSessionSummary, AttentionStatus, AttentionUrgency, ATTENTION_SCHEMA_VERSION,
+    AttentionStatus, AttentionUrgency, ATTENTION_SCHEMA_VERSION,
 };
 use crate::cli::attention::ipc::{ListQuery, Request};
+use crate::cli::attention::service::{more_urgent, session_summary};
 use crate::cli::attention::Failure;
 
 /// The `schema` of `list_sessions` answers.
@@ -467,14 +468,6 @@ fn visible_incident(
     Ok(incident)
 }
 
-fn urgency_rank(urgency: AttentionUrgency) -> u8 {
-    match urgency {
-        AttentionUrgency::ActionRequired => 0,
-        AttentionUrgency::Waiting => 1,
-        AttentionUrgency::Advisory => 2,
-    }
-}
-
 /// Coverage, its reason, open incidents and the most urgent one.
 type SessionRow<'a> = (Value, Option<Value>, u64, Option<&'a AttentionIncident>);
 
@@ -498,10 +491,7 @@ fn sessions_document(list: &AttentionList) -> Value {
             rows.entry(&incident.session_ref)
                 .or_insert((json!("unavailable"), None, 0, None));
         entry.2 += 1;
-        let better = entry.3.is_none_or(|best| {
-            (urgency_rank(incident.urgency), &incident.opened_at)
-                < (urgency_rank(best.urgency), &best.opened_at)
-        });
+        let better = entry.3.is_none_or(|best| more_urgent(incident, best));
         if better {
             entry.3 = Some(incident);
         }
@@ -518,12 +508,7 @@ fn sessions_document(list: &AttentionList) -> Value {
                 row["reason"] = reason;
             }
             if let Some(best) = best {
-                row["attention"] = value(&AttentionSessionSummary {
-                    incident_id: best.incident_id.clone(),
-                    category: best.category,
-                    summary_code: best.summary_code,
-                    since: best.opened_at.clone(),
-                });
+                row["attention"] = value(&session_summary(best));
             }
             row
         })

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use latchd::protocol::Foreground;
 
+use crate::session::manifest::AgentKind;
 use crate::session::meta::harness_kind;
 
 /// The few facts about another process this lookup needs.
@@ -75,11 +76,12 @@ pub fn foreground_agent(
 pub fn agent_kind(executable: &Path) -> Option<&'static str> {
     let path = executable.to_str()?;
     if let Some(kind) = harness_kind(&[path.to_owned()]) {
-        return Some(kind);
+        return Some(kind.harness());
     }
     let parent = executable.parent()?;
     let installer = parent.parent()?.file_name()?;
-    (parent.file_name()? == "versions" && installer == "claude").then_some("claude")
+    (parent.file_name()? == "versions" && installer == "claude")
+        .then_some(AgentKind::Claude.harness())
 }
 
 #[cfg(target_os = "macos")]

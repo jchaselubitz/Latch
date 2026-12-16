@@ -416,34 +416,44 @@ impl Service {
             status: Some(AttentionStatus::Open),
             ..ListFilter::default()
         });
-        let rank = |urgency: AttentionUrgency| match urgency {
-            AttentionUrgency::ActionRequired => 0,
-            AttentionUrgency::Waiting => 1,
-            AttentionUrgency::Advisory => 2,
-        };
         let mut best: HashMap<String, &AttentionIncident> = HashMap::new();
         for incident in &list.incidents {
-            let replace = best.get(&incident.session_ref).is_none_or(|current| {
-                (rank(incident.urgency), &incident.opened_at)
-                    < (rank(current.urgency), &current.opened_at)
-            });
+            let replace = best
+                .get(&incident.session_ref)
+                .is_none_or(|current| more_urgent(incident, current));
             if replace {
                 best.insert(incident.session_ref.clone(), incident);
             }
         }
         best.into_iter()
-            .map(|(session, incident)| {
-                (
-                    session,
-                    AttentionSessionSummary {
-                        incident_id: incident.incident_id.clone(),
-                        category: incident.category,
-                        summary_code: incident.summary_code,
-                        since: incident.opened_at.clone(),
-                    },
-                )
-            })
+            .map(|(session, incident)| (session, session_summary(incident)))
             .collect()
+    }
+}
+
+/// Rank of an urgency, most urgent first.
+pub fn urgency_rank(urgency: AttentionUrgency) -> u8 {
+    match urgency {
+        AttentionUrgency::ActionRequired => 0,
+        AttentionUrgency::Waiting => 1,
+        AttentionUrgency::Advisory => 2,
+    }
+}
+
+/// Whether `incident` should stand for its session ahead of `current`: a
+/// more urgent incident wins, and the earlier-opened one breaks a tie.
+pub fn more_urgent(incident: &AttentionIncident, current: &AttentionIncident) -> bool {
+    (urgency_rank(incident.urgency), &incident.opened_at)
+        < (urgency_rank(current.urgency), &current.opened_at)
+}
+
+/// The session-list summary of the incident that stands for a session.
+pub fn session_summary(incident: &AttentionIncident) -> AttentionSessionSummary {
+    AttentionSessionSummary {
+        incident_id: incident.incident_id.clone(),
+        category: incident.category,
+        summary_code: incident.summary_code,
+        since: incident.opened_at.clone(),
     }
 }
 
