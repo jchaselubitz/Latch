@@ -13,153 +13,43 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use latchd::client::{self, Client};
+use latchd::client;
 use latchd::paths::{KernelRecord, EXIT_RECORD};
 use latchd::protocol::{Event, ReleaseReason, Request, SnapshotFormat, State};
 
-struct Daemon {
-    _dir: tempfile::TempDir,
-    session_dir: PathBuf,
-    socket: PathBuf,
-    child: Child,
-}
+mod support;
+use support::Daemon;
+
+const PREFIX: &str = "latchd-session-";
 
 fn short_tempdir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("latchd-session-")
-        .tempdir_in("/tmp")
-        .expect("tempdir")
+    support::short_tempdir(PREFIX)
 }
 
-impl Daemon {
-    fn spawn(script: &str) -> Self {
-        Self::spawn_sized(script, 40, 10)
-    }
-
-    fn spawn_sized(script: &str, cols: u16, rows: u16) -> Self {
-        let dir = short_tempdir();
-        Self::spawn_in(dir, script, cols, rows)
-    }
-
-    fn spawn_with_payload(payload: &[u8]) -> Self {
-        let dir = short_tempdir();
-        let payload_path = dir.path().join("payload.bin");
-        std::fs::write(&payload_path, payload).expect("write performance payload");
-        let quoted = format!(
-            "'{}'",
-            payload_path.display().to_string().replace('\'', "'\\''")
-        );
-        let script =
-            format!("stty -echo; printf 'READY'; IFS= read -r start; cat {quoted}; sleep 30");
-        Self::spawn_in(dir, &script, 80, 24)
-    }
-
-    fn spawn_in(dir: tempfile::TempDir, script: &str, cols: u16, rows: u16) -> Self {
-        let session_dir = dir.path().join("session");
-        std::fs::create_dir(&session_dir).unwrap();
-        // Keep the socket inside the harness tempdir. Besides automatic cleanup,
-        // this exercises the same private-directory posture as production and
-        // works in sandboxes that intentionally forbid binding directly in /tmp.
-        let socket = dir.path().join(format!("{}.sock", rand_suffix()));
-        assert!(
-            socket.as_os_str().len() < 100,
-            "test socket path is too long: {}",
-            socket.display()
-        );
-        let mut child = Command::new(env!("CARGO_BIN_EXE_latchd"))
-            .args(["run", "--id", "ses_test", "--socket"])
-            .arg(&socket)
-            .arg("--session-dir")
-            .arg(&session_dir)
-            .args([
-                "--cwd",
-                "/",
-                "--cols",
-                &cols.to_string(),
-                "--rows",
-                &rows.to_string(),
-            ])
-            .args(["--quiet-ms", "200", "--", "/bin/sh", "-c", script])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn latchd");
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready.trim(), "ready");
-        Self {
-            _dir: dir,
-            session_dir,
-            socket,
-            child,
-        }
-    }
-
-    fn client(&self) -> Client {
-        Client::connect(&self.socket).expect("connect")
-    }
-
-    fn wait_text(&self, needle: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let text = self
-                .client()
-                .snapshot(SnapshotFormat::Text, 0)
-                .unwrap()
-                .text
-                .unwrap();
-            if text.contains(needle) {
-                return text;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {needle:?}; screen:\n{text}"
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    fn wait_state(&self, state: State) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let stat = client::stat(&self.socket).unwrap();
-            if stat.state == state {
-                return;
-            }
-            assert!(Instant::now() < deadline, "timed out waiting for {state:?}");
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
+fn spawn(script: &str) -> Daemon {
+    spawn_sized(script, 40, 10)
 }
 
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = client::call(&self.socket, &Request::Kill);
-        let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.socket);
-    }
+fn spawn_sized(script: &str, cols: u16, rows: u16) -> Daemon {
+    Daemon::builder(script)
+        .size(cols, rows)
+        .prefix(PREFIX)
+        .launch()
 }
 
-fn rand_suffix() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    format!(
-        "{:x}{:x}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .subsec_nanos(),
-        N.fetch_add(1, Ordering::Relaxed)
-    )
+fn spawn_with_payload(payload: &[u8]) -> Daemon {
+    Daemon::builder("")
+        .payload(payload)
+        .size(80, 24)
+        .prefix(PREFIX)
+        .launch()
 }
 
 fn guarded_daemon(with_launch_marker: bool) -> (tempfile::TempDir, PathBuf, PathBuf, Child) {
     let dir = short_tempdir();
     let session_dir = dir.path().join("session");
     std::fs::create_dir(&session_dir).unwrap();
-    let socket = dir.path().join(format!("{}.sock", rand_suffix()));
+    let socket = dir.path().join(format!("{}.sock", support::suffix()));
     let marker = session_dir.join("launch.pipe");
     if with_launch_marker {
         std::fs::write(&marker, b"").unwrap();
@@ -259,7 +149,7 @@ fn read_to_end_with_timeout(stream: &mut std::os::unix::net::UnixStream) -> Vec<
 
 #[test]
 fn stat_reports_a_running_child_and_the_kernel_record() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     let stat = client::stat(&daemon.socket).unwrap();
     assert_eq!(stat.id, "ses_test");
     assert_eq!(stat.state, State::Running);
@@ -280,7 +170,7 @@ fn stat_reports_a_running_child_and_the_kernel_record() {
 
 #[test]
 fn attach_paints_one_snapshot_then_raw_bytes() {
-    let daemon = Daemon::spawn("printf 'before\\n'; sleep 0.3; printf 'after\\n'; sleep 30");
+    let daemon = spawn("printf 'before\\n'; sleep 0.3; printf 'after\\n'; sleep 30");
     daemon.wait_text("before");
     let mut surface = client::attach(&daemon.socket, 40, 10).unwrap();
     let painted = String::from_utf8_lossy(&surface.snapshot).into_owned();
@@ -298,7 +188,7 @@ fn attach_paints_one_snapshot_then_raw_bytes() {
 
 #[test]
 fn input_reaches_the_child_and_attach_resizes_the_session() {
-    let daemon = Daemon::spawn(
+    let daemon = spawn(
         "stty -echo; read line; printf 'got:%s cols:%s\\n' \"$line\" \"$(tput cols)\"; sleep 30",
     );
     thread::sleep(Duration::from_millis(200));
@@ -313,7 +203,7 @@ fn input_reaches_the_child_and_attach_resizes_the_session() {
 
 #[test]
 fn a_second_attach_steals_and_the_first_learns_why() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     let mut first = client::attach(&daemon.socket, 40, 10).unwrap();
     let second = client::attach(&daemon.socket, 40, 10).unwrap();
     let rest = read_to_end_with_timeout(&mut first.stream);
@@ -334,8 +224,7 @@ fn a_second_attach_steals_and_the_first_learns_why() {
 
 #[test]
 fn control_verbs_drive_the_child_without_a_surface() {
-    let daemon =
-        Daemon::spawn("stty -echo; while read line; do printf 'line=[%s]\\n' \"$line\"; done");
+    let daemon = spawn("stty -echo; while read line; do printf 'line=[%s]\\n' \"$line\"; done");
     thread::sleep(Duration::from_millis(200));
     let mut control = daemon.client();
     control
@@ -371,7 +260,7 @@ fn control_verbs_drive_the_child_without_a_surface() {
 
 #[test]
 fn paste_is_bracketed_only_when_the_child_asked() {
-    let daemon = Daemon::spawn(
+    let daemon = spawn(
         "stty -echo; read a; printf '%s\\n' \"$a\" | cat -v; printf '\\033[?2004h'; \
          read b; printf '%s\\n' \"$b\" | cat -v; sleep 30",
     );
@@ -392,8 +281,7 @@ fn paste_is_bracketed_only_when_the_child_asked() {
 
 #[test]
 fn history_returns_primary_screen_scrollback() {
-    let daemon =
-        Daemon::spawn("i=0; while [ $i -lt 30 ]; do echo line$i; i=$((i+1)); done; sleep 30");
+    let daemon = spawn("i=0; while [ $i -lt 30 ]; do echo line$i; i=$((i+1)); done; sleep 30");
     daemon.wait_text("line29");
     let reply = daemon.client().call(&Request::History { max: 5 }).unwrap();
     let lines = reply.lines.unwrap();
@@ -413,7 +301,7 @@ fn history_returns_primary_screen_scrollback() {
 
 #[test]
 fn exit_is_recorded_and_the_last_frame_survives() {
-    let daemon = Daemon::spawn("printf 'final frame\\n'; exit 3");
+    let daemon = spawn("printf 'final frame\\n'; exit 3");
     daemon.wait_state(State::Exited);
     let stat = client::stat(&daemon.socket).unwrap();
     let exit = stat.exit.unwrap();
@@ -448,7 +336,7 @@ fn exit_is_recorded_and_the_last_frame_survives() {
 
 #[test]
 fn a_surface_holder_is_released_when_the_child_exits() {
-    let daemon = Daemon::spawn("sleep 0.3; printf 'bye\\n'; exit 0");
+    let daemon = spawn("sleep 0.3; printf 'bye\\n'; exit 0");
     let mut surface = client::attach(&daemon.socket, 40, 10).unwrap();
     let rest = read_to_end_with_timeout(&mut surface.stream);
     assert!(String::from_utf8_lossy(&rest).contains("bye"), "{rest:?}");
@@ -460,7 +348,7 @@ fn a_surface_holder_is_released_when_the_child_exits() {
 
 #[test]
 fn signal_ends_the_child_with_a_signal_record() {
-    let daemon = Daemon::spawn("trap '' INT; sleep 30");
+    let daemon = spawn("trap '' INT; sleep 30");
     thread::sleep(Duration::from_millis(200));
     daemon
         .client()
@@ -476,8 +364,7 @@ fn signal_ends_the_child_with_a_signal_record() {
 #[test]
 fn a_slow_surface_is_evicted_and_the_child_keeps_running() {
     // ~16 MiB of output against a surface that never reads.
-    let daemon =
-        Daemon::spawn("head -c 16777216 /dev/zero | tr '\\0' 'x'; printf 'DONE\\n'; sleep 30");
+    let daemon = spawn("head -c 16777216 /dev/zero | tr '\\0' 'x'; printf 'DONE\\n'; sleep 30");
     let surface = client::attach(&daemon.socket, 40, 10).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -508,7 +395,7 @@ fn live_surface_is_byte_exact_at_the_phase_a_throughput_gate() {
     const MIN_FRAMES_PER_SECOND: f64 = 70_000.0;
 
     let payload = FRAME.repeat(FRAMES);
-    let daemon = Daemon::spawn_with_payload(&payload);
+    let daemon = spawn_with_payload(&payload);
     daemon.wait_text("READY");
     let mut surface = client::attach(&daemon.socket, 80, 24).unwrap();
     surface
@@ -558,7 +445,7 @@ fn live_surface_is_byte_exact_at_the_phase_a_throughput_gate() {
 fn bounded_surface_and_control_soak_has_stable_latency_and_counters() {
     const STEALS: u64 = 200;
     const SNAPSHOTS: u32 = 500;
-    let daemon = Daemon::spawn("printf '\\033[?1049h\\033[2J\\033[1;1Hsoak-tui'; sleep 30");
+    let daemon = spawn("printf '\\033[?1049h\\033[2J\\033[1;1Hsoak-tui'; sleep 30");
     daemon.wait_text("soak-tui");
 
     let mut current = client::attach(&daemon.socket, 80, 24).unwrap();
@@ -615,7 +502,7 @@ fn bounded_surface_and_control_soak_has_stable_latency_and_counters() {
 #[test]
 fn events_announce_surfaces_quiet_and_exit() {
     let daemon =
-        Daemon::spawn("printf 'hi\\n'; sleep 0.6; printf '\\033]0;titled\\007'; sleep 0.5; exit 0");
+        spawn("printf 'hi\\n'; sleep 0.6; printf '\\033]0;titled\\007'; sleep 0.5; exit 0");
     let events = daemon.client().subscribe().unwrap();
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
@@ -667,7 +554,7 @@ fn events_announce_surfaces_quiet_and_exit() {
 
 #[test]
 fn await_surface_returns_when_a_viewer_arrives() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     let socket = daemon.socket.clone();
     let waiter = thread::spawn(move || {
         client::call(&socket, &Request::AwaitSurface { timeout_ms: 5000 })
@@ -686,7 +573,7 @@ fn await_surface_returns_when_a_viewer_arrives() {
             .attached
             .unwrap()
     );
-    let empty = Daemon::spawn("sleep 30");
+    let empty = spawn("sleep 30");
     assert!(
         !client::call(&empty.socket, &Request::AwaitSurface { timeout_ms: 50 })
             .unwrap()
@@ -697,7 +584,7 @@ fn await_surface_returns_when_a_viewer_arrives() {
 
 #[test]
 fn kill_ends_the_daemon_and_removes_the_socket() {
-    let mut daemon = Daemon::spawn("sleep 30");
+    let mut daemon = spawn("sleep 30");
     client::call(&daemon.socket, &Request::Kill).unwrap();
     let status = daemon.child.wait().unwrap();
     assert!(status.success());
@@ -728,7 +615,7 @@ fn wait_foreground(
 
 #[test]
 fn stat_reports_the_session_leader_in_the_foreground() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     // Right after the start the child has not taken the terminal yet, and
     // the foreground group can be absent or not its own.
     let stat = wait_foreground(&daemon, "the session leader", |foreground, _| {
@@ -746,7 +633,7 @@ fn stat_follows_a_foreground_job_and_the_return_to_the_shell() {
     // An interactive shell runs each job in its own process group and hands
     // it the terminal, which is how an agent started inside a Latch shell
     // looks to the kernel.
-    let daemon = Daemon::spawn("PS1='$ ' exec /bin/sh -i");
+    let daemon = spawn("PS1='$ ' exec /bin/sh -i");
     daemon.wait_text("$");
     let leader = wait_foreground(&daemon, "the shell", |foreground, child| {
         foreground.is_some_and(|f| f.is_leader && f.pgid == child)
@@ -785,7 +672,7 @@ fn stat_follows_a_foreground_job_and_the_return_to_the_shell() {
 
 #[test]
 fn foreground_is_absent_once_the_session_has_exited() {
-    let daemon = Daemon::spawn("printf done; exit 3");
+    let daemon = spawn("printf done; exit 3");
     daemon.wait_state(State::Exited);
     let stat = client::stat(&daemon.socket).unwrap();
     assert_eq!(stat.foreground, None);
@@ -797,7 +684,7 @@ fn foreground_is_absent_once_the_session_has_exited() {
 
 #[test]
 fn foreground_needs_no_viewer_and_attaches_nothing() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     // The child takes the terminal a moment after it starts; until then the
     // foreground group is not yet its own.
     wait_foreground(&daemon, "the session leader", |foreground, _| {

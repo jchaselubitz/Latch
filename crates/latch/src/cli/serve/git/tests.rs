@@ -7,9 +7,11 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::receipts::{self, Before, Stored};
 use super::*;
 use crate::cli::serve::contract::{
-    GitChangeKind, GitDiffLineKind, GitOperationKind, GitWorktreeKind,
+    GitChangeKind, GitDiffLineKind, GitMutationReceipt, GitOperationKind, GitReceiptState,
+    GitWorktreeKind,
 };
 
 #[test]
@@ -53,6 +55,67 @@ pub(super) fn git(dir: &Path, words: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+pub(super) fn id(n: u32) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+pub(super) async fn read(fixture: &Fixture) -> GitStatus {
+    status(&home(fixture), fixture.path(), &[]).await.unwrap()
+}
+
+pub(super) fn code(receipt: &GitMutationReceipt) -> &str {
+    receipt
+        .outcome
+        .as_ref()
+        .map_or("", |outcome| outcome.code.as_str())
+}
+
+pub(super) fn message(receipt: &GitMutationReceipt) -> &str {
+    receipt
+        .outcome
+        .as_ref()
+        .map_or("", |outcome| outcome.message.as_str())
+}
+
+pub(super) fn files(receipt: &GitMutationReceipt) -> Vec<String> {
+    receipt
+        .outcome
+        .as_ref()
+        .map(|outcome| outcome.files.clone())
+        .unwrap_or_default()
+}
+
+/// Writes a receipt the way a gateway that stopped mid-request leaves it.
+pub(super) fn abandoned(
+    fixture: &Fixture,
+    request: u32,
+    mutation: Mutation,
+    before: Option<Before>,
+) {
+    let mut stored = Stored::new(
+        Some("phone-a".to_owned()),
+        "digest".to_owned(),
+        mutation.clone(),
+        GitMutationReceipt {
+            request_id: id(request),
+            operation: mutation.kind(),
+            root: fixture.path().to_owned(),
+            state: GitReceiptState::Pending,
+            accepted_at: "2026-10-13T00:00:00Z".to_owned(),
+            finished_at: None,
+            outcome: None,
+            started_at: None,
+            progress: None,
+        },
+    );
+    stored.before = before;
+    assert!(matches!(
+        receipts::claim(&home(fixture), &stored).unwrap(),
+        receipts::Claim::Claimed
+    ));
+    receipts::clear_pid(&home(fixture), Some("phone-a"), &id(request));
 }
 
 pub(super) struct Fixture {
