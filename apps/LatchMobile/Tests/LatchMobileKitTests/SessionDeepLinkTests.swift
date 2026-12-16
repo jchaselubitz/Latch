@@ -43,12 +43,12 @@ final class SessionDeepLinkTests: XCTestCase {
     }
 
     func testALinkBeforeTheRouteIsUpWaitsForTheFirstListing() async throws {
-        let model = makeModel()
+        let model = makePairedModel()
         await model.requestSession(id: "ses_1")
         XCTAssertEqual(model.requestedSessionID, "ses_1")
         XCTAssertNil(model.takeRequestedSession())
 
-        await model.connectPairedDevice(pairedRecord)
+        await model.connectPairedDevice(PairedDeviceRecord.test())
 
         XCTAssertEqual(model.takeRequestedSession()?.id, "ses_1")
         XCTAssertNil(model.requestedSessionID)
@@ -56,8 +56,8 @@ final class SessionDeepLinkTests: XCTestCase {
     }
 
     func testALinkOnALiveRouteRereadsTheListForANewSession() async throws {
-        let model = makeModel()
-        await model.connectPairedDevice(pairedRecord)
+        let model = makePairedModel()
+        await model.connectPairedDevice(PairedDeviceRecord.test())
         StubProtocol.stub(path: "/v2/sessions", body: Self.list(ids: ["ses_1", "ses_2"]))
 
         await model.requestSession(id: "ses_2")
@@ -66,8 +66,8 @@ final class SessionDeepLinkTests: XCTestCase {
     }
 
     func testALinkToASessionTheMacDoesNotHaveExplainsItself() async throws {
-        let model = makeModel()
-        await model.connectPairedDevice(pairedRecord)
+        let model = makePairedModel()
+        await model.connectPairedDevice(PairedDeviceRecord.test())
 
         await model.requestSession(id: "ses_gone")
 
@@ -78,44 +78,9 @@ final class SessionDeepLinkTests: XCTestCase {
         XCTAssertTrue(error.contains("Mac"))
     }
 
-    private func makeModel() -> AppModel {
-        AppModel(
-            pairedGatewayFactory: { _ in
-                LatchGateway(
-                    link: try GatewayLink(address: "https://mac.local:8787", token: "token"),
-                    session: StubProtocol.session()
-                )
-            },
-            newSessionFolderStore: MemoryNewSessionFolderStore(),
-            terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
-        )
-    }
-
-    private var pairedRecord: PairedDeviceRecord {
-        PairedDeviceRecord(
-            deviceId: "phone",
-            name: "Phone",
-            devicePublicKey: String(repeating: "11", count: 32),
-            mac: PairedMac(
-                deviceId: "mac",
-                publicKey: String(repeating: "22", count: 32),
-                name: "Mac"
-            ),
-            permission: .control,
-            comparison: "0123 4567 89ab cdef",
-            controlPlane: URL(string: "https://control.example")!
-        )
-    }
-
-    private static let capabilities = """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true,
-          "browseDirectories":true,"createSession":true,"stopSession":true},
-         "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-         "operationRetentionSeconds":600}
-        """
+    private static let capabilities = gatewayCapabilitiesJSON(
+        endpoints: creationEndpoints + #","stopSession":true"#
+    )
 
     private static func list(ids: [String]) -> String {
         let rows = ids.map {

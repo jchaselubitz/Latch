@@ -8,14 +8,7 @@ final class SessionPreviewTests: XCTestCase {
     override func setUp() { StubProtocol.reset() }
 
     private static func capabilities(preview: String) -> String {
-        """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,\(preview)"terminal":true,"conversation":true},
-         "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-         "operationRetentionSeconds":600}
-        """
+        gatewayCapabilitiesJSON(endpoints: #""sessions":true,"# + preview + #""terminal":true,"conversation":true"#)
     }
 
     private func gateway() -> LatchGateway {

@@ -16,15 +16,9 @@ final class GitManagementTests: XCTestCase {
         let summariesKey = summaries ? #","gitWorktreeSummaries":true"# : ""
         let filesKey = sharedFiles ? #","sharedFiles":true"# : ""
         let writesKey = writes ? #","gitWorktreeWrites":true,"gitReceipts":true,"gitCommit":true"# : ""
-        return """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true,
-          "browseDirectories":true,"createSession":true\(gitKeys)\(scopedKey)\(summariesKey)\(filesKey)\(writesKey)},
-         "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-         "operationRetentionSeconds":600}
-        """
+        return gatewayCapabilitiesJSON(
+            endpoints: creationEndpoints + gitKeys + scopedKey + summariesKey + filesKey + writesKey
+        )
     }
 
     static let status = """
@@ -166,8 +160,8 @@ final class GitManagementTests: XCTestCase {
 
     func testAnOlderMacWithoutGitRoutesOffersNoEntryPoint() async throws {
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities(git: false))
-        let model = makePairedModel()
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        let model = makeMacModel()
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         XCTAssertFalse(model.advertisesGit)
         XCTAssertFalse(model.canUseGit)
         XCTAssertNil(model.gitUnavailableExplanation)
@@ -179,8 +173,8 @@ final class GitManagementTests: XCTestCase {
     }
 
     func testBelowControlTheEntryPointExplainsItselfAndFetchesNothing() async {
-        let model = makePairedModel()
-        await model.connectPairedDevice(pairedRecord(permission: .interact))
+        let model = makeMacModel()
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .interact))
         XCTAssertTrue(model.advertisesGit)
         XCTAssertFalse(model.canUseGit)
         XCTAssertNotNil(model.gitUnavailableExplanation)
@@ -193,12 +187,12 @@ final class GitManagementTests: XCTestCase {
 
     func testOpeningARepositoryAsksTheOwnerFirstAndNeverAttaches() async throws {
         let authenticator = StubDeviceOwnerAuthenticator(approves: false)
-        let terminals = Counter()
-        let model = makePairedModel(authenticator: authenticator, terminalConnector: { _, _, _ in
+        let terminals = LockedCounter()
+        let model = makeMacModel(authenticator: authenticator, terminalConnector: { _, _, _ in
             terminals.increment()
             throw LatchError.transport("must not attach")
         })
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         let refused = await model.gitRepository(folder: "/Users/person/src/latch")
         XCTAssertNil(refused)
         XCTAssertFalse(StubProtocol.requests.contains { $0.path.hasPrefix("/v2/git/") })
@@ -215,8 +209,8 @@ final class GitManagementTests: XCTestCase {
 
     func testTheRepositoriesSheetReadsTheMacsListAndStoresNothing() async throws {
         let before = Set(UserDefaults.standard.dictionaryRepresentation().keys)
-        let model = makePairedModel()
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        let model = makeMacModel()
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         let opened = await model.gitRepositoryList()
         let list = try XCTUnwrap(opened)
         XCTAssertEqual(list.list?.fromSessions.first?.sessions.count, 1)
@@ -228,8 +222,8 @@ final class GitManagementTests: XCTestCase {
     }
 
     func testAnOpenRepositoryUsesTheReplacementGatewayAfterReconnect() async throws {
-        let app = makePairedModel()
-        let record = pairedRecord(permission: .control)
+        let app = makeMacModel()
+        let record = PairedDeviceRecord.test(permission: .control)
         await app.connectPairedDevice(record)
         let opened = await app.gitRepository(folder: "/Users/person/src/latch")
         let repository = try XCTUnwrap(opened)
@@ -423,8 +417,8 @@ final class GitManagementTests: XCTestCase {
 
     func testScopedInteractionNegotiatesBeforePromptingAndKeepsSummariesOptional() async throws {
         let authenticator = StubDeviceOwnerAuthenticator(approves: false)
-        let model = makePairedModel(authenticator: authenticator)
-        let pairing = pairedRecord(permission: .control)
+        let model = makeMacModel(authenticator: authenticator)
+        let pairing = PairedDeviceRecord.test(permission: .control)
         await model.connectPairedDevice(pairing)
         await assertScopedError(.unsupported(.gitWorktreeReads)) { try await model.beginScopedGitRead() }
         XCTAssertEqual(authenticator.prompts, 0)
@@ -453,8 +447,8 @@ final class GitManagementTests: XCTestCase {
     func testScopedInteractionReadsExactRootsMixedSummariesStatusAndDiffPagesWithOnePrompt() async throws {
         stubScopedGit()
         let authenticator = StubDeviceOwnerAuthenticator()
-        let model = makePairedModel(authenticator: authenticator)
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        let model = makeMacModel(authenticator: authenticator)
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         let interaction = try await model.beginScopedGitRead()
         let worktree = try await interaction.open(path: Self.scopedRoot)
         let secondReference = String(repeating: "b", count: 64)
@@ -483,8 +477,8 @@ final class GitManagementTests: XCTestCase {
 
     func testScopedInteractionRejectsLateDiffAfterExplicitInvalidationOrGrantDowngrade() async throws {
         stubScopedGit()
-        let model = makePairedModel()
-        let pairing = pairedRecord(permission: .control)
+        let model = makeMacModel()
+        let pairing = PairedDeviceRecord.test(permission: .control)
         await model.connectPairedDevice(pairing)
         for losesGrant in [false, true] {
             let interaction = try await model.beginScopedGitRead()
@@ -504,8 +498,8 @@ final class GitManagementTests: XCTestCase {
 
     func testScopedInteractionRejectsLateDiffAfterReconnectAndAcrossSameNameHosts() async throws {
         stubScopedGit()
-        let model = makePairedModel()
-        let pairing = pairedRecord(permission: .control)
+        let model = makeMacModel()
+        let pairing = PairedDeviceRecord.test(permission: .control)
         await model.connectPairedDevice(pairing)
         let first = try await model.beginScopedGitRead()
         let worktree = try await first.open(path: Self.scopedRoot)
@@ -519,7 +513,7 @@ final class GitManagementTests: XCTestCase {
         let reconnected = try await model.beginScopedGitRead()
         let reconnectedWorktree = try await reconnected.open(path: Self.scopedRoot)
         let switched = try await holdScopedDiff(reconnected, reconnectedWorktree)
-        let otherHost = pairedRecord(permission: .control, macID: "mac-2", macKeyByte: "33")
+        let otherHost = PairedDeviceRecord.test(permission: .control, macID: "mac-2", macKeyByte: "33")
         XCTAssertEqual(otherHost.mac.displayName, pairing.mac.displayName)
         await model.connectPairedDevice(otherHost)
         switched.gate.release()
@@ -540,8 +534,8 @@ final class GitManagementTests: XCTestCase {
 
     func testScopedErrorsDistinguishStaleCursorAndWorktreeFromHostDenial() async throws {
         stubScopedGit()
-        let model = makePairedModel()
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        let model = makeMacModel()
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         let interaction = try await model.beginScopedGitRead()
         let other = try await model.beginScopedGitRead()
         let worktree = try await interaction.open(path: Self.scopedRoot)
@@ -566,8 +560,8 @@ final class GitManagementTests: XCTestCase {
         stubScopedGit()
         let clock = MutableClock()
         let authenticator = StubDeviceOwnerAuthenticator()
-        let model = makePairedModel(authenticator: authenticator, ownerClock: { clock.now })
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        let model = makeMacModel(authenticator: authenticator, ownerClock: { clock.now })
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         let old = try await model.beginScopedGitRead()
         let worktree = try await old.open(path: Self.scopedRoot)
         clock.advance(601)
@@ -584,8 +578,8 @@ final class GitManagementTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appending(path: "writes.json")
-        let pairing = pairedRecord(permission: .control)
-        let app = makePairedModel()
+        let pairing = PairedDeviceRecord.test(permission: .control)
+        let app = makeMacModel()
         await app.connectPairedDevice(pairing)
         XCTAssertTrue(app.advertisesScopedGitWrites)
         let first = try await app.beginScopedGitWrite(store: PendingGitWriteStore(file: file))
@@ -620,7 +614,7 @@ final class GitManagementTests: XCTestCase {
             XCTFail("Expected a lost response")
         } catch {}
 
-        let cold = makePairedModel()
+        let cold = makeMacModel()
         await cold.connectPairedDevice(pairing)
         let recovery = try await cold.beginScopedGitWrite(store: PendingGitWriteStore(file: file))
         let entries = try await recovery.pendingWrites()
@@ -628,8 +622,8 @@ final class GitManagementTests: XCTestCase {
         XCTAssertEqual(pending.requestID, requestID)
         XCTAssertEqual(pending.operation, .commit)
 
-        let otherApp = makePairedModel()
-        await otherApp.connectPairedDevice(pairedRecord(permission: .control, macID: "mac-2", macKeyByte: "33"))
+        let otherApp = makeMacModel()
+        await otherApp.connectPairedDevice(PairedDeviceRecord.test(permission: .control, macID: "mac-2", macKeyByte: "33"))
         let otherScope = try await otherApp.beginScopedGitWrite(store: PendingGitWriteStore(file: file))
         let otherWrites = try await otherScope.pendingWrites()
         XCTAssertTrue(otherWrites.isEmpty)
@@ -712,8 +706,8 @@ final class GitManagementTests: XCTestCase {
 
     func testSharedFilesNegotiationPreviewOutcomesAndStaleCursor() async throws {
         let authenticator = StubDeviceOwnerAuthenticator()
-        let model = makePairedModel(authenticator: authenticator)
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        let model = makeMacModel(authenticator: authenticator)
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         do {
             _ = try await model.beginSharedFilesRead()
             XCTFail("Expected older gateway to be unavailable")
@@ -752,8 +746,8 @@ final class GitManagementTests: XCTestCase {
 
     func testSharedFilesDiscardsPendingPreviewOnGrantDowngrade() async throws {
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities(git: false, sharedFiles: true))
-        let model = makePairedModel()
-        let pairing = pairedRecord(permission: .control)
+        let model = makeMacModel()
+        let pairing = PairedDeviceRecord.test(permission: .control)
         await model.connectPairedDevice(pairing)
         let interaction = try await model.beginSharedFilesRead()
         let path = "/v2/files/preview"
@@ -787,8 +781,8 @@ final class GitManagementTests: XCTestCase {
             path: "/v2/git/resolve",
             body: #"{"root":"/Users/person/src/latch","name":"latch","kind":"repository"}"#
         )
-        let model = makePairedModel()
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        let model = makeMacModel()
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         let opened = await model.newSessionFolderBrowser(mode: .chooseRepository)
         let browser = try XCTUnwrap(opened)
         XCTAssertFalse(browser.useCurrentAsDefault(), "choosing a repository never saves a default")
@@ -799,42 +793,18 @@ final class GitManagementTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func makePairedModel(
+    /// The gateway's token is the Mac's device id, so a test can tell which
+    /// host a request went to.
+    private func makeMacModel(
         authenticator: StubDeviceOwnerAuthenticator = StubDeviceOwnerAuthenticator(),
         terminalConnector: AppModel.TerminalConnecting? = nil,
         ownerClock: @escaping @Sendable () -> Date = { Date() }
     ) -> AppModel {
-        AppModel(
-            pairedGatewayFactory: { record in
-                LatchGateway(
-                    link: try GatewayLink(address: "https://mac.local:8787", token: record.mac.deviceId),
-                    session: StubProtocol.session()
-                )
-            },
-            newSessionFolderStore: MemoryNewSessionFolderStore(),
+        makePairedModel(
+            gatewayToken: { $0.mac.deviceId },
+            authenticator: authenticator,
             terminalConnector: terminalConnector,
-            terminalUnlock: TerminalUnlock(authenticator: authenticator, grace: 600, now: ownerClock)
+            ownerClock: ownerClock
         )
     }
-
-    private func pairedRecord(
-        permission: DevicePermission, macID: String = "mac", macKeyByte: String = "22"
-    ) -> PairedDeviceRecord {
-        PairedDeviceRecord(
-            deviceId: "phone",
-            name: "Phone",
-            devicePublicKey: String(repeating: "11", count: 32),
-            mac: PairedMac(deviceId: macID, publicKey: String(repeating: macKeyByte, count: 32), name: "Mac"),
-            permission: permission,
-            comparison: "0123 4567 89ab cdef",
-            controlPlane: URL(string: "https://control.example")!
-        )
-    }
-}
-
-private final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    var value: Int { lock.withLock { count } }
-    func increment() { lock.withLock { count += 1 } }
 }

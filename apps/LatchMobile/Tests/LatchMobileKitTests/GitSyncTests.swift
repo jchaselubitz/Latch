@@ -191,7 +191,7 @@ final class GitSyncTests: XCTestCase {
         var mergeOnly = GitMutationSupport.all
         mergeOnly.sync = true
         mergeOnly.merge = true
-        let harness = SyncHarness(support: mergeOnly)
+        let harness = GitRepositoryHarness.sync(support: mergeOnly)
         await harness.model.refresh()
         let sync = try XCTUnwrap(harness.model.syncModel())
         XCTAssertEqual(sync.availableModes, [.merge])
@@ -199,13 +199,13 @@ final class GitSyncTests: XCTestCase {
         XCTAssertFalse(harness.model.offersFetch)
         XCTAssertFalse(harness.model.offersContinue)
 
-        let none = SyncHarness(support: .all)
+        let none = GitRepositoryHarness.sync(support: .all)
         await none.model.refresh()
         XCTAssertNil(none.model.syncModel(), "no Sync sheet without gitSync and an update route")
     }
 
     func testFastForwardIsTheDefaultAndDisabledWithTheMacsReasonWhenDiverged() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         await harness.model.refresh()
         let sync = try XCTUnwrap(harness.model.syncModel())
         await sync.load()
@@ -230,7 +230,7 @@ final class GitSyncTests: XCTestCase {
     }
 
     func testNothingIsBroughtInWhenUpToDateOrWhileAnOperationRuns() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         harness.previewJSON = Self.preview(relation: "up_to_date", blocked: "null", incoming: [])
         await harness.model.refresh()
         let sync = try XCTUnwrap(harness.model.syncModel())
@@ -244,7 +244,7 @@ final class GitSyncTests: XCTestCase {
     // MARK: Paging
 
     func testLoadMoreAppendsAndAStaleCursorRestartsAtPageOne() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         harness.previewJSON = Self.preview(incoming: ["a", "b"], cursor: #""c2""#)
         await harness.model.refresh()
         let sync = try XCTUnwrap(harness.model.syncModel())
@@ -269,7 +269,7 @@ final class GitSyncTests: XCTestCase {
     // MARK: Requests
 
     func testUpdateRequestsCarryThePreviewExactly() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         harness.previewJSON = Self.preview(relation: "behind", blocked: "null")
         await harness.model.refresh()
         let sync = try XCTUnwrap(harness.model.syncModel())
@@ -304,7 +304,7 @@ final class GitSyncTests: XCTestCase {
     }
 
     func testContinueWaitsForConflictsAndAbortCarriesConfirmation() async throws {
-        let harness = SyncHarness(statusJSON: Self.status(
+        let harness = GitRepositoryHarness.sync(statusJSON: Self.status(
             operation: #"{"kind":"merge","mergeHead":"\#(Self.upstreamOid)","summary":"origin/main"}"#, conflicted: true
         ))
         await harness.model.refresh()
@@ -327,7 +327,7 @@ final class GitSyncTests: XCTestCase {
         XCTAssertEqual(object["confirmed"] as? Bool, true)
         XCTAssertEqual(object["operation"] as? String, "merge")
 
-        let resolved = SyncHarness(statusJSON: Self.status(operation: #"{"kind":"rebase","step":2,"total":4}"#))
+        let resolved = GitRepositoryHarness.sync(statusJSON: Self.status(operation: #"{"kind":"rebase","step":2,"total":4}"#))
         await resolved.model.refresh()
         XCTAssertTrue(resolved.model.canContinue, "a rebase stop without conflicts can continue")
         resolved.replies = [.receipt(Self.receipt(
@@ -345,14 +345,14 @@ final class GitSyncTests: XCTestCase {
     }
 
     func testConflictedFilesAreStagedOnlyWhenTheMacOffersIt() async throws {
-        let older = SyncHarness(support: .all, statusJSON: Self.status(operation: #"{"kind":"merge"}"#, conflicted: true))
+        let older = GitRepositoryHarness.sync(support: .all, statusJSON: Self.status(operation: #"{"kind":"merge"}"#, conflicted: true))
         await older.model.refresh()
         let conflicted = try XCTUnwrap(older.model.status?.entries.first { $0.area == .conflicted })
         XCTAssertFalse(older.model.offersStaging(conflicted))
         await older.model.toggleStaging(conflicted)
         XCTAssertTrue(older.sent.isEmpty)
 
-        let newer = SyncHarness(statusJSON: Self.status(operation: #"{"kind":"merge"}"#, conflicted: true))
+        let newer = GitRepositoryHarness.sync(statusJSON: Self.status(operation: #"{"kind":"merge"}"#, conflicted: true))
         await newer.model.refresh()
         XCTAssertTrue(newer.model.offersStaging(conflicted))
         newer.replies = [.receipt(Self.receipt("x", state: "completed", operation: "stage", code: "staged"))]
@@ -370,7 +370,7 @@ final class GitSyncTests: XCTestCase {
     }
 
     func testConflictMarkersAskThenSendANewConfirmedRequest() async throws {
-        let harness = SyncHarness(statusJSON: Self.status(operation: #"{"kind":"merge"}"#, conflicted: true))
+        let harness = GitRepositoryHarness.sync(statusJSON: Self.status(operation: #"{"kind":"merge"}"#, conflicted: true))
         await harness.model.refresh()
         let conflicted = try XCTUnwrap(harness.model.status?.entries.first { $0.area == .conflicted })
         harness.replies = [
@@ -403,7 +403,7 @@ final class GitSyncTests: XCTestCase {
     // MARK: Progress and reconciliation
 
     func testAFetchIsReadUntilItSettlesWellPastThirtySeconds() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         await harness.model.refresh()
         let pendingReads = 90
         harness.replies = [.receipt(Self.receipt("x", state: "pending", operation: "fetch", progress: Self.progress("Counting objects", 1)))]
@@ -436,7 +436,7 @@ final class GitSyncTests: XCTestCase {
     }
 
     func testStopWaitingOnlyHidesTheProgressAndKeepsReadingTheReceipt() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         harness.previewJSON = Self.preview(relation: "behind", blocked: "null")
         await harness.model.refresh()
         let sync = try XCTUnwrap(harness.model.syncModel())
@@ -469,7 +469,7 @@ final class GitSyncTests: XCTestCase {
     }
 
     func testAReceiptLeftPendingIsReadAgainOnReturnAndReconnect() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         await harness.model.refresh()
         harness.replies = [.receipt(Self.receipt("x", state: "pending", operation: "fetch"))]
         harness.lookups = [.receipt(Self.receipt("x", state: "pending", operation: "fetch"))]
@@ -489,7 +489,7 @@ final class GitSyncTests: XCTestCase {
     }
 
     func testALostMergeIsReadBeforeItIsResentUnderTheSameID() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         harness.previewJSON = Self.preview(relation: "behind", blocked: "null")
         await harness.model.refresh()
         let sync = try XCTUnwrap(harness.model.syncModel())
@@ -517,7 +517,7 @@ final class GitSyncTests: XCTestCase {
     }
 
     func testAnUncertainFetchMayBeRepeatedAsANewRequestButAMergeMayNot() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         await harness.model.refresh()
         harness.replies = [.receipt(Self.receipt(
             "x", state: "uncertain", operation: "fetch", code: "timed_out", message: "Git ran out of time.",
@@ -553,7 +553,7 @@ final class GitSyncTests: XCTestCase {
     // MARK: Outcomes
 
     func testAStoppedMergeRefreshesTheStatusAndShowsTheOperation() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         harness.previewJSON = Self.preview(relation: "diverged")
         await harness.model.refresh()
         let sync = try XCTUnwrap(harness.model.syncModel())
@@ -608,7 +608,7 @@ final class GitSyncTests: XCTestCase {
     // MARK: Offline, stale, control
 
     func testSlice3ActionsWaitForTheLinkAFreshStatusAndControl() async throws {
-        let harness = SyncHarness(statusJSON: Self.status(operation: #"{"kind":"rebase"}"#))
+        let harness = GitRepositoryHarness.sync(statusJSON: Self.status(operation: #"{"kind":"rebase"}"#))
         await harness.model.refresh()
         XCTAssertTrue(harness.model.canFetch)
         XCTAssertTrue(harness.model.canContinue)
@@ -643,7 +643,7 @@ final class GitSyncTests: XCTestCase {
     }
 
     func testTheHeaderFetchUsesTheUpstreamsRemoteOrAsksAmongSeveral() async throws {
-        let harness = SyncHarness()
+        let harness = GitRepositoryHarness.sync()
         await harness.model.refresh()
         let tracked = await harness.model.fetchRemotes()
         XCTAssertEqual(tracked, ["origin"])
@@ -699,87 +699,4 @@ final class GitSyncTests: XCTestCase {
     // MARK: Fixtures
 
     nonisolated static let slice3Keys = #","gitSync":true,"gitFetch":true,"gitFastForward":true,"gitMerge":true,"gitRebase":true,"gitContinue":true,"gitAbort":true,"gitStageResolved":true"#
-}
-
-/// A repository model whose Mac is scripted, with the Sync preview.
-@MainActor
-private final class SyncHarness {
-    enum Reply {
-        case receipt(String)
-        case failure(Error)
-    }
-
-    var replies: [Reply] = []
-    var lookups: [Reply] = []
-    var sent: [GitMutationAction] = []
-    var lookedUp: [String] = []
-    var reads = 0
-    var previewReads = 0
-    var syncCursors: [String?] = []
-    var sleeps: [Double] = []
-    var onSleep: ((Int) -> Void)?
-    var online = true
-    var access = true
-    var failReads = false
-    var ids = 0
-    var statusJSON: String
-    var previewJSON = GitSyncTests.preview()
-    var pages: [String: Result<String, Error>] = [:]
-    let support: GitMutationSupport
-    lazy var model: GitRepositoryModel = makeModel()
-
-    init(support: GitMutationSupport = .everything, statusJSON: String = GitSyncTests.status()) {
-        self.support = support
-        self.statusJSON = statusJSON
-    }
-
-    private func next(_ queue: inout [Reply]) throws -> GitMutationReceipt {
-        guard !queue.isEmpty else { throw LatchError.transport("no scripted reply") }
-        switch queue.removeFirst() {
-        case .receipt(let text): return try GitMutationTests.decodeReceipt(text)
-        case .failure(let error): throw error
-        }
-    }
-
-    private func makeModel() -> GitRepositoryModel {
-        GitRepositoryModel(
-            folder: "/r",
-            read: { [unowned self] _ in
-                reads += 1
-                if failReads { throw LatchError.transport("offline") }
-                return try JSONDecoder().decode(GitStatus.self, from: Data(statusJSON.utf8))
-            },
-            readDiff: { _, _, _, _ in throw LatchError.transport("unused") },
-            hasAccess: { [unowned self] in access },
-            isOnline: { [unowned self] in online },
-            support: support,
-            mutate: { [unowned self] action in
-                sent.append(action)
-                return try next(&replies)
-            },
-            lookupReceipt: { [unowned self] id in
-                lookedUp.append(id)
-                return try next(&lookups)
-            },
-            readSync: { [unowned self] _, cursor in
-                previewReads += 1
-                syncCursors.append(cursor)
-                let text: String
-                if let cursor, let page = pages[cursor] {
-                    text = try page.get()
-                } else {
-                    text = previewJSON
-                }
-                return try JSONDecoder().decode(GitSyncPreview.self, from: Data(text.utf8))
-            },
-            makeRequestID: { [unowned self] in
-                ids += 1
-                return "00000000-0000-0000-0000-\(String(format: "%012d", ids))"
-            },
-            sleep: { [unowned self] seconds in
-                sleeps.append(seconds)
-                onSleep?(sleeps.count)
-            }
-        )
-    }
 }

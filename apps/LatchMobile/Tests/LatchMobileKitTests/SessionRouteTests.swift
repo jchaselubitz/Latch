@@ -126,14 +126,7 @@ final class SessionRouteTests: XCTestCase {
     }
 
     func testPreFeatureDiscoveryDecodesNewRoutesAsDisabled() throws {
-        let json = """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"terminal":true,"conversation":true},
-         "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-         "operationRetentionSeconds":600}
-        """
+        let json = gatewayCapabilitiesJSON(endpoints: #""sessions":true,"terminal":true,"conversation":true"#)
         let legacy = try JSONDecoder().decode(GatewayCapabilities.self, from: Data(json.utf8))
         XCTAssertFalse(legacy.endpoints.isEnabled(.browseDirectories))
         XCTAssertFalse(legacy.endpoints.isEnabled(.createSession))
@@ -209,15 +202,11 @@ final class SessionRouteTests: XCTestCase {
     }
 
     private func capabilities(terminal: Bool) -> GatewayCapabilities {
-        let json = """
-        {"protocolVersion":\(LatchContract.protocolVersion),"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"preview":true,"terminal":\(terminal),"conversation":true,
-          "browseDirectories":true,"createSession":true},
-         "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-         "operationRetentionSeconds":600}
-        """
+        let json = gatewayCapabilitiesJSON(
+            protocolVersion: LatchContract.protocolVersion,
+            endpoints: #""sessions":true,"preview":true,"terminal":\#(terminal),"conversation":true,"#
+                + #""browseDirectories":true,"createSession":true"#
+        )
         // swiftlint:disable:next force_try
         return try! JSONDecoder().decode(GatewayCapabilities.self, from: Data(json.utf8))
     }

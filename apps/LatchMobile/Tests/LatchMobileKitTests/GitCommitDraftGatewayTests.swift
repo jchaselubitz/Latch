@@ -50,12 +50,10 @@ final class GitCommitDraftGatewayTests: XCTestCase {
     }
 
     private func capabilities(support: Bool) -> String {
-        """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,"cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"terminal":true,"conversation":false,"gitCommitMessage":\(support)},
-         "features":{"exclusiveTerminal":true,"gitCommitMessage":{"state":"unconfigured"}},
-         "gatewayInstanceId":"fixture","operationRetentionSeconds":600}
-        """
+        gatewayCapabilitiesJSON(
+            endpoints: #""sessions":true,"terminal":true,"conversation":false,"gitCommitMessage":\#(support)"#,
+            features: #""exclusiveTerminal":true,"gitCommitMessage":{"state":"unconfigured"}"#,
+            gatewayInstanceID: "fixture"
+        )
     }
 }

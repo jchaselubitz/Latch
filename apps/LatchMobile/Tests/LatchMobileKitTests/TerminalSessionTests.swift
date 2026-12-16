@@ -4,46 +4,6 @@ import XCTest
 
 @MainActor
 final class TerminalSessionTests: XCTestCase {
-    private enum Dropped: Error { case now }
-
-    private final class FakeConnection: TerminalSocketConnection, @unchecked Sendable {
-        private let lock = NSLock()
-        private var pending: [Data]
-        private var sentBytes: [Data] = []
-        private var sentControl: [String] = []
-        private var cancelled = false
-        let code: Int?
-
-        init(output: [Data] = [], closeCode: Int? = nil) {
-            pending = output
-            code = closeCode
-        }
-
-        var closeCode: Int? { code }
-        var binary: [Data] { lock.withLock { sentBytes } }
-        var control: [String] { lock.withLock { sentControl } }
-        var wasCancelled: Bool { lock.withLock { cancelled } }
-
-        /// Delivers the scripted frames, then either fails with the scripted
-        /// close code or stays open, the way a live attach does between
-        /// repaints.
-        func receive() async throws -> Data {
-            let next: Data? = lock.withLock {
-                pending.isEmpty ? nil : pending.removeFirst()
-            }
-            if let next { return next }
-            if code != nil { throw Dropped.now }
-            while !wasCancelled {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            throw Dropped.now
-        }
-
-        func send(_ bytes: Data) async throws { lock.withLock { sentBytes.append(bytes) } }
-        func sendControl(_ text: String) async throws { lock.withLock { sentControl.append(text) } }
-        func cancel() { lock.withLock { cancelled = true } }
-    }
-
     private actor Sizes {
         var declared: [(cols: Int, rows: Int)] = []
         func record(cols: Int, rows: Int) { declared.append((cols, rows)) }
@@ -53,8 +13,8 @@ final class TerminalSessionTests: XCTestCase {
 
     /// A connection that never yields, so the session stays `.attached` for
     /// the duration of a test.
-    private func openConnection() -> FakeConnection {
-        FakeConnection(output: [Data("ready".utf8)])
+    private func openConnection() -> ScriptedTerminalConnection {
+        ScriptedTerminalConnection(output: [Data("ready".utf8)])
     }
 
     private func settle() async {
@@ -91,7 +51,7 @@ final class TerminalSessionTests: XCTestCase {
     }
 
     func testOutputArrivesOnTheStream() async {
-        let connection = FakeConnection(output: [Data("frame".utf8)])
+        let connection = ScriptedTerminalConnection(output: [Data("frame".utf8)])
         let session = TerminalSession(sessionID: "ses_a") { _, _ in connection }
         let stream = session.output
 
@@ -130,7 +90,7 @@ final class TerminalSessionTests: XCTestCase {
 
     func testStolenCloseLeavesTheSessionClosedAndNotHoldingTheSurface() async {
         let session = TerminalSession(sessionID: "ses_a") { _, _ in
-            FakeConnection(output: [Data("x".utf8)], closeCode: 4409)
+            ScriptedTerminalConnection(output: [Data("x".utf8)], closeCode: 4409)
         }
 
         session.attach(cols: 80, rows: 24)
@@ -142,7 +102,7 @@ final class TerminalSessionTests: XCTestCase {
 
     func testSessionExitedCloseIsReportedAsItsOwnReason() async {
         let session = TerminalSession(sessionID: "ses_a") { _, _ in
-            FakeConnection(output: [Data("x".utf8)], closeCode: 4410)
+            ScriptedTerminalConnection(output: [Data("x".utf8)], closeCode: 4410)
         }
 
         session.attach(cols: 80, rows: 24)
@@ -171,7 +131,7 @@ final class TerminalSessionTests: XCTestCase {
         let opens = Sizes()
         let session = TerminalSession(sessionID: "ses_a") { cols, rows in
             await opens.record(cols: cols, rows: rows)
-            return FakeConnection(output: [Data("x".utf8)], closeCode: 4409)
+            return ScriptedTerminalConnection(output: [Data("x".utf8)], closeCode: 4409)
         }
 
         session.attach(cols: 80, rows: 24)

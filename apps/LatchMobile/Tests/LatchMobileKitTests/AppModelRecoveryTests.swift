@@ -7,46 +7,13 @@ import XCTest
 /// lost, comes back, or is downgraded while it is away.
 @MainActor
 final class AppModelRecoveryTests: XCTestCase {
-    private static let capabilities = """
-    {"protocolVersion":2,"productVersion":"2.0.0",
-     "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-      "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-     "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true,
-      "browseDirectories":true,"createSession":true},
-     "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-     "operationRetentionSeconds":600}
-    """
+    private static let capabilities = gatewayCapabilitiesJSON(endpoints: creationEndpoints)
 
     private static let sessions = """
     {"sessions":[{"id":"ses_a","name":"api","title":null,"state":"running",
       "cwd":"/tmp/api","command_label":"claude","created_at":"2026-08-24T09:00:00Z",
       "last_activity_at":null,"idle_ms":0,"connector":"claude"}]}
     """
-
-    private final class HoldingConnection: TerminalSocketConnection, @unchecked Sendable {
-        private let lock = NSLock()
-        private var frames: [TerminalInbound]
-        private var dropped = false
-        private var cancelled = false
-        var closeCode: Int? { nil }
-        init(capability: String) {
-            frames = [
-                .control(#"{"type":"attached","resumeCapability":"\#(capability)","resumeWindowSeconds":60}"#),
-                .output(Data("ready".utf8)),
-            ]
-        }
-        func receive() async throws -> Data { throw URLError(.networkConnectionLost) }
-        func receiveFrame() async throws -> TerminalInbound {
-            let next: TerminalInbound? = lock.withLock { frames.isEmpty ? nil : frames.removeFirst() }
-            if let next { return next }
-            while !(lock.withLock { dropped || cancelled }) { try await Task.sleep(for: .milliseconds(5)) }
-            throw URLError(.networkConnectionLost)
-        }
-        func send(_ bytes: Data) async throws {}
-        func sendControl(_ text: String) async throws {}
-        func cancel() { lock.withLock { cancelled = true } }
-        func drop() { lock.withLock { dropped = true } }
-    }
 
     private static let pairedAt = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -73,20 +40,12 @@ final class AppModelRecoveryTests: XCTestCase {
 
     private func waitFor(_ description: String, until condition: () -> Bool,
                          file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !condition(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        XCTAssertTrue(condition(), description, file: file, line: line)
+        let held = await waitUntil(timeout: .seconds(3), condition)
+        XCTAssertTrue(held, description, file: file, line: line)
     }
 
     private func record(permission: DevicePermission = .control) -> PairedDeviceRecord {
-        PairedDeviceRecord(
-            deviceId: "phone", name: "Phone", devicePublicKey: String(repeating: "11", count: 32),
-            mac: PairedMac(deviceId: "mac", publicKey: String(repeating: "22", count: 32), name: "Mac"),
-            permission: permission, comparison: "0123 4567 89ab cdef", pairedAt: Self.pairedAt,
-            controlPlane: URL(string: "https://control.example")!, accessToken: "token"
-        )
+        .test(permission: permission, accessToken: "token", pairedAt: Self.pairedAt)
     }
 
     private func settle() async {
@@ -95,14 +54,10 @@ final class AppModelRecoveryTests: XCTestCase {
     }
 
     private func waitForLinked(_ model: AppModel) async {
-        for _ in 0..<200 {
-            if case .linked = model.linkState { return }
-            try? await Task.sleep(for: .milliseconds(10))
+        await waitUntil {
+            if case .linked = model.linkState { return true }
+            return false
         }
-    }
-
-    private nonisolated static func stubGateway() -> LatchGateway {
-        LatchGateway(link: try! GatewayLink(address: "https://mac.local:8787", token: "token"), session: StubProtocol.session())
     }
 
     func testReconnectAppliesCurrentGrantBeforeOfferingSessions() async throws {
@@ -114,11 +69,12 @@ final class AppModelRecoveryTests: XCTestCase {
             .connectWithPermission(.local, .observe),
             .connectWithPermission(.relay, .interact),
         ])
-        let model = AppModel(
+        let model = makePairedModel(
             linkConnector: connector,
-            gatewayFactory: { _, _, _ in Self.stubGateway() },
             presentationStore: MemorySessionPresentationStore(),
-            terminalSizeStore: MemoryTerminalSizeStore()
+            terminalSizeStore: MemoryTerminalSizeStore(),
+            newSessionFolderStore: UserDefaultsNewSessionFolderStore(),
+            authenticator: nil
         )
         await model.connectPairedDevice(record())
         defer { model.unlink() }
@@ -173,12 +129,11 @@ final class AppModelRecoveryTests: XCTestCase {
         StubProtocol.stub(path: "/v2/sessions", body: Self.sessions)
         let connector = ScriptedConnector([.connect(.relay), .connect(.relay)])
         var capabilityRequests: [String] = []
-        let model = AppModel(
+        let model = makePairedModel(
             linkConnector: connector,
-            gatewayFactory: { _, _, _ in Self.stubGateway() },
             presentationStore: MemorySessionPresentationStore(),
             terminalSizeStore: MemoryTerminalSizeStore(),
-            terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
+            newSessionFolderStore: UserDefaultsNewSessionFolderStore()
         )
         await model.connectPairedDevice(record())
         await waitForLinked(model)
@@ -267,11 +222,12 @@ final class AppModelRecoveryTests: XCTestCase {
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities)
         StubProtocol.stub(path: "/v2/sessions", body: Self.sessions)
         let connector = ScriptedConnector([.connect(.relay), .connect(.relay), .connect(.relay)])
-        let model = AppModel(
+        let model = makePairedModel(
             linkConnector: connector,
-            gatewayFactory: { _, _, _ in Self.stubGateway() },
             presentationStore: MemorySessionPresentationStore(),
-            terminalSizeStore: MemoryTerminalSizeStore()
+            terminalSizeStore: MemoryTerminalSizeStore(),
+            newSessionFolderStore: UserDefaultsNewSessionFolderStore(),
+            authenticator: nil
         )
         await model.connectPairedDevice(record())
         await waitForLinked(model)
@@ -306,11 +262,12 @@ final class AppModelRecoveryTests: XCTestCase {
         StubProtocol.stub(path: "/v2/sessions", body: Self.sessions)
         StubProtocol.hang(path: "/v2/sessions", count: 1)
         let connector = ScriptedConnector([.connect(.relay), .connect(.relay)])
-        let model = AppModel(
+        let model = makePairedModel(
             linkConnector: connector,
-            gatewayFactory: { _, _, _ in Self.stubGateway() },
             presentationStore: MemorySessionPresentationStore(),
-            terminalSizeStore: MemoryTerminalSizeStore()
+            terminalSizeStore: MemoryTerminalSizeStore(),
+            newSessionFolderStore: UserDefaultsNewSessionFolderStore(),
+            authenticator: nil
         )
         await model.connectPairedDevice(record())
         await waitForLinked(model)
@@ -332,14 +289,13 @@ final class AppModelRecoveryTests: XCTestCase {
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities)
         StubProtocol.stub(path: "/v2/sessions", body: Self.sessions)
         let connector = RecoveryConnector(permission: .interact)
-        let connection = HoldingConnection(capability: String(repeating: "ab", count: 32))
-        let model = AppModel(
+        let connection = ScriptedTerminalConnection.announcing(capability: String(repeating: "ab", count: 32))
+        let model = makePairedModel(
             linkConnector: connector,
-            gatewayFactory: { _, _, _ in Self.stubGateway() },
             presentationStore: MemorySessionPresentationStore(),
             terminalSizeStore: MemoryTerminalSizeStore(),
-            terminalConnector: { _, _, _ in connection },
-            terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
+            newSessionFolderStore: UserDefaultsNewSessionFolderStore(),
+            terminalConnector: { _, _, _ in connection }
         )
         await model.connectPairedDevice(record())
         defer { model.unlink() }
@@ -384,11 +340,12 @@ final class AppModelRecoveryTests: XCTestCase {
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities)
         StubProtocol.stub(path: "/v2/sessions", body: Self.sessions)
         let connector = RecoveryConnector(permission: .control)
-        let model = AppModel(
+        let model = makePairedModel(
             linkConnector: connector,
-            gatewayFactory: { _, _, _ in Self.stubGateway() },
             presentationStore: MemorySessionPresentationStore(),
-            terminalSizeStore: MemoryTerminalSizeStore()
+            terminalSizeStore: MemoryTerminalSizeStore(),
+            newSessionFolderStore: UserDefaultsNewSessionFolderStore(),
+            authenticator: nil
         )
         await model.connectPairedDevice(record())
         defer { model.unlink() }
@@ -419,13 +376,11 @@ final class AppModelRecoveryTests: XCTestCase {
         StubProtocol.stub(method: "POST", path: "/v2/sessions", status: 502,
                           body: #"{"error":"remote_link_unreachable","reason":"The secure connection closed before the request completed."}"#)
         let connector = ScriptedConnector([.connect(.relay)])
-        let model = AppModel(
+        let model = makePairedModel(
             linkConnector: connector,
-            gatewayFactory: { _, _, _ in Self.stubGateway() },
             presentationStore: MemorySessionPresentationStore(),
             terminalSizeStore: MemoryTerminalSizeStore(),
-            newSessionFolderStore: MemoryNewSessionFolderStore(),
-            terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
+            newSessionFolderStore: MemoryNewSessionFolderStore()
         )
         await model.connectPairedDevice(record())
         await waitForLinked(model)
@@ -451,14 +406,13 @@ final class AppModelRecoveryTests: XCTestCase {
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities)
         StubProtocol.stub(path: "/v2/sessions", body: Self.sessions)
         let connector = ScriptedConnector([.connect(.relay), .fail(.revoked("This phone was unpaired on the Mac."))])
-        let connection = HoldingConnection(capability: String(repeating: "cd", count: 32))
-        let model = AppModel(
+        let connection = ScriptedTerminalConnection.announcing(capability: String(repeating: "cd", count: 32))
+        let model = makePairedModel(
             linkConnector: connector,
-            gatewayFactory: { _, _, _ in Self.stubGateway() },
             presentationStore: MemorySessionPresentationStore(),
             terminalSizeStore: MemoryTerminalSizeStore(),
-            terminalConnector: { _, _, _ in connection },
-            terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
+            newSessionFolderStore: UserDefaultsNewSessionFolderStore(),
+            terminalConnector: { _, _, _ in connection }
         )
         await model.connectPairedDevice(record())
         defer { model.unlink() }

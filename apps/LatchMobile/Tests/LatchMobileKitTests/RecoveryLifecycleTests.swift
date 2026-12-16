@@ -7,65 +7,13 @@ import XCTest
 /// own; neither needs a network.
 @MainActor
 final class RecoveryLifecycleTests: XCTestCase {
-    private enum Dropped: Error { case transport }
-
-    /// A connection that announces the surface with an `attached` control
-    /// frame carrying a resume capability, then stays open until dropped.
-    private final class AnnouncingConnection: TerminalSocketConnection, @unchecked Sendable {
-        private let lock = NSLock()
-        private var frames: [TerminalInbound]
-        private var dropped = false
-        private var cancelled = false
-        private(set) var sent: [Data] = []
-        let code: Int?
-
-        init(capability: String?, closeCode: Int? = nil) {
-            code = closeCode
-            var frames: [TerminalInbound] = []
-            if let capability {
-                frames.append(.control(#"{"type":"attached","resumeCapability":"\#(capability)","resumeWindowSeconds":60}"#))
-            }
-            frames.append(.output(Data("ready".utf8)))
-            self.frames = frames
-        }
-
-        var closeCode: Int? { code }
-        var sentBytes: [Data] { lock.withLock { sent } }
-
-        func receive() async throws -> Data { throw Dropped.transport }
-
-        func receiveFrame() async throws -> TerminalInbound {
-            let next: TerminalInbound? = lock.withLock { frames.isEmpty ? nil : frames.removeFirst() }
-            if let next { return next }
-            if code != nil { throw Dropped.transport }
-            while !(lock.withLock { dropped || cancelled }) {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            throw Dropped.transport
-        }
-
-        func send(_ bytes: Data) async throws { lock.withLock { sent.append(bytes) } }
-        func sendControl(_ text: String) async throws {}
-        func cancel() { lock.withLock { cancelled = true } }
-        func drop() { lock.withLock { dropped = true } }
-    }
-
-    /// Waits for a condition that a background poll loop will produce; the
-    /// fixed settle below is enough locally but not on a loaded CI runner.
-    private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
-        for _ in 0..<200 {
-            if condition() { return }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-    }
-
     private func settle() async {
         for _ in 0..<40 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(40))
     }
 
     func testTransportLossBecomesInterruptedWithoutReplayAndResumesWithTheCapability() async {
-        let connection = AnnouncingConnection(capability: String(repeating: "ab", count: 32))
+        let connection = ScriptedTerminalConnection.announcing(capability: String(repeating: "ab", count: 32))
         final class Recorder: @unchecked Sendable { var resumes: [String?] = [] }
         let recorder = Recorder()
         let terminal = TerminalSession(sessionID: "ses_a") { _, _, resume in
@@ -77,7 +25,7 @@ final class RecoveryLifecycleTests: XCTestCase {
         XCTAssertEqual(terminal.state, .attached)
         terminal.send(ArraySlice("ls\n".utf8))
         await settle()
-        XCTAssertEqual(connection.sentBytes, [Data("ls\n".utf8)])
+        XCTAssertEqual(connection.binary, [Data("ls\n".utf8)])
 
         // The socket dies without a close frame: interrupted, resumable, and
         // the keystrokes typed at it are reported as possibly undelivered.
@@ -91,17 +39,17 @@ final class RecoveryLifecycleTests: XCTestCase {
         // Input while interrupted is dropped, never queued for the next attach.
         terminal.send(ArraySlice("rm -rf /\n".utf8))
         await settle()
-        XCTAssertEqual(connection.sentBytes.count, 1, "nothing is sent on a lost surface")
+        XCTAssertEqual(connection.binary.count, 1, "nothing is sent on a lost surface")
 
         // Resume presents the exact capability; nothing typed is replayed.
         XCTAssertTrue(terminal.resume())
         await settle()
         XCTAssertEqual(recorder.resumes, [nil, String(repeating: "ab", count: 32)])
-        XCTAssertEqual(connection.sentBytes.count, 1)
+        XCTAssertEqual(connection.binary.count, 1)
     }
 
     func testAnAttachWithoutACapabilityRequiresAnExplicitReconnect() async {
-        let connection = AnnouncingConnection(capability: nil)
+        let connection = ScriptedTerminalConnection.announcing(capability: nil)
         let terminal = TerminalSession(sessionID: "ses_b") { _, _, _ in connection }
         terminal.attach(cols: 80, rows: 24)
         await settle()
@@ -115,7 +63,7 @@ final class RecoveryLifecycleTests: XCTestCase {
     }
 
     func testADeliberateDetachGivesUpTheCapabilityAndARefusalNeverSteals() async {
-        let connection = AnnouncingConnection(capability: String(repeating: "cd", count: 32))
+        let connection = ScriptedTerminalConnection.announcing(capability: String(repeating: "cd", count: 32))
         let terminal = TerminalSession(sessionID: "ses_c") { _, _, _ in connection }
         terminal.attach(cols: 80, rows: 24)
         await settle()
@@ -126,7 +74,7 @@ final class RecoveryLifecycleTests: XCTestCase {
 
         // A gateway refusal (4411) is a reasoned close, not an interruption:
         // the person must Take Control deliberately.
-        let refused = AnnouncingConnection(capability: nil, closeCode: 4411)
+        let refused = ScriptedTerminalConnection.announcing(capability: nil, closeCode: 4411)
         let second = TerminalSession(sessionID: "ses_d") { _, _, _ in refused }
         second.attach(cols: 80, rows: 24)
         await settle()
@@ -137,7 +85,7 @@ final class RecoveryLifecycleTests: XCTestCase {
     func testTheResumeWindowExpires() async {
         var now = Date(timeIntervalSince1970: 1_800_000_000)
         let clock: @Sendable () -> Date = { now }
-        let connection = AnnouncingConnection(capability: String(repeating: "ef", count: 32))
+        let connection = ScriptedTerminalConnection.announcing(capability: String(repeating: "ef", count: 32))
         let terminal = TerminalSession(sessionID: "ses_e", now: clock) { _, _, _ in connection }
         terminal.attach(cols: 80, rows: 24)
         await waitUntil { terminal.state == .attached }

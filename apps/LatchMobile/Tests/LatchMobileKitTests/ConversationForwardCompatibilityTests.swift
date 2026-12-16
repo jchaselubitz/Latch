@@ -171,14 +171,8 @@ final class ConversationForwardCompatibilityTests: XCTestCase {
 
     @MainActor
     func testStoreRendersPlaceholderCountsDegradationAndCachesIt() throws {
-        final class MemoryStorage: ConversationStoreStorage, @unchecked Sendable {
-            var cache: ConversationStoreCache?
-            func load(sessionID: String) throws -> ConversationStoreCache? { cache }
-            func save(_ cache: ConversationStoreCache, sessionID: String) throws { self.cache = cache }
-        }
-        let storage = MemoryStorage()
-        let gateway = LatchGateway(link: try GatewayLink(address: "http://127.0.0.1:8787", token: ""))
-        let store = ConversationStore(sessionID: "ses_fc", gateway: gateway, operationRetentionSeconds: 60, storage: storage)
+        let storage = MemoryConversationStoreStorage()
+        let store = try makeTestConversationStore(sessionID: "ses_fc", storage: storage)
 
         let decoder = JSONDecoder()
         let tally = ConversationDecodeTally()
@@ -192,7 +186,7 @@ final class ConversationForwardCompatibilityTests: XCTestCase {
 
         // The placeholder survives the disk cache as a placeholder, so a
         // cached unrecognized item cannot fail the next cold open.
-        let data = try JSONEncoder().encode(try XCTUnwrap(storage.cache))
+        let data = try JSONEncoder().encode(try XCTUnwrap(storage.load(sessionID: "ses_fc")))
         let restored = try JSONDecoder().decode(ConversationStoreCache.self, from: data)
         XCTAssertEqual(restored.items.map(\.kind)[1], .unrecognized(type: "artifact"))
         XCTAssertEqual(restored.items.count, 3)

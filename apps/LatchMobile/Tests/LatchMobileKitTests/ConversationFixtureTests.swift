@@ -12,15 +12,6 @@ import XCTest
 /// without a presentable arm.
 @MainActor
 final class ConversationFixtureTests: XCTestCase {
-    private final class MemoryStorage: ConversationStoreStorage, @unchecked Sendable {
-        var caches: [String: ConversationStoreCache] = [:]
-
-        func load(sessionID: String) throws -> ConversationStoreCache? { caches[sessionID] }
-        func save(_ cache: ConversationStoreCache, sessionID: String) throws {
-            caches[sessionID] = cache
-        }
-    }
-
     private struct ExpectedFile: Decodable {
         let snapshot: ConversationSnapshot
         let projectedItemCount: Int
@@ -47,22 +38,6 @@ final class ConversationFixtureTests: XCTestCase {
         }
     }
 
-    private func gateway() throws -> LatchGateway {
-        LatchGateway(link: try GatewayLink(address: "http://127.0.0.1:8787", token: ""))
-    }
-
-    private func makeStore(
-        sessionID: String,
-        storage: MemoryStorage = MemoryStorage()
-    ) throws -> ConversationStore {
-        ConversationStore(
-            sessionID: sessionID,
-            gateway: try gateway(),
-            operationRetentionSeconds: 60,
-            storage: storage
-        )
-    }
-
     func testEveryClaudeCaseSnapshotPublishesInStoreOrder() throws {
         let cases = try Self.caseDirectories()
         XCTAssertFalse(cases.isEmpty, "expected captured Claude cases")
@@ -71,7 +46,7 @@ final class ConversationFixtureTests: XCTestCase {
         var sawRequest = false
         for directory in cases {
             let expected = try Self.loadExpected(in: directory)
-            let store = try makeStore(sessionID: directory.lastPathComponent)
+            let store = try makeTestConversationStore(sessionID: directory.lastPathComponent)
             store.receive(.message(.snapshot(expected.snapshot)))
             XCTAssertEqual(
                 store.items.map(\.id),
@@ -111,7 +86,7 @@ final class ConversationFixtureTests: XCTestCase {
         XCTAssertGreaterThan(expected.projectedItemCount, 300)
         XCTAssertLessThanOrEqual(expected.snapshot.items.count, 300)
         XCTAssertTrue(expected.snapshot.hasMoreBefore)
-        let store = try makeStore(sessionID: "long")
+        let store = try makeTestConversationStore(sessionID: "long")
         store.receive(.message(.snapshot(expected.snapshot)))
         XCTAssertEqual(store.items.count, expected.snapshot.items.count)
         XCTAssertEqual(store.items.last?.id, expected.snapshot.items.last?.id)
@@ -123,14 +98,14 @@ final class ConversationFixtureTests: XCTestCase {
             Self.presentation.appendingPathComponent("reconnect-optimistic.json")
         )
         let expected = try Self.loadExpected(in: Self.claudeCases.appendingPathComponent(fixture.baseCase))
-        let storage = MemoryStorage()
+        let storage = MemoryConversationStoreStorage()
         let operation = ConversationOperation(
             id: fixture.optimistic.id,
             text: fixture.optimistic.text,
             operationEpoch: expected.snapshot.operationEpoch,
             status: .sending
         )
-        storage.caches["ses_reconnect"] = ConversationStoreCache(
+        storage.save(ConversationStoreCache(
             generation: expected.snapshot.generation,
             revision: expected.snapshot.revision,
             operationEpoch: expected.snapshot.operationEpoch,
@@ -138,8 +113,8 @@ final class ConversationFixtureTests: XCTestCase {
             state: expected.snapshot.state,
             hasMoreBefore: expected.snapshot.hasMoreBefore,
             operations: [operation]
-        )
-        let store = try makeStore(sessionID: "ses_reconnect", storage: storage)
+        ), sessionID: "ses_reconnect")
+        let store = try makeTestConversationStore(sessionID: "ses_reconnect", storage: storage)
         store.receive(.message(.snapshot(expected.snapshot)))
 
         let optimisticID = "operation:\(fixture.optimistic.id)"
@@ -183,7 +158,7 @@ final class ConversationFixtureTests: XCTestCase {
             Self.presentation.appendingPathComponent("operations-refused-ambiguous.json")
         )
         let expected = try Self.loadExpected(in: Self.claudeCases.appendingPathComponent(fixture.baseCase))
-        let store = try makeStore(sessionID: "ses_ops")
+        let store = try makeTestConversationStore(sessionID: "ses_ops")
         store.receive(.message(.snapshot(expected.snapshot)))
         for record in fixture.operations {
             store.receive(
@@ -199,8 +174,8 @@ final class ConversationFixtureTests: XCTestCase {
         }
         XCTAssertTrue(store.operations.isEmpty, "receipts for unknown ids must not invent operations")
 
-        let storage = MemoryStorage()
-        storage.caches["ses_ops_cached"] = ConversationStoreCache(
+        let storage = MemoryConversationStoreStorage()
+        storage.save(ConversationStoreCache(
             generation: expected.snapshot.generation,
             revision: expected.snapshot.revision,
             operationEpoch: expected.snapshot.operationEpoch,
@@ -214,8 +189,8 @@ final class ConversationFixtureTests: XCTestCase {
                     status: .sending
                 )
             }
-        )
-        let cached = try makeStore(sessionID: "ses_ops_cached", storage: storage)
+        ), sessionID: "ses_ops_cached")
+        let cached = try makeTestConversationStore(sessionID: "ses_ops_cached", storage: storage)
         cached.receive(.message(.snapshot(expected.snapshot)))
         for record in fixture.operations {
             cached.receive(

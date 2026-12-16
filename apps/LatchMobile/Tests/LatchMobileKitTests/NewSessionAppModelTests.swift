@@ -4,19 +4,13 @@ import XCTest
 
 @MainActor
 final class NewSessionAppModelTests: XCTestCase {
-    private static let capabilities = """
-    {"protocolVersion":2,"productVersion":"2.0.0",
-     "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-      "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-     "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true,
-      "browseDirectories":true,"createSession":true},
-     "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-     "operationRetentionSeconds":600}
-    """
+    private static func capabilities(features: String = #""exclusiveTerminal":true"#) -> String {
+        gatewayCapabilitiesJSON(endpoints: creationEndpoints, features: features)
+    }
 
     override func setUp() {
         StubProtocol.reset()
-        StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities)
+        StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities())
         StubProtocol.stub(path: "/v2/sessions", body: #"{"sessions":[]}"#)
         StubProtocol.stub(
             path: "/v2/directories",
@@ -99,7 +93,7 @@ final class NewSessionAppModelTests: XCTestCase {
             newSessionFolderStore: MemoryNewSessionFolderStore(),
             terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
         )
-        let control = pairedRecord(permission: .control)
+        let control = PairedDeviceRecord.test(permission: .control)
         await model.connectPairedDevice(control)
         XCTAssertTrue(model.canCreateNewSession)
         let openedBrowser = await model.newSessionFolderBrowser(mode: .create)
@@ -129,7 +123,7 @@ final class NewSessionAppModelTests: XCTestCase {
             newSessionFolderStore: MemoryNewSessionFolderStore(),
             terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
         )
-        let control = pairedRecord(permission: .control)
+        let control = PairedDeviceRecord.test(permission: .control)
         await model.connectPairedDevice(control)
 
         XCTAssertTrue(model.advertisesNewSessionCreation)
@@ -147,14 +141,7 @@ final class NewSessionAppModelTests: XCTestCase {
     func testPreFeatureGatewayAdvertisesNoCreationAndOffersNoExplanation() async {
         StubProtocol.stub(
             path: "/v2/capabilities",
-            body: """
-            {"protocolVersion":2,"productVersion":"1.9.0",
-             "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-              "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-             "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true},
-             "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-old",
-             "operationRetentionSeconds":600}
-            """
+            body: gatewayCapabilitiesJSON(productVersion: "1.9.0", endpoints: coreEndpoints, gatewayInstanceID: "gw-old")
         )
         let model = makePairedModel(authenticator: StubDeviceOwnerAuthenticator())
         await connect(model)
@@ -186,10 +173,7 @@ final class NewSessionAppModelTests: XCTestCase {
     func testAClaudeSessionIsRequestedByKindAndHighlighted() async throws {
         StubProtocol.stub(
             path: "/v2/capabilities",
-            body: Self.capabilities.replacingOccurrences(
-                of: #""features":{"exclusiveTerminal":true}"#,
-                with: #""features":{"exclusiveTerminal":true,"sessionAgents":["claude","codex"]}"#
-            )
+            body: Self.capabilities(features: #""exclusiveTerminal":true,"sessionAgents":["claude","codex"]"#)
         )
         StubProtocol.stub(
             method: "POST",
@@ -245,10 +229,7 @@ final class NewSessionAppModelTests: XCTestCase {
     func testAgentCreationIsHeldToTheControlGrant() async throws {
         StubProtocol.stub(
             path: "/v2/capabilities",
-            body: Self.capabilities.replacingOccurrences(
-                of: #""features":{"exclusiveTerminal":true}"#,
-                with: #""features":{"exclusiveTerminal":true,"sessionAgents":["claude"]}"#
-            )
+            body: Self.capabilities(features: #""exclusiveTerminal":true,"sessionAgents":["claude"]"#)
         )
         let gateway = LatchGateway(
             link: try GatewayLink(address: "https://mac.local:8787", token: "token"),
@@ -259,7 +240,7 @@ final class NewSessionAppModelTests: XCTestCase {
             newSessionFolderStore: MemoryNewSessionFolderStore(),
             terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
         )
-        let control = pairedRecord(permission: .control)
+        let control = PairedDeviceRecord.test(permission: .control)
         await model.connectPairedDevice(control)
         let openedBrowser = await model.newSessionFolderBrowser(mode: .createAgent(.claude))
         let browser = try XCTUnwrap(openedBrowser)
@@ -281,16 +262,7 @@ final class NewSessionAppModelTests: XCTestCase {
     /// to the Mac's home directory.
     func testDefaultFolderMirrorsTheStoreAfterSelectionAndClearing() async throws {
         let store = MemoryNewSessionFolderStore()
-        let model = AppModel(
-            pairedGatewayFactory: { _ in
-                LatchGateway(
-                    link: try GatewayLink(address: "https://mac.local:8787", token: "token"),
-                    session: StubProtocol.session()
-                )
-            },
-            newSessionFolderStore: store,
-            terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
-        )
+        let model = makePairedModel(newSessionFolderStore: store)
         await connect(model)
         XCTAssertNil(model.defaultNewSessionFolder)
 
@@ -328,47 +300,7 @@ final class NewSessionAppModelTests: XCTestCase {
         XCTAssertNil(model.highlightedSessionID)
     }
 
-    private func makePairedModel(
-        authenticator: StubDeviceOwnerAuthenticator,
-        terminalConnector: AppModel.TerminalConnecting? = nil
-    ) -> AppModel {
-        AppModel(
-            pairedGatewayFactory: { _ in
-                LatchGateway(
-                    link: try GatewayLink(address: "https://mac.local:8787", token: "token"),
-                    session: StubProtocol.session()
-                )
-            },
-            newSessionFolderStore: MemoryNewSessionFolderStore(),
-            terminalConnector: terminalConnector,
-            terminalUnlock: TerminalUnlock(authenticator: authenticator, grace: 600)
-        )
-    }
-
     private func connect(_ model: AppModel) async {
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
     }
-
-    private func pairedRecord(permission: DevicePermission) -> PairedDeviceRecord {
-        PairedDeviceRecord(
-            deviceId: "phone",
-            name: "Phone",
-            devicePublicKey: String(repeating: "11", count: 32),
-            mac: PairedMac(
-                deviceId: "mac",
-                publicKey: String(repeating: "22", count: 32),
-                name: "Mac"
-            ),
-            permission: permission,
-            comparison: "0123 4567 89ab cdef",
-            controlPlane: URL(string: "https://control.example")!
-        )
-    }
-}
-
-private final class LockedCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    var value: Int { lock.withLock { count } }
-    func increment() { lock.withLock { count += 1 } }
 }

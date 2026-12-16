@@ -132,7 +132,7 @@ final class GitMutationTests: XCTestCase {
 
     func testAnOlderStatusOffersNoChangesEvenOnANewerMac() async throws {
         let older = try JSONDecoder().decode(GitStatus.self, from: Data(GitManagementTests.status.utf8))
-        let harness = Harness(status: older)
+        let harness = GitRepositoryHarness.mutation(statusJSON: GitManagementTests.status)
         await harness.model.refresh()
         XCTAssertFalse(harness.model.offersChanges)
         XCTAssertFalse(harness.model.offersStaging(older.entries[2]))
@@ -146,7 +146,7 @@ final class GitMutationTests: XCTestCase {
         StubProtocol.stub(path: "/v2/git/status", body: Self.status())
         StubProtocol.stub(method: "POST", path: "/v2/git/stage", body: Self.receipt("x", state: "completed"))
         let model = makePairedModel()
-        await model.connectPairedDevice(pairedRecord())
+        await model.connectPairedDevice(PairedDeviceRecord.test())
         XCTAssertEqual(model.gitMutationSupport, .all)
         let opened = await model.gitRepository(folder: "/r")
         let repository = try XCTUnwrap(opened)
@@ -181,7 +181,7 @@ final class GitMutationTests: XCTestCase {
     // MARK: Runner transitions
 
     func testSuccessRefreshesTheStatus() async throws {
-        let harness = Harness()
+        let harness = GitRepositoryHarness.mutation()
         await harness.model.refresh()
         harness.replies = [.receipt(Self.receipt("id-1", state: "completed"))]
         let readme = try XCTUnwrap(harness.model.status?.entries[1])
@@ -198,7 +198,7 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testRefreshRequiredIsItsOwnPresentation() async throws {
-        let harness = Harness()
+        let harness = GitRepositoryHarness.mutation()
         await harness.model.refresh()
         harness.replies = [.receipt(Self.receipt("id-1", state: "rejected", operation: "commit", code: "refresh_required", message: "The index changed."))]
         await harness.model.commit(summary: "Fix\nthe thing", description: "  ")
@@ -215,7 +215,7 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testAWouldOverwriteRefusalCarriesGitsFiles() async throws {
-        let harness = Harness()
+        let harness = GitRepositoryHarness.mutation()
         await harness.model.refresh()
         let branches = try XCTUnwrap(harness.model.branchesModel())
         await branches.load()
@@ -245,7 +245,7 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testCreateBranchStartsAtTheReviewedCommit() async throws {
-        let harness = Harness()
+        let harness = GitRepositoryHarness.mutation()
         await harness.model.refresh()
         let branches = try XCTUnwrap(harness.model.branchesModel())
         await branches.load()
@@ -261,7 +261,7 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testALostAnswerIsReconciledFromTheReceiptBeforeAnythingElse() async throws {
-        let harness = Harness()
+        let harness = GitRepositoryHarness.mutation()
         await harness.model.refresh()
         harness.replies = [.failure(LatchError.transport("The network connection was lost."))]
         let readme = try XCTUnwrap(harness.model.status?.entries[1])
@@ -282,7 +282,7 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testAReceiptTheMacNeverRecordedIsResentUnderTheSameID() async throws {
-        let harness = Harness()
+        let harness = GitRepositoryHarness.mutation()
         await harness.model.refresh()
         harness.replies = [.failure(LatchError.transport("lost")), .receipt(Self.receipt("id", state: "completed"))]
         await harness.model.applyToSection(.untracked)
@@ -296,7 +296,7 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testAPendingReceiptIsPolledUntilItSettles() async throws {
-        let harness = Harness()
+        let harness = GitRepositoryHarness.mutation()
         await harness.model.refresh()
         harness.replies = [.receipt(Self.receipt("id", state: "pending"))]
         harness.lookups = [
@@ -304,7 +304,7 @@ final class GitMutationTests: XCTestCase {
             .receipt(Self.receipt("id", state: "uncertain", code: "interrupted", message: "The gateway stopped while Git ran.")),
         ]
         await harness.model.applyToSection(.staged)
-        XCTAssertEqual(harness.sleeps, 2)
+        XCTAssertEqual(harness.sleeps.count, 2)
         guard case .uncertain = harness.model.mutations.phase else { return XCTFail("\(harness.model.mutations.phase)") }
         let presentation = try XCTUnwrap(GitOutcomePresentation.of(harness.model.mutations.phase))
         XCTAssertEqual(presentation.style, .uncertain)
@@ -317,7 +317,7 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testAPreAcceptanceRefusalRanNothing() async throws {
-        let harness = Harness()
+        let harness = GitRepositoryHarness.mutation()
         await harness.model.refresh()
         harness.replies = [.failure(LatchError.git(code: "invalid_request", reason: "That request is malformed."))]
         await harness.model.applyToSection(.changes)
@@ -328,7 +328,7 @@ final class GitMutationTests: XCTestCase {
 
     func testAnOutcomeThatCouldNotBeDeliveredMustBeReconciled() async throws {
         for code in ["receipt_unavailable", "response_too_large"] {
-            let harness = Harness()
+            let harness = GitRepositoryHarness.mutation()
             await harness.model.refresh()
             harness.replies = [.failure(LatchError.git(code: code, reason: "Outcome unavailable."))]
             await harness.model.applyToSection(.changes)
@@ -338,7 +338,7 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testMutationsWaitForTheLinkAndControl() async throws {
-        let harness = Harness()
+        let harness = GitRepositoryHarness.mutation()
         await harness.model.refresh()
         harness.online = false
         XCTAssertTrue(harness.model.isStale)
@@ -355,17 +355,17 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testCommitReviewFollowsTheIndexAndTheWorktree() async throws {
-        let harness = Harness(statusJSON: Self.status(staged: false))
+        let harness = GitRepositoryHarness.mutation(statusJSON: Self.status(staged: false))
         await harness.model.refresh()
         XCTAssertFalse(harness.model.canCommit)
         XCTAssertEqual(harness.model.commitBlockReason, "Stage the files to include first.")
 
-        let busy = Harness(statusJSON: Self.status(operation: #"{"kind":"merge","step":null,"total":null}"#))
+        let busy = GitRepositoryHarness.mutation(statusJSON: Self.status(operation: #"{"kind":"merge","step":null,"total":null}"#))
         await busy.model.refresh()
         XCTAssertFalse(busy.model.canCommit)
         XCTAssertTrue(busy.model.commitBlockReason?.contains("merge or rebase") == true)
 
-        let ready = Harness()
+        let ready = GitRepositoryHarness.mutation()
         await ready.model.refresh()
         XCTAssertTrue(ready.model.canCommit)
         XCTAssertEqual(ready.model.excludedFileCount, 3)
@@ -381,7 +381,7 @@ final class GitMutationTests: XCTestCase {
     }
 
     func testATruncatedFileListCannotBeCommitted() async throws {
-        let harness = Harness(statusJSON: Self.status().replacingOccurrences(of: "\"entriesTruncated\":false", with: "\"entriesTruncated\":true"))
+        let harness = GitRepositoryHarness.mutation(statusJSON: Self.status().replacingOccurrences(of: "\"entriesTruncated\":false", with: "\"entriesTruncated\":true"))
         await harness.model.refresh()
         XCTAssertFalse(harness.model.canCommit)
         XCTAssertTrue(harness.model.commitBlockReason?.contains("cannot show every changed file") == true)
@@ -416,111 +416,10 @@ final class GitMutationTests: XCTestCase {
     """
 
     nonisolated static func capabilities(_ gitKeys: String) -> String {
-        """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true,
-          "browseDirectories":true,"createSession":true,
-          "gitRepositories":true,"gitResolve":true,"gitStatus":true,"gitDiff":true\(gitKeys)},
-         "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-         "operationRetentionSeconds":600}
-        """
-    }
-
-    private func makePairedModel() -> AppModel {
-        AppModel(
-            pairedGatewayFactory: { _ in
-                LatchGateway(
-                    link: try GatewayLink(address: "https://mac.local:8787", token: "token"),
-                    session: StubProtocol.session()
-                )
-            },
-            newSessionFolderStore: MemoryNewSessionFolderStore(),
-            terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600)
-        )
-    }
-
-    private func pairedRecord() -> PairedDeviceRecord {
-        PairedDeviceRecord(
-            deviceId: "phone",
-            name: "Phone",
-            devicePublicKey: String(repeating: "11", count: 32),
-            mac: PairedMac(deviceId: "mac", publicKey: String(repeating: "22", count: 32), name: "Mac"),
-            permission: .control,
-            comparison: "0123 4567 89ab cdef",
-            controlPlane: URL(string: "https://control.example")!
-        )
-    }
-}
-
-/// A repository model whose Mac is scripted: each mutation and receipt read
-/// takes the next scripted reply.
-@MainActor
-private final class Harness {
-    enum Reply {
-        case receipt(String)
-        case failure(Error)
-    }
-
-    var replies: [Reply] = []
-    var lookups: [Reply] = []
-    var sent: [GitMutationAction] = []
-    var lookedUp: [String] = []
-    var reads = 0
-    var branchReads = 0
-    var sleeps = 0
-    var online = true
-    var access = true
-    var ids = 0
-    lazy var model: GitRepositoryModel = makeModel()
-    private let statusValue: GitStatus
-
-    init(status: GitStatus) {
-        statusValue = status
-    }
-
-    convenience init(statusJSON: String = GitMutationTests.status()) {
-        // swiftlint:disable:next force_try
-        self.init(status: try! JSONDecoder().decode(GitStatus.self, from: Data(statusJSON.utf8)))
-    }
-
-    private func next(_ queue: inout [Reply]) throws -> GitMutationReceipt {
-        guard !queue.isEmpty else { throw LatchError.transport("no scripted reply") }
-        switch queue.removeFirst() {
-        case .receipt(let text): return try GitMutationTests.decodeReceipt(text)
-        case .failure(let error): throw error
-        }
-    }
-
-    private func makeModel() -> GitRepositoryModel {
-        GitRepositoryModel(
-            folder: "/r",
-            read: { [unowned self] _ in
-                reads += 1
-                return statusValue
-            },
-            readDiff: { _, _, _, _ in throw LatchError.transport("unused") },
-            hasAccess: { [unowned self] in access },
-            isOnline: { [unowned self] in online },
-            support: .all,
-            mutate: { [unowned self] action in
-                sent.append(action)
-                return try next(&replies)
-            },
-            lookupReceipt: { [unowned self] id in
-                lookedUp.append(id)
-                return try next(&lookups)
-            },
-            readBranches: { [unowned self] _ in
-                branchReads += 1
-                return try JSONDecoder().decode(GitBranchList.self, from: Data(GitMutationTests.branches.utf8))
-            },
-            makeRequestID: { [unowned self] in
-                ids += 1
-                return "00000000-0000-0000-0000-\(String(format: "%012d", ids))"
-            },
-            sleep: { [unowned self] _ in sleeps += 1 }
+        gatewayCapabilitiesJSON(
+            endpoints: creationEndpoints
+                + #","gitRepositories":true,"gitResolve":true,"gitStatus":true,"gitDiff":true"#
+                + gitKeys
         )
     }
 }

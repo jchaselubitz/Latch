@@ -4,13 +4,6 @@ import XCTest
 
 @MainActor
 final class ConversationStoreTests: XCTestCase {
-    private final class MemoryStorage: ConversationStoreStorage, @unchecked Sendable {
-        var caches: [String: ConversationStoreCache] = [:]
-
-        func load(sessionID: String) throws -> ConversationStoreCache? { caches[sessionID] }
-        func save(_ cache: ConversationStoreCache, sessionID: String) throws { caches[sessionID] = cache }
-    }
-
     /// Records whole-cache saves and journal appends separately, the way the
     /// file storage distinguishes a rewrite from an incremental entry.
     private final class JournalingStorage: ConversationStoreStorage, @unchecked Sendable {
@@ -34,10 +27,6 @@ final class ConversationStoreTests: XCTestCase {
         }
     }
 
-    private func gateway() throws -> LatchGateway {
-        LatchGateway(link: try GatewayLink(address: "http://127.0.0.1:8787", token: ""))
-    }
-
     private func state(pendingRequest: String? = nil, canSend: Bool = true) -> ConversationState {
         ConversationState(
             phase: "ready",
@@ -58,16 +47,16 @@ final class ConversationStoreTests: XCTestCase {
     }
 
     func testRestoresCacheBeforeConnectionAndSnapshotReplacesItAtomically() throws {
-        let storage = MemoryStorage()
-        storage.caches["ses_1"] = ConversationStoreCache(
+        let storage = MemoryConversationStoreStorage()
+        storage.save(ConversationStoreCache(
             generation: "old",
             revision: 4,
             operationEpoch: "epoch-old",
             items: [message("stale", ordinal: 1, text: "stale")],
             state: state(pendingRequest: "request-old"),
             hasMoreBefore: true
-        )
-        let store = ConversationStore(sessionID: "ses_1", gateway: try gateway(), operationRetentionSeconds: 60, storage: storage)
+        ), sessionID: "ses_1")
+        let store = try makeTestConversationStore(sessionID: "ses_1", storage: storage)
 
         XCTAssertEqual(store.items.map(\.id), ["stale"])
         XCTAssertEqual(store.revision, 4)
@@ -90,7 +79,7 @@ final class ConversationStoreTests: XCTestCase {
     }
 
     func testRevisionedMutationsApplyOnceAndHistoryPrependPreservesAnchor() async throws {
-        let store = ConversationStore(sessionID: "ses_2", gateway: try gateway(), operationRetentionSeconds: 60, storage: MemoryStorage())
+        let store = try makeTestConversationStore(sessionID: "ses_2")
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g",
             revision: 2,
@@ -115,8 +104,8 @@ final class ConversationStoreTests: XCTestCase {
     }
 
     func testThreeHistoryPagesRemainRetainedAndReachableBeyondRenderedWindow() throws {
-        let storage = MemoryStorage()
-        let store = ConversationStore(sessionID: "ses_long", gateway: try gateway(), operationRetentionSeconds: 60, storage: storage)
+        let storage = MemoryConversationStoreStorage()
+        let store = try makeTestConversationStore(sessionID: "ses_long", storage: storage)
         func rows(_ range: ClosedRange<Int>) -> [ConversationItem] {
             range.map { message("m\($0)", ordinal: UInt64($0), text: "message \($0)") }
         }
@@ -133,8 +122,8 @@ final class ConversationStoreTests: XCTestCase {
         }
 
         XCTAssertEqual(store.retainedItems.map(\.id), (1...600).map { "m\($0)" })
-        XCTAssertEqual(storage.caches["ses_long"]?.items.map(\.id), store.retainedItems.map(\.id))
-        let restored = ConversationStore(sessionID: "ses_long", gateway: try gateway(), operationRetentionSeconds: 60, storage: storage)
+        XCTAssertEqual(storage.load(sessionID: "ses_long")?.items.map(\.id), store.retainedItems.map(\.id))
+        let restored = try makeTestConversationStore(sessionID: "ses_long", storage: storage)
         XCTAssertEqual(restored.retainedItems.count, 600)
         XCTAssertEqual(restored.items.map(\.id), (301...600).map { "m\($0)" })
         XCTAssertEqual(store.items.count, 300)
@@ -153,8 +142,8 @@ final class ConversationStoreTests: XCTestCase {
 
     func testRetentionCapacityStopsRemotePagingBeforeAWholePageWouldBeDropped() throws {
         let store = ConversationStore(
-            sessionID: "ses_capacity", gateway: try gateway(), operationRetentionSeconds: 60,
-            storage: MemoryStorage(), maximumItems: 200
+            sessionID: "ses_capacity", gateway: try makeTestGateway(), operationRetentionSeconds: 60,
+            storage: MemoryConversationStoreStorage(), maximumItems: 200
         )
         let rows = (101...200).map { message("m\($0)", ordinal: UInt64($0), text: "item") }
         store.receive(.message(.snapshot(ConversationSnapshot(
@@ -176,7 +165,7 @@ final class ConversationStoreTests: XCTestCase {
 
     func testAppendingOneTailItemDoesNotReencodeOrRepersistTheTranscript() throws {
         let storage = JournalingStorage()
-        let store = ConversationStore(sessionID: "ses_tail", gateway: try gateway(), operationRetentionSeconds: 60, storage: storage)
+        let store = try makeTestConversationStore(sessionID: "ses_tail", storage: storage)
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g", revision: 1, operationEpoch: "e",
             items: rows(1...1_000), state: state(), hasMoreBefore: false, reason: "initial"
@@ -210,7 +199,7 @@ final class ConversationStoreTests: XCTestCase {
         XCTAssertEqual(storage.entries.last?.upserts, [message("tail", ordinal: 1_001, text: "partial text")])
         XCTAssertEqual(storage.entries.last?.revision, 5)
 
-        let restored = ConversationStore(sessionID: "ses_tail", gateway: try gateway(), operationRetentionSeconds: 60, storage: storage)
+        let restored = try makeTestConversationStore(sessionID: "ses_tail", storage: storage)
         XCTAssertEqual(restored.retainedItems, store.retainedItems)
         XCTAssertEqual(restored.revision, 5)
     }
@@ -218,7 +207,7 @@ final class ConversationStoreTests: XCTestCase {
     func testStreamingChangesAreJournaledOnceAfterTheThrottleInterval() async throws {
         let storage = JournalingStorage()
         let store = ConversationStore(
-            sessionID: "ses_throttle", gateway: try gateway(), operationRetentionSeconds: 60,
+            sessionID: "ses_throttle", gateway: try makeTestGateway(), operationRetentionSeconds: 60,
             storage: storage, persistInterval: .milliseconds(40)
         )
         store.receive(.message(.snapshot(ConversationSnapshot(
@@ -244,7 +233,7 @@ final class ConversationStoreTests: XCTestCase {
         store.stop()
         XCTAssertEqual(storage.entries.count, 2, "stopping before suspension writes what is pending")
         XCTAssertEqual(
-            ConversationStore(sessionID: "ses_throttle", gateway: try gateway(), operationRetentionSeconds: 60, storage: storage)
+            try makeTestConversationStore(sessionID: "ses_throttle", storage: storage)
                 .retainedItems.map(\.id),
             ["m2", "m3", "m4", "m5"]
         )
@@ -252,7 +241,7 @@ final class ConversationStoreTests: XCTestCase {
 
     func testJournalCompactsOnceItOutgrowsTheTranscript() throws {
         let storage = JournalingStorage()
-        let store = ConversationStore(sessionID: "ses_compact", gateway: try gateway(), operationRetentionSeconds: 60, storage: storage)
+        let store = try makeTestConversationStore(sessionID: "ses_compact", storage: storage)
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g", revision: 1, operationEpoch: "e",
             items: rows(1...2), state: state(), hasMoreBefore: false, reason: "initial"
@@ -271,7 +260,7 @@ final class ConversationStoreTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let storage = FileConversationStoreStorage(directory: directory)
-        let store = ConversationStore(sessionID: "ses/file", gateway: try gateway(), operationRetentionSeconds: 60, storage: storage)
+        let store = try makeTestConversationStore(sessionID: "ses/file", storage: storage)
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g", revision: 1, operationEpoch: "e",
             items: rows(101...200), state: state(), hasMoreBefore: true, reason: "initial"
@@ -284,7 +273,7 @@ final class ConversationStoreTests: XCTestCase {
         let journal = directory.appendingPathComponent("ses_file.journal")
         XCTAssertEqual(try String(contentsOf: journal, encoding: .utf8).split(separator: "\n").count, 2)
 
-        let relaunched = ConversationStore(sessionID: "ses/file", gateway: try gateway(), operationRetentionSeconds: 60, storage: FileConversationStoreStorage(directory: directory))
+        let relaunched = ConversationStore(sessionID: "ses/file", gateway: try makeTestGateway(), operationRetentionSeconds: 60, storage: FileConversationStoreStorage(directory: directory))
         XCTAssertEqual(relaunched.retainedItems, store.retainedItems)
         XCTAssertEqual(relaunched.revision, 3)
         XCTAssertEqual(relaunched.items.last?.id, "tail")
@@ -357,7 +346,7 @@ final class ConversationStoreTests: XCTestCase {
     }
 
     func testStateCompanionAtTheSameRevisionAppliesAndRevisionGapsDoNotAdvance() async throws {
-        let store = ConversationStore(sessionID: "ses_gap", gateway: try gateway(), operationRetentionSeconds: 60, storage: MemoryStorage())
+        let store = try makeTestConversationStore(sessionID: "ses_gap")
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g",
             revision: 2,
@@ -382,7 +371,7 @@ final class ConversationStoreTests: XCTestCase {
     }
 
     func testObservedUserMessageReconcilesTheMatchingOptimisticSubmission() async throws {
-        let store = ConversationStore(sessionID: "ses_reconcile", gateway: try gateway(), operationRetentionSeconds: 60, storage: MemoryStorage())
+        let store = try makeTestConversationStore(sessionID: "ses_reconcile")
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g", revision: 1, operationEpoch: "e", items: [],
             state: state(), hasMoreBefore: false, reason: "initial"
@@ -406,14 +395,14 @@ final class ConversationStoreTests: XCTestCase {
 
     func testOperationEpochChangeRequiresManualReviewInsteadOfReplay() throws {
         let operation = ConversationOperation(id: "op", text: "continue", operationEpoch: "old", status: .sending)
-        let storage = MemoryStorage()
-        storage.caches["ses_3"] = ConversationStoreCache(
+        let storage = MemoryConversationStoreStorage()
+        storage.save(ConversationStoreCache(
             generation: "g",
             revision: 1,
             operationEpoch: "old",
             operations: [operation]
-        )
-        let store = ConversationStore(sessionID: "ses_3", gateway: try gateway(), operationRetentionSeconds: 60, storage: storage)
+        ), sessionID: "ses_3")
+        let store = try makeTestConversationStore(sessionID: "ses_3", storage: storage)
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g",
             revision: 2,
@@ -429,7 +418,7 @@ final class ConversationStoreTests: XCTestCase {
     }
 
     func testRefusedAndAmbiguousOperationsRemainDistinctAndRetainText() throws {
-        let store = ConversationStore(sessionID: "ses_4", gateway: try gateway(), operationRetentionSeconds: 60, storage: MemoryStorage())
+        let store = try makeTestConversationStore(sessionID: "ses_4")
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g",
             revision: 1,
@@ -452,7 +441,7 @@ final class ConversationStoreTests: XCTestCase {
         XCTAssertEqual(store.operations.last?.text, "second")
     }
     func testQueuedReceiptKeepsTheMessageUntilItsCanonicalRowArrives() async throws {
-        let store = ConversationStore(sessionID: "ses_queued", gateway: try gateway(), operationRetentionSeconds: 60, storage: MemoryStorage())
+        let store = try makeTestConversationStore(sessionID: "ses_queued")
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g", revision: 1, operationEpoch: "e", items: [], state: state(), hasMoreBefore: false, reason: nil
         ))))
@@ -474,7 +463,7 @@ final class ConversationStoreTests: XCTestCase {
     }
 
     func testStopRequiresConnectedAdvertisedAvailabilityAndWaitsForTurnClosure() async throws {
-        let store = ConversationStore(sessionID: "ses_stop", gateway: try gateway(), operationRetentionSeconds: 60, storage: MemoryStorage())
+        let store = try makeTestConversationStore(sessionID: "ses_stop")
         var live = state()
         live.cancelTurn = OperationAvailability(enabled: true, reason: nil)
         store.receive(.message(.snapshot(ConversationSnapshot(
@@ -525,7 +514,7 @@ final class ConversationStoreTests: XCTestCase {
             AdvertisedCommand(name: "review", description: "", source: nil),
         ])
 
-        let store = ConversationStore(sessionID: "ses_catalog", gateway: try gateway(), operationRetentionSeconds: 60, storage: MemoryStorage())
+        let store = try makeTestConversationStore(sessionID: "ses_catalog")
         XCTAssertEqual(store.commands, [])
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g", revision: 1, operationEpoch: "e", items: [],

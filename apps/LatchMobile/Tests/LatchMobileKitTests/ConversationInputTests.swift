@@ -7,17 +7,6 @@ import XCTest
 /// wording and availability are pure presentation and need no view.
 @MainActor
 final class ConversationInputTests: XCTestCase {
-    private final class MemoryStorage: ConversationStoreStorage, @unchecked Sendable {
-        var caches: [String: ConversationStoreCache] = [:]
-
-        func load(sessionID: String) throws -> ConversationStoreCache? { caches[sessionID] }
-        func save(_ cache: ConversationStoreCache, sessionID: String) throws { caches[sessionID] = cache }
-    }
-
-    private func gateway() throws -> LatchGateway {
-        LatchGateway(link: try GatewayLink(address: "http://127.0.0.1:8787", token: ""))
-    }
-
     private func state(
         phase: String = "idle",
         pendingRequest: String? = nil,
@@ -43,7 +32,7 @@ final class ConversationInputTests: XCTestCase {
     }
 
     private func store(items: [ConversationItem] = [], state: ConversationState) throws -> ConversationStore {
-        let store = ConversationStore(sessionID: "ses_input", gateway: try gateway(), operationRetentionSeconds: 60, storage: MemoryStorage())
+        let store = try makeTestConversationStore(sessionID: "ses_input")
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g", revision: 1, operationEpoch: "e", items: items,
             state: state, hasMoreBefore: false, reason: "initial"
@@ -439,7 +428,7 @@ final class ConversationInputTests: XCTestCase {
         let store = try store(state: state())
         store.draft = "half a thought"
 
-        store.reconnect(using: try gateway(), operationRetentionSeconds: 60)
+        store.reconnect(using: try makeTestGateway(), operationRetentionSeconds: 60)
         store.receive(.state(.reconnecting(attempt: 1)))
         store.receive(.state(.open))
 

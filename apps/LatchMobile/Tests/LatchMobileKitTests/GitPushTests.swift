@@ -66,7 +66,7 @@ final class GitPushTests: XCTestCase {
 
     nonisolated static let pushKeys = #","gitPushPreview":true,"gitPush":true,"gitPushReconcile":true"#
 
-    private func reviewed(_ harness: PushHarness) async throws -> GitPushModel {
+    private func reviewed(_ harness: GitRepositoryHarness) async throws -> GitPushModel {
         await harness.model.refresh()
         let push = try XCTUnwrap(harness.model.pushModel())
         await push.load()
@@ -174,7 +174,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testOlderMacsHideReviewPushAndCheckTheRemote() async throws {
-        let older = PushHarness(support: .everything)
+        let older = GitRepositoryHarness.push(support: .everything)
         await older.model.refresh()
         XCTAssertTrue(older.model.offersSync)
         XCTAssertFalse(older.model.offersPush)
@@ -182,7 +182,7 @@ final class GitPushTests: XCTestCase {
 
         var noCheck = GitMutationSupport.withPush
         noCheck.pushReconcile = false
-        let harness = PushHarness(support: noCheck)
+        let harness = GitRepositoryHarness.push(support: noCheck)
         await harness.model.refresh()
         XCTAssertTrue(harness.model.offersPush)
         XCTAssertFalse(harness.model.mutations.canCheckRemote)
@@ -200,7 +200,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testOfflineStaleAndNoControlBlockThePush() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         XCTAssertTrue(push.canPush)
         harness.online = false
@@ -217,7 +217,7 @@ final class GitPushTests: XCTestCase {
     // MARK: Review
 
     func testBlockedAndRejectionLikelyFromTheMac() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         harness.pushJSON = Self.preview(blocked: #""HEAD is detached.""#)
         let push = try await reviewed(harness)
         XCTAssertEqual(push.pushBlockReason, "HEAD is detached.")
@@ -231,7 +231,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testLoadMoreAppendsAndAStaleCursorRestarts() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         harness.pushJSON = Self.preview(outgoing: ["a", "b"], cursor: #""c2""#)
         let push = try await reviewed(harness)
         XCTAssertTrue(push.hasMore)
@@ -249,7 +249,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testANoUpstreamBranchNeedsAnExplicitDestination() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         harness.pushJSON = Self.unselected
         let push = try await reviewed(harness)
         XCTAssertTrue(push.needsSelection)
@@ -294,7 +294,7 @@ final class GitPushTests: XCTestCase {
     // MARK: Request
 
     func testTheRequestIsBuiltFromTheReviewedPreviewOnly() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         harness.pushJSON = Self.preview(target: Self.target(url: "null", oid: nil))
         let push = try await reviewed(harness)
         harness.replies = [.receipt(Self.receipt("x", state: "completed", code: "pushed"))]
@@ -383,7 +383,7 @@ final class GitPushTests: XCTestCase {
     // MARK: Runner
 
     func testPendingIsPolledToCompletedThenEverythingIsReadAgain() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         let readsBefore = harness.reads
         let previewsBefore = harness.pushReads.count
@@ -405,7 +405,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testRefreshRequiredReviewsAgainAndOnlyAConfirmedPushIsANewRequest() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         harness.replies = [.receipt(Self.receipt("x", state: "rejected", code: "refresh_required", message: "main moved."))]
         await push.push()
@@ -425,7 +425,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testALostAnswerReadsTheReceiptFirstAndResendsTheSameRequest() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         harness.replies = [.failure(LatchError.transport("gone"))]
         await push.push()
@@ -442,7 +442,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testUncertainResolvesToPushedOnTheMacsEvidence() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         harness.replies = [.receipt(Self.receipt("x", state: "uncertain", code: "push_unconfirmed", message: "The connection to origin dropped."))]
         await push.push()
@@ -472,7 +472,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testNotAppliedOffersPushAgainAsANewRequest() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         harness.replies = [.receipt(Self.receipt("x", state: "uncertain", code: "push_unconfirmed"))]
         await push.push()
@@ -491,7 +491,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testPushAgainStopsWhenTheReviewChanged() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         harness.replies = [.receipt(Self.receipt("x", state: "rejected", code: "not_applied"))]
         await push.push()
@@ -503,7 +503,7 @@ final class GitPushTests: XCTestCase {
 
     func testOnlyNotAppliedOffersPushAgain() async throws {
         for code in ["non_fast_forward", "remote_rejected", "auth_failed", "network_failed", "hook_failed", "git_refused", "remote_not_found"] {
-            let harness = PushHarness()
+            let harness = GitRepositoryHarness.push()
             let push = try await reviewed(harness)
             harness.replies = [.receipt(Self.receipt("x", state: "rejected", code: code, message: "No."))]
             await push.push()
@@ -515,7 +515,7 @@ final class GitPushTests: XCTestCase {
             await push.pushAgain()
             XCTAssertEqual(harness.sent.count, 1, code)
         }
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         harness.replies = [.receipt(Self.receipt("x", state: "rejected", code: "non_fast_forward", message: "Fetch first."))]
         await push.push()
@@ -525,7 +525,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testStillUncertainAfterTheCheckOffersNoPushAgain() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         harness.replies = [.receipt(Self.receipt("x", state: "uncertain", code: "push_unconfirmed"))]
         await push.push()
@@ -551,7 +551,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testAnUncertainPushPutAsideBlocksOnlyTheNextPush() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         harness.replies = [.receipt(Self.receipt("x", state: "uncertain", code: "push_unconfirmed"))]
         await push.push()
@@ -573,7 +573,7 @@ final class GitPushTests: XCTestCase {
     }
 
     func testStillRunningKeepsWaitingAndStopWaitingStopsNothing() async throws {
-        let harness = PushHarness()
+        let harness = GitRepositoryHarness.push()
         let push = try await reviewed(harness)
         harness.replies = [.receipt(Self.receipt("x", state: "pending"))]
         // The link drops while waiting: the receipt stays pending.
@@ -605,96 +605,5 @@ final class GitPushTests: XCTestCase {
         XCTAssertEqual(harness.lookedUp, [id, id], "Latch kept reading the receipt")
         guard case .completed = harness.model.mutations.phase else { return XCTFail("\(harness.model.mutations.phase)") }
         XCTAssertEqual(harness.sent.count, 1)
-    }
-}
-
-/// A repository model whose Mac is scripted, push routes included.
-@MainActor
-private final class PushHarness {
-    enum Reply {
-        case receipt(String)
-        case failure(Error)
-    }
-
-    var replies: [Reply] = []
-    var lookups: [Reply] = []
-    var checks: [Result<String, Error>] = []
-    var onCheck: (() -> Void)?
-    var sent: [GitMutationAction] = []
-    var lookedUp: [String] = []
-    var checked: [String] = []
-    var reads = 0
-    var pushReads: [(selection: GitPushSuggestion?, cursor: String?)] = []
-    var onSleep: ((Int) -> Void)?
-    var sleeps = 0
-    var online = true
-    var access = true
-    var ids = 0
-    var pushJSON = GitPushTests.preview()
-    var pushPages: [String: Result<String, Error>] = [:]
-    let support: GitMutationSupport
-    lazy var model: GitRepositoryModel = makeModel()
-
-    init(support: GitMutationSupport = .withPush) {
-        self.support = support
-    }
-
-    private func next(_ queue: inout [Reply]) throws -> GitMutationReceipt {
-        guard !queue.isEmpty else { throw LatchError.transport("no scripted reply") }
-        switch queue.removeFirst() {
-        case .receipt(let text): return try GitMutationTests.decodeReceipt(text)
-        case .failure(let error): throw error
-        }
-    }
-
-    private func makeModel() -> GitRepositoryModel {
-        GitRepositoryModel(
-            folder: "/r",
-            read: { [unowned self] _ in
-                reads += 1
-                return try JSONDecoder().decode(GitStatus.self, from: Data(GitSyncTests.status().utf8))
-            },
-            readDiff: { _, _, _, _ in throw LatchError.transport("unused") },
-            hasAccess: { [unowned self] in access },
-            isOnline: { [unowned self] in online },
-            support: support,
-            mutate: { [unowned self] action in
-                sent.append(action)
-                return try next(&replies)
-            },
-            lookupReceipt: { [unowned self] id in
-                lookedUp.append(id)
-                return try next(&lookups)
-            },
-            readSync: { _, _ in
-                try JSONDecoder().decode(GitSyncPreview.self, from: Data(GitSyncTests.preview().utf8))
-            },
-            readPush: { [unowned self] _, selection, cursor in
-                pushReads.append((selection, cursor))
-                let text: String
-                if let cursor, let page = pushPages[cursor] {
-                    text = try page.get()
-                } else {
-                    text = pushJSON
-                }
-                return try JSONDecoder().decode(GitPushPreview.self, from: Data(text.utf8))
-            },
-            checkRemote: { [unowned self] id in
-                checked.append(id)
-                onCheck?()
-                onCheck = nil
-                guard !checks.isEmpty else { throw LatchError.transport("no scripted check") }
-                let text = try checks.removeFirst().get()
-                return try JSONDecoder().decode(GitPushReconciliation.self, from: Data(text.utf8))
-            },
-            makeRequestID: { [unowned self] in
-                ids += 1
-                return "00000000-0000-0000-0000-\(String(format: "%012d", ids))"
-            },
-            sleep: { [unowned self] _ in
-                sleeps += 1
-                onSleep?(sleeps)
-            }
-        )
     }
 }
