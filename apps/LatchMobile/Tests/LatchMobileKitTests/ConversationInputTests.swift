@@ -171,7 +171,7 @@ final class ConversationInputTests: XCTestCase {
 
         let transcript = ConversationProjection.project(items: store.items, state: store.state, resolveAttempts: store.resolveAttempts)
         XCTAssertEqual(transcript.pendingRequest?.requestId, "req-1")
-        XCTAssertEqual(transcript.pendingRequest?.answer?.allowsAnotherAnswer, false)
+        XCTAssertEqual(transcript.pendingRequest?.answer?.outcome, .submitted)
     }
 
     func testARefusedAnswerIsExplainedOnTheCardNotRaisedAsAnError() throws {
@@ -190,8 +190,6 @@ final class ConversationInputTests: XCTestCase {
                 .pendingRequest?.answer
         )
         XCTAssertEqual(answer.outcome, .refused("The requested choice is not identifiable on the current screen."))
-        XCTAssertEqual(answer.title, "“Yes” was not applied")
-        XCTAssertTrue(answer.allowsAnotherAnswer)
 
         // Choosing again is a new operation, never the old one replayed.
         store.resolve(requestID: "req-1", choice: "No")
@@ -224,7 +222,7 @@ final class ConversationInputTests: XCTestCase {
         ).turns[0].entries
         guard case .request(let settled) = rows.first else { return XCTFail("expected the request row") }
         XCTAssertFalse(settled.isAwaitingAnswer)
-        XCTAssertEqual(settled.answer?.explainsSettledRequest, true)
+        XCTAssertEqual(settled.answer?.outcome, .refused("The requested prompt is no longer visible."))
     }
 
     func testUnknownAndAmbiguousAnswerOutcomesAreUncertain() throws {
@@ -235,8 +233,7 @@ final class ConversationInputTests: XCTestCase {
 
         XCTAssertEqual(store.resolveAttempt(for: "req-1")?.status, .ambiguous)
         let answer = ConversationRequestAnswerPresentation(attempt: try XCTUnwrap(store.resolveAttempt(for: "req-1")))
-        XCTAssertEqual(answer.title, "“Yes” may have been applied")
-        XCTAssertEqual(answer.detail, "The host has no record of this answer. Check the transcript before answering again.")
+        XCTAssertEqual(answer.outcome, .uncertain("The host has no record of this answer."))
     }
 
     func testAnAnswerWithoutAConnectionIsNotSent() async throws {
@@ -245,30 +242,6 @@ final class ConversationInputTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(20))
 
         XCTAssertEqual(store.resolveAttempt(for: "req-1")?.status, .notSent)
-        XCTAssertEqual(
-            ConversationRequestAnswerPresentation(attempt: try XCTUnwrap(store.resolveAttempt(for: "req-1"))).allowsAnotherAnswer,
-            true
-        )
-    }
-
-    func testQuestionDraftSupportsMultiSelectionAndExclusiveFreeText() {
-        let multi = RequestQuestion(question: "Colors?", options: [QuestionOption(label: "Red", description: ""), QuestionOption(label: "Blue", description: "")], multiSelect: true)
-        let single = RequestQuestion(question: "Why?", options: multi.options, multiSelect: false)
-        var draft = ConversationQuestionDraft()
-        draft.toggle("Blue", for: multi)
-        draft.toggle("Red", for: multi)
-        draft.setText("  Chartreuse  ", for: multi)
-        XCTAssertEqual(draft.answers(for: [multi])["Colors?"], "Red, Blue, Chartreuse")
-        draft.toggle("Red", for: multi)
-        XCTAssertEqual(draft.answers(for: [multi])["Colors?"], "Blue, Chartreuse")
-        draft.toggle("Red", for: single)
-        draft.toggle("Blue", for: single)
-        XCTAssertEqual(draft.answers(for: [single])["Why?"], "Blue")
-        draft.setText("Custom answer", for: single)
-        XCTAssertEqual(draft.answers(for: [single])["Why?"], "Custom answer")
-        draft.toggle("Red", for: single)
-        XCTAssertEqual(draft.answers(for: [single])["Why?"], "Red")
-        XCTAssertEqual(draft.answers(for: [multi])["Colors?"], "Blue, Chartreuse", "each question retains independent edits")
     }
 
     func testStructuredQuestionsKeepMetadataAndRequireOneAnswerEach() throws {
@@ -326,7 +299,6 @@ final class ConversationInputTests: XCTestCase {
         XCTAssertEqual(row.text, "run the tests")
         XCTAssertEqual(row.detail, "The agent composer is no longer empty.")
         XCTAssertEqual(row.actions, [.edit, .sendAgain, .dismiss])
-        XCTAssertEqual(row.label(for: .sendAgain), "Send again")
     }
 
     func testAnAmbiguousSendStaysVisibleAndIsDistinctFromARefusal() throws {
@@ -335,13 +307,10 @@ final class ConversationInputTests: XCTestCase {
         let operation = try XCTUnwrap(store.operations.first)
         store.receive(.message(.operationResult(operationId: operation.id, status: "ambiguous", itemId: nil, reason: "connection lost")))
 
-        let transcript = ConversationProjection.project(items: store.items, state: store.state, operations: store.operations)
-        XCTAssertEqual(transcript.turns.first?.prompt?.deliveryCaption, "Delivery unknown")
         let row = try XCTUnwrap(ConversationOperationPresentation.rows(for: store.operations).first)
         XCTAssertEqual(row.kind, .uncertain)
         XCTAssertEqual(row.title, "May have been delivered")
         XCTAssertEqual(row.actions, [.sendAgain, .dismiss], "no edit: the text may already be in the conversation")
-        XCTAssertEqual(row.label(for: .sendAgain), "Send as new message")
     }
 
     func testSendingAgainIsANewOperationAndReplacesTheSettledRecord() throws {

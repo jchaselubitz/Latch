@@ -24,23 +24,6 @@ public struct ConversationTranscriptPresentation: Equatable, Sendable {
 
     public static let empty = ConversationTranscriptPresentation()
 
-    /// The row an item is drawn in. A tool call has no row of its own; it is
-    /// drawn inside its activity group. Scroll targets go through this, so a
-    /// store anchor that names a tool still lands on something on screen.
-    public func rowID(containing itemID: String) -> String? {
-        for turn in turns {
-            if turn.prompt?.id == itemID { return itemID }
-            for entry in turn.entries {
-                if entry.id == itemID { return itemID }
-                if case .agentActivity(let node) = entry, node.contains(itemID) { return node.id }
-                if case .activity(let group) = entry, group.tools.contains(where: { $0.id == itemID }) {
-                    return group.id
-                }
-            }
-        }
-        return nil
-    }
-
     /// The most recent tool still reported as running, across all visible
     /// turns. Its ordinal is authoritative even when an older turn's activity
     /// group was updated later in the socket stream.
@@ -103,10 +86,6 @@ public struct ConversationActivityNode: Identifiable, Equatable, Sendable {
     public let item: ConversationItem
     public let children: [Self]
     public var id: String { item.id }
-
-    func contains(_ itemID: String) -> Bool {
-        id == itemID || children.contains { $0.contains(itemID) }
-    }
 }
 
 public enum ConversationMessageRole: Equatable, Sendable {
@@ -126,10 +105,6 @@ public struct ConversationMessagePresentation: Identifiable, Equatable, Sendable
     /// For a message this phone sent that the host has not yet shown back:
     /// how its delivery stands. Nil for every message the host owns.
     public let pendingDelivery: ConversationOperationStatus?
-    /// When a user-role message is harness markup rather than prose — a
-    /// background task reporting back, another agent writing, a shell or
-    /// slash command — what it says, so the row can draw a card.
-    public let envelope: ConversationEnvelope?
 
     public init(
         id: String,
@@ -145,24 +120,6 @@ public struct ConversationMessagePresentation: Identifiable, Equatable, Sendable
         self.text = text
         self.status = status
         self.pendingDelivery = pendingDelivery
-        envelope = role == .user ? ConversationEnvelope.parse(text) : nil
-    }
-
-    /// Only states worth a word: an observed message needs no caption.
-    public var deliveryCaption: String? {
-        switch pendingDelivery {
-        case .ambiguous: return "Delivery unknown"
-        case .manualReview: return "Not confirmed"
-        case .refused: return "Not sent"
-        case .queued: return "Queued"
-        case .sending, nil: break
-        }
-        switch status {
-        case .submitted: return "Sending…"
-        case .queued: return "Queued"
-        case .failed: return "Not delivered"
-        case .observed, .partial, .complete: return nil
-        }
     }
 }
 
@@ -208,39 +165,12 @@ public struct ConversationActivityGroup: Identifiable, Equatable, Sendable {
         self.parentMessageId = parentMessageId
         self.tools = tools
     }
-
-    public var isRunning: Bool { tools.contains { $0.status.isRunning } }
-
-    /// The newest call still running: what the one live activity line names.
-    public var runningTool: ConversationToolPresentation? {
-        tools.last { $0.status.isRunning }
-    }
-
-    public var failedCount: Int { tools.filter { $0.status == .failed }.count }
-
-    /// One concise line: the live call while the run is active, a count once
-    /// it has settled.
-    public var summary: String {
-        if let running = runningTool {
-            return "Running \(running.descriptor.title)"
-        }
-        let count = tools.count == 1 ? "Ran 1 tool" : "Ran \(tools.count) tools"
-        let failed = failedCount
-        return failed == 0 ? count : "\(count), \(failed) failed"
-    }
 }
 
 public enum ConversationRequestKind: Equatable, Sendable {
     case permission
     case question
     case other(String)
-
-    public var title: String {
-        switch self {
-        case .permission: "Permission requested"
-        case .question, .other: "Question"
-        }
-    }
 }
 
 public enum ConversationRequestStatus: Equatable, Sendable {

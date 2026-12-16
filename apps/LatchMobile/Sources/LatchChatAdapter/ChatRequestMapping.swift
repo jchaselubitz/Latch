@@ -302,7 +302,7 @@ struct ChatRequestMapping {
             case "reject_plan_with_feedback": "Plan rejected"
             case "cancel": "Cancelled"
             case "submit_form", "submitted": "Submitted"
-            default: decision.replacingOccurrences(of: "_", with: " ").capitalized
+            default: decision.activityLabel
             }
         }
         let text = label ?? (request.metadata?.resolvedBy == "timeout" ? "Timed out" : settled)

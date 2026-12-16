@@ -471,8 +471,6 @@ final class ConversationStoreTests: XCTestCase {
         }
         XCTAssertTrue(store.operations.isEmpty)
         XCTAssertEqual(store.items.map(\.id), ["hub-row"])
-        let presentation = ConversationMessagePresentation(id: "hub-row", ordinal: 1, role: .user, text: "next task", status: .queued)
-        XCTAssertEqual(presentation.deliveryCaption, "Queued")
     }
 
     func testStopRequiresConnectedAdvertisedAvailabilityAndWaitsForTurnClosure() async throws {

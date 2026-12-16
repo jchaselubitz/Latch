@@ -72,7 +72,6 @@ final class RichConversationContractTests: XCTestCase {
             return XCTFail("Expected the subagent thread")
         }
         XCTAssertEqual(thread.children.map(\.id), ["tasks"])
-        XCTAssertEqual(transcript.rowID(containing: "tasks"), "agent")
         XCTAssertEqual(transcript.turns.first?.entries.map(\.id), ["agent", "plan", "reason", "notice", "edit", "unknown"])
         for item in snapshot.items {
             XCTAssertEqual(try decoder.decode(ConversationItem.self, from: JSONEncoder().encode(item)), item)

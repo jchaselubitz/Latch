@@ -145,7 +145,8 @@ struct ChatTranscriptMapping {
     }
 }
 
-private extension String {
-    /// A wire value as words: `in_progress` reads "In Progress".
+extension String {
+    /// A wire value as words: `in_progress` reads "In Progress". Shared by the
+    /// adapter's mapping files.
     var activityLabel: String { replacingOccurrences(of: "_", with: " ").capitalized }
 }
