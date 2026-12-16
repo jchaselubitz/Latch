@@ -13,11 +13,7 @@ cd "$repo_dir"
 source "$repo_dir/scripts/release-env.sh"
 load_release_signing_env "$repo_dir"
 
-version="$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Cargo.toml)"
-if [[ -z "$version" ]]; then
-    echo "Could not read the workspace version from Cargo.toml" >&2
-    exit 1
-fi
+version="$(workspace_version "$repo_dir")"
 
 tag="v$version"
 branch="$(git branch --show-current)"

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 import type { Socket } from 'node:net';
 import { test } from 'node:test';
 import WebSocket from 'ws';
 
+import { ADMISSION_AUDIENCE, ADMISSION_TTL_SECONDS, LEASE_TTL_SECONDS, REMOTE_LINK_LIMITS } from '../../admission-contract.ts';
+import { signAdmission, type AdmissionPayload } from '../../admission-token.ts';
 import type { AdmissionClaim, RelayRole } from './claims.ts';
 import { createRelayServer } from './server.ts';
 
@@ -11,12 +13,15 @@ const issuer = 'https://control.test';
 const keys = generateKeyPairSync('ed25519');
 const publicPem = keys.publicKey.export({ type: 'spki', format: 'pem' }).toString();
 
+function signed(claim: AdmissionPayload): string {
+  return signAdmission(claim, keys.privateKey);
+}
+
 function token(role: RelayRole, overrides: Partial<AdmissionClaim> = {}): string {
   const now = Math.floor(Date.now() / 1000);
-  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', kid: 'test-key' })).toString('base64url');
-  const claim: AdmissionClaim = {
+  return signed({
     iss: issuer,
-    aud: 'latch-relay',
+    aud: ADMISSION_AUDIENCE,
     kid: 'test-key',
     roomId: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
     role,
@@ -24,28 +29,21 @@ function token(role: RelayRole, overrides: Partial<AdmissionClaim> = {}): string
     jti: `ticket_${role}_00000001`,
     generation: 1,
     nbf: now - 1,
-    exp: now + 60,
-    limits: { maxStreams: 32, streamWindowBytes: 262144, totalBufferBytes: 8388608, recordBytes: 65535 },
+    exp: now + ADMISSION_TTL_SECONDS,
+    limits: REMOTE_LINK_LIMITS,
     ...overrides,
-  };
-  const payload = Buffer.from(JSON.stringify(claim)).toString('base64url');
-  const signature = sign(null, Buffer.from(`${header}.${payload}`), keys.privateKey).toString('base64url');
-  return `${header}.${payload}.${signature}`;
+  });
 }
 
 function extension(role: RelayRole, leaseId: string): string {
   const now = Math.floor(Date.now() / 1000);
-  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', kid: 'test-key' })).toString('base64url');
-  const claim = {
-    iss: issuer, aud: 'latch-relay', kid: 'test-key',
+  return signed({
+    iss: issuer, aud: ADMISSION_AUDIENCE, kid: 'test-key',
     roomId: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', role, purpose: 'session',
-    jti: `extension_${role}_0001`, generation: 1, nbf: now - 1, exp: now + 600,
-    limits: { maxStreams: 32, streamWindowBytes: 262144, totalBufferBytes: 8388608, recordBytes: 65535 },
+    jti: `extension_${role}_0001`, generation: 1, nbf: now - 1, exp: now + LEASE_TTL_SECONDS,
+    limits: REMOTE_LINK_LIMITS,
     leaseId,
-  };
-  const payload = Buffer.from(JSON.stringify(claim)).toString('base64url');
-  const signature = sign(null, Buffer.from(`${header}.${payload}`), keys.privateKey).toString('base64url');
-  return `${header}.${payload}.${signature}`;
+  });
 }
 
 function open(url: string, admission: string): Promise<WebSocket> {
@@ -113,7 +111,7 @@ test('rejects wrong audience and does not call redemption', async () => {
     redeem: async () => { redeemed = true; return { leaseId: 'bad', expiresAt: 0 }; },
   });
   const port = await relay.listen();
-  await assert.rejects(open(`ws://127.0.0.1:${port}/v1/connect`, token('host', { aud: 'wrong' as 'latch-relay' })));
+  await assert.rejects(open(`ws://127.0.0.1:${port}/v1/connect`, token('host', { aud: 'wrong' as typeof ADMISSION_AUDIENCE })));
   assert.equal(redeemed, false);
   await relay.drain();
 });

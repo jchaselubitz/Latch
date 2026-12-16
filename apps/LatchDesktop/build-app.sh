@@ -3,6 +3,8 @@ set -euo pipefail
 
 desktop_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_dir="$(cd "$desktop_dir/../.." && pwd)"
+# shellcheck source=../../scripts/release-env.sh
+source "$repo_dir/scripts/release-env.sh"
 
 # SwiftUI executable packages require the full Xcode toolchain. With only the
 # Command Line Tools selected, SwiftPM currently reports a misleading generic
@@ -77,11 +79,7 @@ install -m 0644 "$desktop_dir/Assets/latch-glyph@2x.png" \
 # newest published release, so a bundle that ships the placeholder version in
 # the source plist would offer itself an update forever. Stamp the workspace
 # version in before signing — Info.plist is covered by the signature.
-version="$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$repo_dir/Cargo.toml")"
-if [[ -z "$version" ]]; then
-    echo "Could not read the workspace version from Cargo.toml" >&2
-    exit 1
-fi
+version="$(workspace_version "$repo_dir")"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$contents_dir/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$contents_dir/Info.plist"
 

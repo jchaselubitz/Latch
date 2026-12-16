@@ -21,11 +21,7 @@ if [[ "$target" != "aarch64-apple-darwin" ]]; then
   exit 1
 fi
 
-version="$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Cargo.toml)"
-if [[ -z "$version" ]]; then
-  echo "Could not read the workspace version from Cargo.toml" >&2
-  exit 1
-fi
+version="$(workspace_version "$repo_dir")"
 
 if [[ -n "${LATCH_RELEASE_TAG:-}" && "$LATCH_RELEASE_TAG" != "v$version" ]]; then
   echo "Release tag $LATCH_RELEASE_TAG does not match workspace version v$version" >&2
@@ -37,13 +33,13 @@ archive_name="latch-${version}-${target}.zip"
 archive_path="$output_dir/$archive_name"
 stage_dir="$output_dir/.stage-$target"
 
-cargo build --locked --release --package latch --package latch-remote --package latchd --target "$target"
+cargo build --locked --release $(printf -- '--package %s ' "${RELEASE_BINARIES[@]}") --target "$target"
 
 rm -rf "$stage_dir"
 mkdir -p "$stage_dir"
-cp "target/$target/release/latch" "$stage_dir/latch"
-cp "target/$target/release/latch-remote" "$stage_dir/latch-remote"
-cp "target/$target/release/latchd" "$stage_dir/latchd"
+for binary in "${RELEASE_BINARIES[@]}"; do
+  cp "target/$target/release/$binary" "$stage_dir/$binary"
+done
 
 # Refuse a mixed-version archive before it reaches signing/notarization. The
 # updater repeats these checks after extraction because an archive is the unit
@@ -52,22 +48,23 @@ cp "target/$target/release/latchd" "$stage_dir/latchd"
 "$stage_dir/latch" --version | grep -F " $version" >/dev/null
 "$stage_dir/latch-remote" --version | grep -F " $version" >/dev/null
 "$stage_dir/latchd" version | grep -Fx "latchd $version protocol 1" >/dev/null
-printf '{"formatVersion":1,"version":"%s","target":"%s","binaries":["latch","latch-remote","latchd"]}\n' \
-  "$version" "$target" > "$stage_dir/latch-payload.json"
+binaries_json="$(printf '"%s",' "${RELEASE_BINARIES[@]}")"
+printf '{"formatVersion":1,"version":"%s","target":"%s","binaries":[%s]}\n' \
+  "$version" "$target" "${binaries_json%,}" > "$stage_dir/latch-payload.json"
 
 if [[ -n "${LATCH_CODESIGN_IDENTITY:-}" ]]; then
-  codesign --force --options runtime --timestamp --sign "$LATCH_CODESIGN_IDENTITY" "$stage_dir/latch"
-  codesign --force --options runtime --timestamp --sign "$LATCH_CODESIGN_IDENTITY" "$stage_dir/latch-remote"
-  codesign --force --options runtime --timestamp --sign "$LATCH_CODESIGN_IDENTITY" "$stage_dir/latchd"
-  codesign --verify --strict --verbose=2 "$stage_dir/latch"
-  codesign --verify --strict --verbose=2 "$stage_dir/latch-remote"
-  codesign --verify --strict --verbose=2 "$stage_dir/latchd"
+  for binary in "${RELEASE_BINARIES[@]}"; do
+    codesign --force --options runtime --timestamp --sign "$LATCH_CODESIGN_IDENTITY" "$stage_dir/$binary"
+  done
+  for binary in "${RELEASE_BINARIES[@]}"; do
+    codesign --verify --strict --verbose=2 "$stage_dir/$binary"
+  done
 fi
 
 mkdir -p "$output_dir"
 archive_path="$(cd "$output_dir" && pwd -P)/$archive_name"
 rm -f "$archive_path"
-(cd "$stage_dir" && /usr/bin/zip -q -X "$archive_path" latch latch-remote latchd latch-payload.json)
+(cd "$stage_dir" && /usr/bin/zip -q -X "$archive_path" "${RELEASE_BINARIES[@]}" latch-payload.json)
 
 if [[ -n "${LATCH_NOTARY_PROFILE:-}" ]]; then
   : "${LATCH_CODESIGN_IDENTITY:?LATCH_NOTARY_PROFILE requires LATCH_CODESIGN_IDENTITY}"

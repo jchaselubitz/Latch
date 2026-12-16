@@ -86,16 +86,30 @@ export function createLatchClient(options: LatchClientOptions): LatchClient {
     return (await response.json()) as T;
   }
 
-  async function sharedFiles<T>(path: string, query?: URLSearchParams): Promise<T> {
+  /**
+   * Ask discovery before asking the gateway: a Mac that predates a route answers
+   * a bare 404, which would read exactly like the resource being gone. Refusing
+   * here keeps those two facts apart.
+   */
+  async function requireEndpoint(
+    endpoint: 'sharedFiles' | 'stopSession',
+    path: string,
+    code: string,
+    reason: string
+  ): Promise<void> {
     const capabilities = await requestJson<GatewayCapabilities>({ path: '/v2/capabilities' });
-    if (capabilities.endpoints?.sharedFiles !== true) {
-      throw new LatchGatewayError({
-        status: 0,
-        path,
-        code: GATEWAY_ERROR_SHARED_FILES_UNSUPPORTED,
-        reason: 'this gateway does not serve shared files'
-      });
+    if (capabilities.endpoints?.[endpoint] !== true) {
+      throw new LatchGatewayError({ status: 0, path, code, reason });
     }
+  }
+
+  async function sharedFiles<T>(path: string, query?: URLSearchParams): Promise<T> {
+    await requireEndpoint(
+      'sharedFiles',
+      path,
+      GATEWAY_ERROR_SHARED_FILES_UNSUPPORTED,
+      'this gateway does not serve shared files'
+    );
     return requestJson<T>({ path: query ? `${path}?${query}` : path });
   }
 
@@ -115,18 +129,12 @@ export function createLatchClient(options: LatchClientOptions): LatchClient {
       requestJson<GatewayCapabilities>({ path: '/v2/capabilities' }),
     stopSession: async ({ sessionId }) => {
       const path = `/v2/sessions/${encodeURIComponent(sessionId)}/stop`;
-      // Ask discovery before asking the gateway. A Mac that predates the route
-      // answers a bare 404 on this path, which would read exactly like the
-      // session being gone; refusing here keeps those two facts apart.
-      const capabilities = await requestJson<GatewayCapabilities>({ path: '/v2/capabilities' });
-      if (capabilities.endpoints?.stopSession !== true) {
-        throw new LatchGatewayError({
-          status: 0,
-          path,
-          code: GATEWAY_ERROR_STOP_UNSUPPORTED,
-          reason: 'this gateway does not serve session stop'
-        });
-      }
+      await requireEndpoint(
+        'stopSession',
+        path,
+        GATEWAY_ERROR_STOP_UNSUPPORTED,
+        'this gateway does not serve session stop'
+      );
       return requestJson<StopReport>({ path, method: 'POST' });
     },
     attachTerminal: ({ sessionId, cols, rows }) => {
