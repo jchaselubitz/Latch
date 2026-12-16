@@ -76,11 +76,9 @@ public enum AttentionText {
         .needsInput, .signInRequired, .connectionProblem, .rateLimited, .agentStopped, .possiblyStalled
     ]
 
-    /// RFC 3339 UTC as the contract writes it, with any fraction dropped:
-    /// durations here are read to the minute.
+    /// RFC 3339 UTC as the contract writes it, with or without a fraction.
     public static func date(_ timestamp: AttentionTimestamp) -> Date? {
-        let whole = timestamp.replacingOccurrences(of: #"\.[0-9]+Z$"#, with: "Z", options: .regularExpression)
-        return try? Date.ISO8601FormatStyle().parse(whole)
+        ContractDate.parse(timestamp)
     }
 
     /// How long ago `timestamp` was, at the precision a person reads at a

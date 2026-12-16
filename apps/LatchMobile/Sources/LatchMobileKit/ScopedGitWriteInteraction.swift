@@ -40,7 +40,7 @@ public final class ScopedGitWriteInteraction {
             pairing.deviceId, pairing.devicePublicKey, pairing.mac.deviceId, pairing.mac.publicKey,
             String(pairing.pairedAt.timeIntervalSinceReferenceDate)
         ].joined(separator: "\u{0}")
-        self.pairing = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        self.pairing = HexCoding.encode(Data(SHA256.hash(data: Data(identity.utf8))))
     }
 
     public func invalidate() {

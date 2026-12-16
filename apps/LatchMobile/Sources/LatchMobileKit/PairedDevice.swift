@@ -167,35 +167,17 @@ public protocol PairedDeviceStoring: Sendable {
 
 /// Keychain-backed storage, used by the app.
 public struct KeychainPairedDeviceStore: PairedDeviceStoring {
-    private let service: String
-    private let account: String
+    private let item: KeychainItem
 
     public init(
         service: String = "dev.cooperativ.latch.mobile",
         account: String = "paired-device"
     ) {
-        self.service = service
-        self.account = account
-    }
-
-    private var query: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
+        self.item = KeychainItem(service: service, account: account)
     }
 
     public func load() throws -> PairedDeviceRecord? {
-        var request = query
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else {
-            throw DeviceIdentityError.keychain(status: status, operation: "read")
-        }
+        guard let data = try item.readData() else { return nil }
         return try? JSONDecoder().decode(PairedDeviceRecord.self, from: data)
     }
 
@@ -203,21 +185,11 @@ public struct KeychainPairedDeviceStore: PairedDeviceStoring {
         let data = try JSONEncoder().encode(record)
         // Rewritten rather than updated so the token and the identity it
         // belongs to always land as one value.
-        SecItemDelete(query as CFDictionary)
-        var request = query
-        request[kSecValueData as String] = data
-        request[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(request as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw DeviceIdentityError.keychain(status: status, operation: "save")
-        }
+        try item.write(data)
     }
 
     public func clear() throws {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw DeviceIdentityError.keychain(status: status, operation: "remove")
-        }
+        try item.delete()
     }
 }
 

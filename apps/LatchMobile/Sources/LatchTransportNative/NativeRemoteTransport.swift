@@ -86,24 +86,14 @@ public struct NativeRemoteEnrollmentProvider: RemoteEnrollmentProviding {
     }
 
     fileprivate static func bytes(_ value: String) throws -> Data {
-        guard value.count == 64 else {
+        guard let decoded = HexCoding.decode(value), decoded.count == 32 else {
             throw ControlPlaneError.malformedResponse("Remote Link key material is malformed.")
         }
-        var bytes = Data(capacity: 32)
-        var index = value.startIndex
-        while index < value.endIndex {
-            let next = value.index(index, offsetBy: 2)
-            guard let byte = UInt8(value[index..<next], radix: 16) else {
-                throw ControlPlaneError.malformedResponse("Remote Link key material is malformed.")
-            }
-            bytes.append(byte)
-            index = next
-        }
-        return bytes
+        return decoded
     }
 
     fileprivate static func hex(_ value: Data) -> String {
-        value.map { String(format: "%02x", $0) }.joined()
+        HexCoding.encode(value)
     }
 }
 
@@ -407,20 +397,10 @@ public final class NativeRemoteLinkConnector: RemoteLinkConnecting, @unchecked S
     }
 
     fileprivate static func bytes(_ value: String) throws -> Data {
-        guard value.count == 64 else {
+        guard let decoded = HexCoding.decode(value), decoded.count == 32 else {
             throw ControlPlaneError.malformedResponse("The stored Mac key is malformed.")
         }
-        var bytes = Data(capacity: 32)
-        var index = value.startIndex
-        while index < value.endIndex {
-            let next = value.index(index, offsetBy: 2)
-            guard let byte = UInt8(value[index..<next], radix: 16) else {
-                throw ControlPlaneError.malformedResponse("The stored Mac key is malformed.")
-            }
-            bytes.append(byte)
-            index = next
-        }
-        return bytes
+        return decoded
     }
 }
 

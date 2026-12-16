@@ -343,13 +343,13 @@ struct SettingsView: View {
             ForEach(GatewayEndpointsName.allCases, id: \.self) { endpoint in
                 CapabilityRow(
                     name: Self.label(endpoint),
-                    available: available(endpoint)
+                    available: model.linkedSupports(endpoint)
                 )
             }
             ForEach(GatewayFeaturesName.allCases, id: \.self) { feature in
                 CapabilityRow(
                     name: Self.label(feature),
-                    available: available(feature)
+                    available: model.linkedSupports(feature: feature)
                 )
             }
         } header: {
@@ -380,16 +380,6 @@ struct SettingsView: View {
                 Text("This closes the current secure connection. Your pairing stays on this phone.")
             }
         }
-    }
-
-    private func available(_ endpoint: GatewayEndpointsName) -> Bool {
-        guard case .linked(let capabilities) = model.linkState else { return false }
-        return GatewayCompatibility.supports(endpoint: endpoint, capabilities: capabilities)
-    }
-
-    private func available(_ feature: GatewayFeaturesName) -> Bool {
-        guard case .linked(let capabilities) = model.linkState else { return false }
-        return GatewayCompatibility.supports(feature: feature, capabilities: capabilities)
     }
 
     static func label(_ endpoint: GatewayEndpointsName) -> String {

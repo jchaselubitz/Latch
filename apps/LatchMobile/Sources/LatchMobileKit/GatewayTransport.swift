@@ -210,7 +210,7 @@ public final class RemoteLinkGatewayTransport: GatewayTransport, @unchecked Send
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             throw RemoteLinkTransportError.listenerUnavailable
         }
-        return bytes.map { String(format: "%02x", $0) }.joined()
+        return HexCoding.encode(Data(bytes))
     }
 
     private static func waitUntilReady(_ listener: NWListener) async throws {

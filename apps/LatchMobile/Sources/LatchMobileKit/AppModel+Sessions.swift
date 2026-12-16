@@ -64,9 +64,16 @@ extension AppModel {
 
     /// Whether a live link's Mac advertises `endpoint`. False while the link
     /// is anything but linked, whatever was advertised before.
-    func linkedSupports(_ endpoint: GatewayEndpointsName) -> Bool {
+    public func linkedSupports(_ endpoint: GatewayEndpointsName) -> Bool {
         guard case .linked(let capabilities) = linkState else { return false }
         return GatewayCompatibility.supports(endpoint: endpoint, capabilities: capabilities)
+    }
+
+    /// Whether a live link's Mac advertises `feature`, under the same rule as
+    /// `linkedSupports(_:)`.
+    public func linkedSupports(feature: GatewayFeaturesName) -> Bool {
+        guard case .linked(let capabilities) = linkState else { return false }
+        return GatewayCompatibility.supports(feature: feature, capabilities: capabilities)
     }
 
     /// What every control-gated surface says when the grant, not the Mac, is

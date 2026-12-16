@@ -455,7 +455,7 @@ public final class PairingModel {
     /// iOS delivered (or refreshed) the device token. Registration needs a
     /// paired device credential; before one exists the token is only kept.
     public func pushTokenReceived(_ token: Data) async {
-        let hex = token.map { String(format: "%02x", $0) }.joined()
+        let hex = HexCoding.encode(token)
         guard hex != pushToken || !pushRegistered else { return }
         pushToken = hex
         pushRegistered = false

@@ -970,7 +970,8 @@ struct AttentionPreferencesDocument: Codable {
     var explicitWatches: [Watch]
 }
 
-/// The answer of a route that answers with no body (`204 No Content`).
+/// The answer of a route that carries nothing: a 204 or an empty body. Shared by
+/// the gateway and control-plane clients.
 struct NoContent: Decodable {
     init() {}
     init(from decoder: Decoder) throws {}
