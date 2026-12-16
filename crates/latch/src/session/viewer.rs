@@ -39,7 +39,7 @@ pub fn announce(paths: &SessionPaths, viewer: &str, behavior: &str) -> anyhow::R
     let record = ViewerOpen {
         viewer: viewer.to_owned(),
         behavior: behavior.to_owned(),
-        at: crate::engine::format_rfc3339(SystemTime::now()),
+        at: crate::time::now_rfc3339_secs(),
     };
     let mut line = serde_json::to_vec(&record)?;
     line.push(b'\n');

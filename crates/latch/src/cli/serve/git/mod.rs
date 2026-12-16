@@ -226,7 +226,7 @@ async fn read_status(worktree: &Worktree) -> Result<GitStatus, GitError> {
         entries_truncated: cut || observed.truncated,
         total_entries,
         sessions: Vec::new(),
-        observed_at: crate::engine::format_rfc3339(SystemTime::now()),
+        observed_at: crate::time::now_rfc3339_secs(),
         preconditions: observed.snapshot.preconditions.clone(),
     })
 }

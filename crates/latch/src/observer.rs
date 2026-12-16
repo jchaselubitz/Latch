@@ -8,12 +8,10 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use anyhow::{bail, Context};
 use serde_json::Value;
 
-use crate::engine;
 use crate::session::manifest::LaunchManifest;
 use crate::session::paths::{LatchHome, SessionId, SessionPaths, DIR_MODE, FILE_MODE};
 
@@ -370,7 +368,7 @@ pub fn capture_claude_hook(
             .context("conversation hook payload must be an object")?;
         object
             .entry("timestamp")
-            .or_insert_with(|| Value::String(engine::format_rfc3339(SystemTime::now())));
+            .or_insert_with(|| Value::String(crate::time::now_rfc3339_secs()));
         let request = elicitation_request_id(object);
         object.insert(
             "latch_elicitation_id".to_owned(),
@@ -550,7 +548,7 @@ fn capture_record(
         .context("conversation hook payload must be an object")?;
     object
         .entry("timestamp")
-        .or_insert_with(|| Value::String(engine::format_rfc3339(SystemTime::now())));
+        .or_insert_with(|| Value::String(crate::time::now_rfc3339_secs()));
     object
         .entry("connector")
         .or_insert_with(|| Value::String(connector.to_owned()));

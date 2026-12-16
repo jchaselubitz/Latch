@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -1490,7 +1490,7 @@ fn message_mutation(
     super::ConnectorMutation::Upsert(super::ObservedItem {
         parent_subagent_id: None,
         id,
-        created_at: created_at.unwrap_or_else(|| crate::engine::format_rfc3339(SystemTime::now())),
+        created_at: created_at.unwrap_or_else(crate::time::now_rfc3339_secs),
         kind: super::ConversationItemKind::Message {
             role: super::MessageRole::User,
             text,

@@ -1,7 +1,6 @@
 //! Protocol-major-2 HTTP and WebSocket gateway.
 
 use std::net::SocketAddr;
-use std::time::SystemTime;
 
 use anyhow::Context;
 use axum::extract::ws::WebSocketUpgrade;
@@ -474,7 +473,7 @@ async fn gateway_capabilities(State(state): State<AppState>) -> Response {
                 overlord::readiness(
                     OverlordPaths::from_env().as_ref(),
                     SESSION_AGENTS,
-                    &crate::engine::format_rfc3339(SystemTime::now()),
+                    &crate::time::now_rfc3339_secs(),
                 )
             })
             .await
@@ -1116,7 +1115,7 @@ async fn preview_session(
             cols: metrics.cols,
             rows: metrics.rows,
             alternate_screen: metrics.alternate_screen,
-            captured_at: crate::engine::format_rfc3339(SystemTime::now()),
+            captured_at: crate::time::now_rfc3339_secs(),
             scrollback_lines,
         })
     })

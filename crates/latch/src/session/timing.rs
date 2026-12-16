@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine;
 use crate::session::paths::{SessionPaths, FILE_MODE};
 
 /// One measured launch phase.
@@ -84,7 +83,7 @@ pub fn record(paths: &SessionPaths, phase: &str, elapsed: Duration, outcome: Opt
     let record = LaunchPhase {
         phase: phase.to_owned(),
         ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-        at: engine::format_rfc3339(std::time::SystemTime::now()),
+        at: crate::time::now_rfc3339_secs(),
         outcome: outcome.map(str::to_owned),
     };
     let _ = append(paths, &record);

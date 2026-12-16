@@ -451,7 +451,7 @@ fn create_remote_session_with(
         launch_digest: None,
         status: CreationReceiptStatus::Accepted,
         session_id: None,
-        accepted_at: crate::engine::format_rfc3339(std::time::SystemTime::now()),
+        accepted_at: crate::time::now_rfc3339_secs(),
     };
     write_receipt(&request.home, &receipt).map_err(failed)?;
     saved_chat::register(&request, &cwd).map_err(failed)?;
@@ -965,7 +965,7 @@ fn create_local_session_with(
         launch_digest: Some(binding.digest.clone()),
         status: CreationReceiptStatus::Accepted,
         session_id: None,
-        accepted_at: crate::engine::format_rfc3339(std::time::SystemTime::now()),
+        accepted_at: crate::time::now_rfc3339_secs(),
     };
     write_store_receipt(store, &home, &receipt).map_err(LocalCreateError::Failed)?;
 

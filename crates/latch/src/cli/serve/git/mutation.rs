@@ -23,7 +23,7 @@ use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -74,7 +74,7 @@ fn progress_sink(key: PathBuf) -> ProgressSink {
         let progress = GitProgress {
             percent: command::percent(&message),
             message,
-            updated_at: crate::engine::format_rfc3339(SystemTime::now()),
+            updated_at: crate::time::now_rfc3339_secs(),
         };
         PROGRESS
             .lock()
@@ -182,7 +182,7 @@ pub(crate) async fn submit(
         operation: mutation.kind(),
         root: worktree.root_str().to_owned(),
         state: GitReceiptState::Pending,
-        accepted_at: crate::engine::format_rfc3339(SystemTime::now()),
+        accepted_at: crate::time::now_rfc3339_secs(),
         finished_at: None,
         outcome: None,
         started_at: None,
@@ -522,7 +522,7 @@ async fn attempt(
         destination: plan.destination.clone(),
     };
     stored.before = Some(before.clone());
-    stored.receipt.started_at = Some(crate::engine::format_rfc3339(SystemTime::now()));
+    stored.receipt.started_at = Some(crate::time::now_rfc3339_secs());
     // From here a crash means Git may have run; the receipt must say so
     // before Git starts.
     if receipts::save(home, stored).is_err() {
@@ -565,7 +565,7 @@ fn finish(
     stored.receipt.state = outcome.state;
     stored.receipt.progress = None;
     stored.receipt.outcome = Some(*outcome.outcome);
-    stored.receipt.finished_at = Some(crate::engine::format_rfc3339(SystemTime::now()));
+    stored.receipt.finished_at = Some(crate::time::now_rfc3339_secs());
     receipts::save(home, stored).map_err(|_| MutationError::Storage)?;
     Ok(stored.receipt.clone())
 }

@@ -11,5 +11,6 @@ pub mod engine;
 mod hex;
 pub mod observer;
 pub mod session;
+mod time;
 mod util;
 pub mod watchdog;

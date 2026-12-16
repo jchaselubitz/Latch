@@ -105,7 +105,7 @@ pub(super) fn create(request: CreateRequest) -> Result<CreateResult> {
     };
     paths.ensure()?;
     crate::observer::record_launch_source_binding(&paths, &manifest)?;
-    let created_at = super::now_rfc3339();
+    let created_at = crate::time::now_rfc3339_secs();
     let metadata = meta::derive(MetaRequest {
         id: id.as_str(),
         launch: &manifest.launch,
