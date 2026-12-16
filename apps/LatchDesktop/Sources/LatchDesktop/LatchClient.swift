@@ -1,4 +1,5 @@
 import Foundation
+import LatchUninstallCore
 import Darwin
 
 actor LatchClient: AttentionCommands {
@@ -6,7 +7,7 @@ actor LatchClient: AttentionCommands {
     /// The first CLI release with provider-aware commit-message settings.
     /// Every release from here on also launches declared agents.
     static let minimumProductVersion = "0.2611190925.0"
-    static let preferences = UserDefaults(suiteName: "co.cooperativ.latch.desktop") ?? .standard
+    static let preferences = UserDefaults(suiteName: DesktopUninstall.preferenceDomain) ?? .standard
     static let installCommand = "curl -fsSL https://raw.githubusercontent.com/jchaselubitz/Latch/main/scripts/install-cli.sh | bash"
 
     nonisolated let executableURL: URL

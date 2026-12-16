@@ -16,7 +16,7 @@ if ! cmp -s "$schema" "$copy"; then
 fi
 
 # One device-name policy: the Mac refuses any proposed name the phone or the
-# control plane would not produce, so all three must state the same allowlist
+# control plane would not produce, so every copy must state the same allowlist
 # and byte bound as the shared fixture.
 python3 - "$root_dir" <<'PY'
 import json, re, sys
@@ -37,9 +37,11 @@ def expect(path, pattern, value, what):
 host = "crates/latch/src/cli/remote_access/devices.rs"
 phone = "apps/LatchMobile/Sources/LatchMobileKit/PairingModel.swift"
 service = "services/control-plane/src/validation.ts"
+desktop = "apps/LatchDesktop/Sources/LatchDesktop/ControlPlaneHost.swift"
 expect(host, r'DEVICE_NAME_PUNCTUATION: &str = "([^"]*)"', punctuation, "punctuation")
 expect(host, r"MAX_DEVICE_NAME_BYTES: usize = (\d+)", max_bytes, "byte bound")
 expect(phone, r'enrollableName[\s\S]*?CharacterSet\(charactersIn: "([^"]*)"\)', punctuation, "punctuation")
 expect(phone, r"maxEnrollableNameBytes = (\d+)", max_bytes, "byte bound")
 expect(service, r"SAFE_LABEL = /\^\[\\p\{L\}\\p\{N\}([^\]]*)\]", punctuation, "punctuation")
+expect(desktop, r'enum ControlPlaneLabel[\s\S]*?CharacterSet\(charactersIn: "([^"]*)"\)', punctuation, "punctuation")
 PY

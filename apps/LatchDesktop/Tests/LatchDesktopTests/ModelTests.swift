@@ -9,11 +9,7 @@ final class ModelTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let executable = directory.appendingPathComponent("latch")
         let script = "#!/bin/sh\n\(scriptBody)\n"
-        try Data(script.utf8).write(to: executable)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o755],
-            ofItemAtPath: executable.path
-        )
+        try FakeCLI.write(script, to: executable)
         return (directory, executable)
     }
 
@@ -22,7 +18,7 @@ final class ModelTests: XCTestCase {
         let responseURL = fixture.directory.appendingPathComponent("response.json")
         try Data(response.utf8).write(to: responseURL)
         let script = "#!/bin/sh\nexec /bin/cat \(TerminalLauncher.shellQuote(responseURL.path))\n"
-        try Data(script.utf8).write(to: fixture.executable)
+        try FakeCLI.write(script, to: fixture.executable)
         return fixture
     }
 
