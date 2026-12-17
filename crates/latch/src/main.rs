@@ -381,6 +381,11 @@ enum Command {
     /// Capture one Codex source binding or observation record. Internal only.
     #[command(hide = true, name = "__codex-conversation-hook")]
     CodexConversationHook,
+    #[command(hide = true, name = "__codex-app-server")]
+    CodexHost {
+        program: String,
+        socket: std::path::PathBuf,
+    },
     #[command(hide = true, name = "__codex-session")]
     CodexSession {
         session_dir: std::path::PathBuf,
@@ -788,6 +793,7 @@ fn owner_check_for(command: &Option<Command>) -> OwnerCheck {
             | Command::ConversationBridge { .. }
             | Command::CodexConversationHook
             | Command::CodexSession { .. }
+            | Command::CodexHost { .. }
             | Command::CursorConversationHook,
         ) => OwnerCheck::Never,
         // `attention` runs its own check after it has let go of the lock.
@@ -1577,6 +1583,9 @@ fn run_command(command: Option<Command>) -> Result<()> {
         }
         Some(Command::CodexConversationHook) => {
             latch::observer::capture_codex_hook(&LatchHome::from_env()?, std::io::stdin())
+        }
+        Some(Command::CodexHost { program, socket }) => {
+            latch::observer::codex::host::run(&program, &socket)
         }
         Some(Command::CodexSession { session_dir, argv }) => {
             std::process::exit(latch::observer::codex::run(&session_dir, argv)?)

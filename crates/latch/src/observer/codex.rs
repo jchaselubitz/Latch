@@ -37,6 +37,7 @@ static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
 type Socket = WebSocket<UnixStream>;
 
 mod answers;
+pub mod host;
 mod live_requests;
 pub(crate) mod queue;
 mod requests;
