@@ -135,6 +135,7 @@ enum UpdateError: LocalizedError, Equatable {
     case versionMismatch(String)
     case identityMismatch(String)
     case unsignedDownload
+    case incompatibleSystem(String)
     case installFailed(String)
     case relaunchFailed(String)
 
@@ -160,6 +161,8 @@ enum UpdateError: LocalizedError, Equatable {
             return "The downloaded update is not the release it was published as (\(detail)) and was not installed."
         case .identityMismatch(let detail):
             return "The downloaded update is signed by a different developer (\(detail)) and was not installed."
+        case .incompatibleSystem(let detail):
+            return "This update cannot run on this Mac (\(detail)) and was not installed."
         case .unsignedDownload:
             return "The downloaded update is not validly signed and was not installed."
         case .installFailed(let detail):
@@ -251,6 +254,7 @@ enum UpdateInstaller {
         guard unpack.status == 0 else { throw UpdateError.unpackFailed(unpack.diagnostic) }
 
         let replacement = try applicationBundle(in: expanded, manager: manager)
+        try verifyMinimumSystemVersion(of: replacement)
         try verify(replacement, matching: bundle)
         try verifyVersion(
             of: replacement,
@@ -264,6 +268,38 @@ enum UpdateInstaller {
             throw UpdateError.installFailed(error.localizedDescription)
         }
         return bundle
+    }
+
+    /// Inspect the archive before offering it; the GitHub feed has no OS metadata.
+    static func verifyArchiveCompatibility(_ archive: URL) throws {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent("Latch-compat-\(UUID().uuidString)")
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: directory) }
+        let unpack = try run("/usr/bin/ditto", ["-x", "-k", archive.path, directory.path])
+        guard unpack.status == 0 else { throw UpdateError.unpackFailed(unpack.diagnostic) }
+        let replacement = try applicationBundle(in: directory, manager: manager)
+        try verifyMinimumSystemVersion(of: replacement)
+    }
+
+    static func verifyMinimumSystemVersion(
+        of bundle: URL,
+        running: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) throws {
+        guard let raw = infoValue("LSMinimumSystemVersion", of: bundle) else {
+            throw UpdateError.incompatibleSystem("missing minimum macOS version")
+        }
+        let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...3).contains(parts.count), parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }),
+              parts.allSatisfy({ Int($0) != nil }) else {
+            throw UpdateError.incompatibleSystem("invalid minimum macOS version: \(raw)")
+        }
+        var values = parts.compactMap { Int($0) }
+        while values.count < 3 { values.append(0) }
+        let current = [running.majorVersion, running.minorVersion, running.patchVersion]
+        if current.lexicographicallyPrecedes(values) {
+            throw UpdateError.incompatibleSystem("requires macOS \(raw)")
+        }
     }
 
     /// Downloads into a private temporary location that survives until this
@@ -556,6 +592,13 @@ final class UpdateController: ObservableObject {
             if let update = try UpdateResolution.newerRelease(in: release, thanInstalled: installed) {
                 phase = .downloading
                 let archive = try await download(update)
+                do {
+                    try UpdateInstaller.verifyArchiveCompatibility(archive)
+                } catch {
+                    try? FileManager.default.removeItem(at: archive)
+                    clearDownloadedUpdate()
+                    throw error
+                }
                 downloadedUpdate = update
                 downloadedArchive = archive
                 phase = .available(update)

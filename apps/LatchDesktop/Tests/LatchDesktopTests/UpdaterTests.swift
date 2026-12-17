@@ -176,6 +176,24 @@ final class UpdaterTests: XCTestCase {
         return (directory, bundle)
     }
 
+    func testMinimumSystemVersionIsEnforced() throws {
+        let archive = try expandedArchive()
+        defer { try? FileManager.default.removeItem(at: archive.directory) }
+        let plist = archive.bundle.appendingPathComponent("Contents/Info.plist")
+        let running = OperatingSystemVersion(majorVersion: 14, minorVersion: 2, patchVersion: 1)
+        for (minimum, allowed) in [("14.2.1", true), ("14.2", true), ("14.2.2", false), ("15.0", false), ("invalid", false)] {
+            let data = try PropertyListSerialization.data(fromPropertyList: ["LSMinimumSystemVersion": minimum], format: .xml, options: 0)
+            try data.write(to: plist)
+            if allowed {
+                XCTAssertNoThrow(try UpdateInstaller.verifyMinimumSystemVersion(of: archive.bundle, running: running))
+            } else {
+                XCTAssertThrowsError(try UpdateInstaller.verifyMinimumSystemVersion(of: archive.bundle, running: running))
+            }
+        }
+        try PropertyListSerialization.data(fromPropertyList: [:], format: .xml, options: 0).write(to: plist)
+        XCTAssertThrowsError(try UpdateInstaller.verifyMinimumSystemVersion(of: archive.bundle, running: running))
+    }
+
     func testTheApplicationIsFoundInsideAnExpandedArchive() throws {
         let archive = try expandedArchive()
         defer { try? FileManager.default.removeItem(at: archive.directory) }
