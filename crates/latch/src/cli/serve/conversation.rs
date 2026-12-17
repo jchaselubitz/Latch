@@ -10,6 +10,8 @@
 //! because the paired proxy authorizes one upgrade and cannot see later frames.
 
 mod wire;
+
+pub(crate) use wire::wire_phase;
 #[cfg(test)]
 use wire::wire_state;
 use wire::{event_messages, first_messages, operation_result, wire_item};

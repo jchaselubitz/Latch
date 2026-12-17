@@ -12,6 +12,8 @@ use super::contract::{DirectoryEntry, DirectoryPage};
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
 pub(crate) const PAGE_SIZE: usize = 200;
 const MAX_CURSOR_BYTES: usize = 160;
+/// Version prefix of a directory page cursor.
+const CURSOR_PREFIX: &str = "v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BrowseError {
@@ -86,7 +88,8 @@ fn browse_with_home(
         Some(cursor) => parse_cursor(cursor, &fingerprint, entries.len())?,
     };
     let end = entries.len().min(offset.saturating_add(PAGE_SIZE));
-    let next_cursor = (end < entries.len()).then(|| format!("v1-{fingerprint}-{end}"));
+    let next_cursor =
+        (end < entries.len()).then(|| super::paging::cursor(CURSOR_PREFIX, &fingerprint, end));
     let parent = canonical.parent().and_then(Path::to_str).map(str::to_owned);
     let path = canonical
         .to_str()
@@ -158,23 +161,13 @@ fn fingerprint(path: &Path, entries: &[DirectoryEntry]) -> String {
         digest.update([0]);
         digest.update(entry.path.as_bytes());
     }
-    format!("{:x}", digest.finalize())
+    crate::hex::encode(&digest.finalize())
 }
 
 fn parse_cursor(cursor: &str, fingerprint: &str, len: usize) -> Result<usize, BrowseError> {
-    if cursor.len() > MAX_CURSOR_BYTES {
-        return Err(BrowseError::StaleCursor);
-    }
-    let Some(rest) = cursor.strip_prefix("v1-") else {
-        return Err(BrowseError::StaleCursor);
-    };
-    let Some((observed, offset)) = rest.rsplit_once('-') else {
-        return Err(BrowseError::StaleCursor);
-    };
-    let offset = offset
-        .parse::<usize>()
-        .map_err(|_| BrowseError::StaleCursor)?;
-    if observed != fingerprint || offset == 0 || offset >= len || offset % PAGE_SIZE != 0 {
+    let offset = super::paging::parse_cursor(cursor, CURSOR_PREFIX, fingerprint, MAX_CURSOR_BYTES)
+        .ok_or(BrowseError::StaleCursor)?;
+    if offset == 0 || offset >= len || offset % PAGE_SIZE != 0 {
         return Err(BrowseError::StaleCursor);
     }
     Ok(offset)

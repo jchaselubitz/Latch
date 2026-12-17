@@ -12,9 +12,8 @@ final class ConversationStoreBenchmarkTests: XCTestCase {
         for count in [300, 2_000, 10_000] {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: directory) }
-            let store = ConversationStore(
-                sessionID: "bench", gateway: LatchGateway(link: try GatewayLink(address: "http://127.0.0.1:8787", token: "")),
-                operationRetentionSeconds: 60, storage: FileConversationStoreStorage(directory: directory)
+            let store = try makeTestConversationStore(
+                sessionID: "bench", storage: FileConversationStoreStorage(directory: directory)
             )
             let body = String(repeating: "Lorem ipsum dolor sit amet. ", count: 8)
             let items = (1...count).map {

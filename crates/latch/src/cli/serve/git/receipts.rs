@@ -8,7 +8,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -208,7 +208,7 @@ pub(crate) fn claim(home: &LatchHome, stored: &Stored) -> anyhow::Result<Claim> 
     let device = stored.device.as_deref();
     let dir = ensure_dir(&device_dir(home, device))?;
     let path = file(home, device, &stored.receipt.request_id);
-    let temporary = write_temporary(&dir, stored)?;
+    let temporary = write_temporary(&path, stored)?;
     let linked = fs::hard_link(&temporary, &path);
     let _ = fs::remove_file(&temporary);
     match linked {
@@ -231,20 +231,17 @@ pub(crate) fn save(home: &LatchHome, stored: &Stored) -> anyhow::Result<()> {
     let device = stored.device.as_deref();
     let dir = ensure_dir(&device_dir(home, device))?;
     let path = file(home, device, &stored.receipt.request_id);
-    let temporary = write_temporary(&dir, stored)?;
-    if let Err(error) = fs::rename(&temporary, &path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.into());
-    }
+    crate::fsio::write_private_atomic_with(
+        &path,
+        &encode(stored)?,
+        crate::fsio::WriteOptions::no_dir_sync(),
+    )?;
     sync_dir(&dir);
     Ok(())
 }
 
 fn ensure_dir(dir: &Path) -> anyhow::Result<PathBuf> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(crate::session::paths::DIR_MODE)
-        .create(dir)?;
+    crate::fsio::ensure_private_dir(dir)?;
     Ok(dir.to_owned())
 }
 
@@ -252,13 +249,10 @@ fn ensure_dir(dir: &Path) -> anyhow::Result<PathBuf> {
 /// keeps the lock held if the gateway exits while Git or a hook is alive.
 pub(crate) fn try_worktree_lock(home: &LatchHome, root: &Path) -> std::io::Result<Option<File>> {
     use sha2::{Digest, Sha256};
-    use std::os::unix::{ffi::OsStrExt, io::AsRawFd};
+    use std::os::unix::ffi::OsStrExt;
 
     let dir = home.root().join("git").join("worktree-locks");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(crate::session::paths::DIR_MODE)
-        .create(&dir)?;
+    crate::fsio::ensure_private_dir(&dir)?;
     let key = super::status::hex(&Sha256::digest(root.as_os_str().as_bytes()));
     let lock = OpenOptions::new()
         .write(true)
@@ -267,41 +261,25 @@ pub(crate) fn try_worktree_lock(home: &LatchHome, root: &Path) -> std::io::Resul
         .mode(FILE_MODE)
         .custom_flags(libc::O_NOFOLLOW)
         .open(dir.join(key))?;
-    // SAFETY: the descriptor stays owned by the returned File.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(Some(lock));
-    }
-    let error = std::io::Error::last_os_error();
-    if error.kind() == std::io::ErrorKind::WouldBlock {
-        Ok(None)
-    } else {
-        Err(error)
+    match crate::session::lifecycle::try_lock(&lock, libc::LOCK_EX) {
+        Ok(()) => Ok(Some(lock)),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
-fn write_temporary(dir: &Path, stored: &Stored) -> anyhow::Result<PathBuf> {
-    let temporary = dir.join(format!(
-        ".{}.{}.{}.tmp",
-        stored.receipt.request_id.to_ascii_lowercase(),
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos())
-    ));
-    let mut out = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&temporary)?;
+fn encode(stored: &Stored) -> anyhow::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(stored)?;
     bytes.push(b'\n');
-    let written = out.write_all(&bytes).and_then(|()| out.sync_all());
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.into());
-    }
-    Ok(temporary)
+    Ok(bytes)
+}
+
+fn write_temporary(path: &Path, stored: &Stored) -> anyhow::Result<PathBuf> {
+    Ok(crate::fsio::write_private_temp(
+        path,
+        &encode(stored)?,
+        FILE_MODE,
+    )?)
 }
 
 /// Flushes the folder entry so a new or renamed receipt survives a crash.

@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{files, inventory::Inventory, Report};
+use crate::cli::commit_message::{self, Provider};
 
 const ENROLLMENT: &str = "co.cooperativ.latch.control-plane";
-const IDENTITY: &str = "co.cooperativ.latch.remote-access";
+const IDENTITY: &str = crate::cli::remote_access::SECRET_SERVICE;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,13 +116,11 @@ impl Credentials {
             .transpose();
         let in_login_home = super::using_login_home();
         if cfg!(target_os = "macos") && in_login_home && default_home {
-            for service in [
-                "dev.cooperativ.latch.commit-message.gemini",
-                "dev.cooperativ.latch.commit-message.openrouter",
-            ] {
+            for provider in Provider::ALL {
+                let service = provider.keychain_service();
                 credentials
                     .keychain
-                    .push((service, "api-key".into(), service));
+                    .push((service, commit_message::ACCOUNT.into(), service));
             }
         }
         let enrollment = if cfg!(target_os = "macos")

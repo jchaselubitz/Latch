@@ -5,15 +5,12 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use anyhow::{bail, Context};
 use serde_json::Value;
 
-use crate::engine;
 use crate::session::manifest::LaunchManifest;
 use crate::session::paths::{LatchHome, SessionId, SessionPaths, DIR_MODE, FILE_MODE};
 
@@ -196,10 +193,7 @@ pub fn queue_claude_bridge_command(
     fs::set_permissions(&inbox, fs::Permissions::from_mode(DIR_MODE))?;
     payload.insert("id".to_owned(), Value::from(id));
     payload.insert("kind".to_owned(), Value::from(kind));
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let nanos = crate::util::unix_nanos();
     let name = format!("{nanos:032}-{}", std::process::id());
     let path = inbox.join(format!("{name}.json"));
     // The module may take the command the instant it carries its final name,
@@ -373,7 +367,7 @@ pub fn capture_claude_hook(
             .context("conversation hook payload must be an object")?;
         object
             .entry("timestamp")
-            .or_insert_with(|| Value::String(engine::format_rfc3339(SystemTime::now())));
+            .or_insert_with(|| Value::String(crate::time::now_rfc3339_secs()));
         let request = elicitation_request_id(object);
         object.insert(
             "latch_elicitation_id".to_owned(),
@@ -424,11 +418,7 @@ fn bound_hook_fields(object: &mut serde_json::Map<String, Value>) {
         if text.len() <= MAX_HOOK_FIELD_BYTES {
             continue;
         }
-        let mut end = MAX_HOOK_FIELD_BYTES;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
+        text.truncate(crate::util::floor_char_boundary(text, MAX_HOOK_FIELD_BYTES));
         text.push('…');
     }
 }
@@ -557,7 +547,7 @@ fn capture_record(
         .context("conversation hook payload must be an object")?;
     object
         .entry("timestamp")
-        .or_insert_with(|| Value::String(engine::format_rfc3339(SystemTime::now())));
+        .or_insert_with(|| Value::String(crate::time::now_rfc3339_secs()));
     object
         .entry("connector")
         .or_insert_with(|| Value::String(connector.to_owned()));
@@ -744,27 +734,15 @@ fn write_private(request: PrivateWrite<'_>) -> anyhow::Result<()> {
         fs::set_permissions(request.path, fs::Permissions::from_mode(request.mode))?;
         return Ok(());
     }
-    let parent = request
-        .path
-        .parent()
-        .context("private file has no parent")?;
-    let nonce = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temp = parent.join(format!(".tmp-{}-{nonce}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(request.mode)
-        .open(&temp)
-        .with_context(|| format!("cannot write {}", temp.display()))?;
-    file.write_all(request.contents)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temp, request.path)?;
-    fs::set_permissions(request.path, fs::Permissions::from_mode(request.mode))?;
-    Ok(())
+    crate::fsio::write_private_atomic_with(
+        request.path,
+        request.contents,
+        crate::fsio::WriteOptions {
+            mode: request.mode,
+            sync_dir: false,
+        },
+    )
+    .with_context(|| format!("cannot write {}", request.path.display()))
 }
 
 fn read_bounded_hook(reader: impl Read) -> anyhow::Result<Vec<u8>> {
@@ -779,12 +757,8 @@ fn read_bounded_hook(reader: impl Read) -> anyhow::Result<Vec<u8>> {
 }
 
 fn lock_exclusive(file: &fs::File) -> anyhow::Result<()> {
-    // SAFETY: `file` remains alive for the write guarded by this advisory lock.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error()).context("cannot lock the Claude source sidecar")
-    }
+    crate::session::lifecycle::lock_blocking(file, libc::LOCK_EX)
+        .context("cannot lock the Claude source sidecar")
 }
 
 #[cfg(test)]

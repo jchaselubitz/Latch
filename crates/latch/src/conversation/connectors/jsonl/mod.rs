@@ -70,6 +70,11 @@ use screen::{painted_request, visible_choices};
 use source::read_bounded;
 use tool_outcome::{claude_tool_outcome, safe_tool_summary};
 
+/// The first `max_chars` characters of `text`.
+fn bounded_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
 /// The connector a session's persisted harness marker selects, or `None` when
 /// the session has no conversation connector and never will.
 ///

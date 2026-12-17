@@ -252,7 +252,7 @@ pub fn redact_url(url: &str) -> String {
 
 /// A new signing secret: `whsec_` and the base64 of 32 random bytes.
 pub fn new_secret() -> std::io::Result<String> {
-    let bytes = super::random_bytes(KEY_BYTES)?;
+    let bytes = crate::util::random_bytes(KEY_BYTES)?;
     Ok(format!("{SECRET_PREFIX}{}", BASE64.encode(bytes)))
 }
 

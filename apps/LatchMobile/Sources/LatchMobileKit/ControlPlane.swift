@@ -162,7 +162,7 @@ public actor HTTPControlPlaneClient: ControlPlaneClient, SignalingClient {
     }
 
     public func revoke(deviceId: String, accessToken: String) async throws {
-        let _: EmptyResponse = try await request(
+        let _: NoContent = try await request(
             path: "/v1/devices/\(escape(deviceId))/revoke",
             method: "POST",
             body: Data("{}".utf8),
@@ -172,7 +172,7 @@ public actor HTTPControlPlaneClient: ControlPlaneClient, SignalingClient {
 
     public func registerPush(token: String, accessToken: String) async throws {
         let body = try JSONSerialization.data(withJSONObject: ["pushToken": token])
-        let _: EmptyResponse = try await request(
+        let _: NoContent = try await request(
             path: "/v1/push-registrations",
             method: "PUT",
             body: body,
@@ -181,18 +181,12 @@ public actor HTTPControlPlaneClient: ControlPlaneClient, SignalingClient {
     }
 
     public func unregisterPush(accessToken: String) async throws {
-        let _: EmptyResponse = try await request(
+        let _: NoContent = try await request(
             path: "/v1/push-registrations",
             method: "DELETE",
             body: nil,
             accessToken: accessToken
         )
-    }
-
-    /// A 204 or an empty object, for calls whose answer carries nothing.
-    struct EmptyResponse: Decodable {
-        init() {}
-        init(from decoder: Decoder) throws {}
     }
 
     func escape(_ value: String) -> String {
@@ -232,7 +226,7 @@ public actor HTTPControlPlaneClient: ControlPlaneClient, SignalingClient {
         guard (200..<300).contains(http.statusCode) else {
             throw Self.error(status: http.statusCode, path: path, data: data)
         }
-        if data.isEmpty, let empty = EmptyResponse() as? T {
+        if data.isEmpty, let empty = NoContent() as? T {
             return empty
         }
         do {

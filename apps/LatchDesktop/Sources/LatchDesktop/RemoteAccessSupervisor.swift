@@ -401,16 +401,14 @@ final class RemoteAccessSupervisor: RemoteAccessProcess, @unchecked Sendable {
     /// keeps its LAN listener alive and the independent shared gateway is
     /// unaffected throughout.
     private static func readmit(requestAdmission: AdmissionRequest, writer: HelperCommandWriter) async {
-        let delays: [UInt64] = [1, 2, 5, 10, 15]
-        var attempt = 0
+        var backoff = CrashLoopBackoff()
         while !Task.isCancelled {
             if let admission = try? await requestAdmission() {
                 writer.write(HelperCommand.admission(relayURL: admission.relayURL, admission: admission.admission))
                 return
             }
-            let delay = delays[min(attempt, delays.count - 1)]
-            attempt += 1
-            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            await backoff.wait()
+            backoff.recordFailure()
         }
     }
 

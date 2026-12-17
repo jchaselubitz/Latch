@@ -12,60 +12,18 @@ use latch::session::paths::LatchHome;
 use latch_transport::link::{
     LinkConfig, LinkPurpose, LinkRole, LinkTimings, SecureLink, Service, WssRecordIo,
 };
-use openssl::{pkcs12::Pkcs12, pkey::PKey, stack::Stack, x509::X509};
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio_native_tls::TlsAcceptor;
 use tokio_tungstenite::{accept_hdr_async, tungstenite::Message};
 use zeroize::Zeroizing;
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|value| format!("{value:02x}")).collect()
-}
-
-fn test_certificates(subject: &str) -> (TlsAcceptor, String) {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    // rcgen gives every certificate the same default subject; OpenSSL then
-    // sees a leaf whose issuer equals its own subject and treats it as
-    // self-signed, so the Linux CI run rejected the chain that
-    // Security.framework accepted. Distinct names keep both verifiers honest.
-    ca_params
-        .distinguished_name
-        .push(DnType::CommonName, "Latch composed-test CA");
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-
-    let leaf_key = KeyPair::generate().unwrap();
-    let mut leaf_params = CertificateParams::new(vec![subject.to_owned()]).unwrap();
-    leaf_params
-        .distinguished_name
-        .push(DnType::CommonName, subject);
-    let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).unwrap();
-    let leaf_x509 = X509::from_pem(leaf.pem().as_bytes()).unwrap();
-    let ca_x509 = X509::from_pem(ca.pem().as_bytes()).unwrap();
-    let pkey = PKey::private_key_from_pem(leaf_key.serialize_pem().as_bytes()).unwrap();
-    let mut chain = Stack::new().unwrap();
-    chain.push(ca_x509).unwrap();
-    let mut bundle = Pkcs12::builder();
-    bundle
-        .name("latch-composed-test")
-        .pkey(&pkey)
-        .cert(&leaf_x509)
-        .ca(chain);
-    let der = bundle.build2("latch-test").unwrap().to_der().unwrap();
-    let identity = native_tls::Identity::from_pkcs12(&der, "latch-test").unwrap();
-    (
-        TlsAcceptor::from(native_tls::TlsAcceptor::new(identity).unwrap()),
-        ca.pem(),
-    )
-}
+mod support;
+use support::{hex, test_certificates};
 
 async fn start_wss_relay() -> (String, String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (acceptor, ca) = test_certificates("localhost");
+    let (acceptor, ca) = test_certificates("localhost", "composed-test");
     let admissions = Arc::new(Mutex::new(HashSet::new()));
     let task = tokio::spawn(async move {
         let mut sockets = Vec::new();
@@ -125,7 +83,7 @@ async fn start_wss_relay() -> (String, String, tokio::task::JoinHandle<()>) {
 async fn native_tls_ipv6_rejects_a_certificate_for_another_host() {
     let listener = TcpListener::bind("[::1]:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (acceptor, ca) = test_certificates("localhost");
+    let (acceptor, ca) = test_certificates("localhost", "composed-test");
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let _ = acceptor.accept(tcp).await;
@@ -143,7 +101,7 @@ async fn native_tls_ipv6_rejects_a_certificate_for_another_host() {
 async fn native_tls_wss_connects_over_ipv6_loopback() {
     let listener = TcpListener::bind("[::1]:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (acceptor, ca) = test_certificates("::1");
+    let (acceptor, ca) = test_certificates("::1", "composed-test");
     let server = tokio::spawn(async move {
         let (tcp, peer) = listener.accept().await.unwrap();
         assert!(peer.is_ipv6());

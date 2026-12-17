@@ -25,7 +25,6 @@
 //! (`0600`) so a person or a tunnel client can find it.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -39,12 +38,14 @@ use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
+use crate::cli::serve::auth::{bearer_token, origin_allowed};
+
 use super::{
     error_response, Server, ServiceBackend, Session, ACCESS_DENIED, INVALID_REQUEST,
     MAX_MESSAGE_BYTES, PARSE_ERROR, SUPPORTED_VERSIONS,
 };
 use crate::cli::attention::service::Service;
-use crate::session::paths::{LatchHome, FILE_MODE};
+use crate::session::paths::LatchHome;
 
 /// Config key in `~/.latch/config.toml`: the loopback port to serve MCP on.
 pub const PORT_KEY: &str = "attention.mcp_http_port";
@@ -151,15 +152,7 @@ pub fn start_configured(home: &LatchHome, service: Service) -> Result<Option<Lis
 }
 
 fn write_private(path: &std::path::Path, document: &Value) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(path)?;
-    file.write_all(&serde_json::to_vec(document).expect("document serializes"))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(FILE_MODE))
+    crate::fsio::write_json_private_atomic(path, document)
 }
 
 /// Serves MCP for `service` on `127.0.0.1:port` (`0` picks a free port).
@@ -215,40 +208,6 @@ fn refusal(status: StatusCode, code: i64, message: &str) -> Response {
     json_response(status, &error_response(Value::Null, code, message, None))
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
-    let token = value
-        .strip_prefix("Bearer ")
-        .or_else(|| value.strip_prefix("bearer "))?
-        .trim();
-    (!token.is_empty()).then_some(token)
-}
-
-/// A browser `Origin` is accepted only when absent, `null`, or itself a
-/// loopback http(s) origin (the same rule as the `/v2` gateway).
-fn origin_allowed(origin: Option<&HeaderValue>) -> bool {
-    let Some(origin) = origin else {
-        return true;
-    };
-    let Ok(origin) = origin.to_str() else {
-        return false;
-    };
-    if origin.eq_ignore_ascii_case("null") {
-        return true;
-    }
-    let Ok(uri) = origin.parse::<axum::http::Uri>() else {
-        return false;
-    };
-    if !matches!(uri.scheme_str(), Some("http" | "https")) {
-        return false;
-    }
-    let host = uri.host().unwrap_or("");
-    host.eq_ignore_ascii_case("localhost")
-        || host == "127.0.0.1"
-        || host == "[::1]"
-        || host == "::1"
-}
-
 fn accepts_json(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::ACCEPT)
@@ -270,7 +229,7 @@ async fn endpoint(
     }
     // Authentication comes before anything that depends on the request.
     let mut tunnel = false;
-    let destination = match bearer(&headers) {
+    let destination = match bearer_token(&headers) {
         Some(token) => {
             let service = state.service.clone();
             let token = token.to_owned();

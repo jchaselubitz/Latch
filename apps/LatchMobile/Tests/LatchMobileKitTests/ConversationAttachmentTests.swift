@@ -31,19 +31,8 @@ final class ConversationAttachmentTests: XCTestCase {
         }
     }
 
-    private final class MemoryStorage: ConversationStoreStorage, @unchecked Sendable {
-        func load(sessionID: String) throws -> ConversationStoreCache? { nil }
-        func save(_ cache: ConversationStoreCache, sessionID: String) throws {}
-    }
-
     private func store(uploader: RecordingUploader, canSend: Bool = true) throws -> ConversationStore {
-        let store = ConversationStore(
-            sessionID: "ses_1",
-            gateway: LatchGateway(link: try GatewayLink(address: "http://127.0.0.1:8787", token: "")),
-            operationRetentionSeconds: 60,
-            storage: MemoryStorage(),
-            attachmentUploader: uploader
-        )
+        let store = try makeTestConversationStore(sessionID: "ses_1", attachmentUploader: uploader)
         store.receive(.message(.snapshot(ConversationSnapshot(
             generation: "g",
             revision: 1,
@@ -315,14 +304,9 @@ final class AttachmentGatewayTests: XCTestCase {
 
     private static func capabilities(attachments: Bool) -> String {
         let limit = attachments ? #","attachmentMaxBytes":26214400"# : ""
-        return """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true,
-          "browseDirectories":true,"createSession":true,"stopSession":true,"attachments":\(attachments)},
-         "features":{"exclusiveTerminal":true\(limit)},"gatewayInstanceId":"gw-a-b",
-         "operationRetentionSeconds":600}
-        """
+        return gatewayCapabilitiesJSON(
+            endpoints: creationEndpoints + #","stopSession":true,"attachments":\#(attachments)"#,
+            features: #""exclusiveTerminal":true"# + limit
+        )
     }
 }

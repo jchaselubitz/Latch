@@ -1,9 +1,10 @@
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { readFileSync } from 'node:fs';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 
+import { constantTimeEqual } from '../../constant-time.ts';
 import { verifyAdmissionClaim, verifyLeaseExtensionClaim, type AdmissionClaim, type RelayRole } from './claims.ts';
 
 const MAX_RECORD_BYTES = 65_535;
@@ -51,9 +52,7 @@ interface Room {
 
 function secretMatches(expected: string, header: string | undefined): boolean {
   const supplied = header?.replace(/^Bearer\s+/i, '') ?? '';
-  const left = Buffer.from(expected);
-  const right = Buffer.from(supplied);
-  return left.length === right.length && timingSafeEqual(left, right);
+  return constantTimeEqual(expected, supplied);
 }
 
 async function body(request: IncomingMessage): Promise<Record<string, unknown>> {

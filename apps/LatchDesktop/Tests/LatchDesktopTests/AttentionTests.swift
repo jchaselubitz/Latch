@@ -520,7 +520,7 @@ private struct FakeLatch {
             .appendingPathComponent("latch-attention-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let script = directory.appendingPathComponent("latch")
-        try """
+        try FakeCLI.write("""
         #!/bin/sh
         here="$(dirname "$0")"
         echo "$*" >> "$here/calls"
@@ -536,8 +536,7 @@ private struct FakeLatch {
             fi ;;
           *) exit 1 ;;
         esac
-        """.write(to: script, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        """, to: script)
 
         let rows = ids.map { id in
             "{\"id\":\"\(id)\",\"name\":\"\(id)\",\"state\":\"running\",\"cwd\":\"/tmp\",\"command_label\":\"zsh\",\"created_at\":\"2026-12-14T11:00:00Z\"}"

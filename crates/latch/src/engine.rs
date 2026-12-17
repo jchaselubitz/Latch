@@ -7,7 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, bail, Context, Result};
 
@@ -622,29 +622,8 @@ fn signal_name(signal: i32) -> String {
         _ => format!("SIG{signal}"),
     }
 }
-fn now_rfc3339() -> String {
-    format_rfc3339(SystemTime::now())
-}
 pub fn format_rfc3339(time: SystemTime) -> String {
-    let secs = time
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    unsafe {
-        let mut utc = std::mem::zeroed::<libc::tm>();
-        if libc::gmtime_r(&secs, &mut utc).is_null() {
-            return "1970-01-01T00:00:00Z".to_owned();
-        }
-        format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-            utc.tm_year + 1900,
-            utc.tm_mon + 1,
-            utc.tm_mday,
-            utc.tm_hour,
-            utc.tm_min,
-            utc.tm_sec
-        )
-    }
+    crate::time::format_system_time(time)
 }
 
 #[cfg(test)]

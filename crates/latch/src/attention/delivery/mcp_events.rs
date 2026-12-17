@@ -222,7 +222,7 @@ pub async fn verify(
     subscription_id: &str,
     now_ms: u64,
 ) -> Result<(), VerifyError> {
-    let challenge = super::random_bytes(24)
+    let challenge = crate::util::random_bytes(24)
         .map(|bytes| BASE64.encode(bytes))
         .map_err(|_| {
             VerifyError::Send(SendFailure {
@@ -230,9 +230,7 @@ pub async fn verify(
                 reason: "no randomness".to_owned(),
             })
         })?;
-    let nonce = super::random_bytes(8)
-        .map(|bytes| crate::hex::encode(&bytes))
-        .unwrap_or_default();
+    let nonce = crate::util::random_hex(8).unwrap_or_default();
     let outgoing = Outgoing {
         id: format!("msg_verification_{nonce}"),
         timestamp: now_ms / 1000,
@@ -253,13 +251,7 @@ pub async fn verify(
                 .map(str::to_owned)
         })
         .unwrap_or_default();
-    let same = echoed.len() == challenge.len()
-        && echoed
-            .bytes()
-            .zip(challenge.bytes())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0;
-    if same {
+    if crate::util::constant_time_eq(echoed.as_bytes(), challenge.as_bytes()) {
         Ok(())
     } else {
         Err(VerifyError::NotEchoed)

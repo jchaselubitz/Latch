@@ -8,14 +8,7 @@ final class TerminalGatewayTests: XCTestCase {
     override func setUp() { StubProtocol.reset() }
 
     private func capabilities(terminal: Bool) -> String {
-        """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"terminal":\(terminal),"conversation":true},
-         "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-         "operationRetentionSeconds":600}
-        """
+        gatewayCapabilitiesJSON(endpoints: #""sessions":true,"terminal":\#(terminal),"conversation":true"#)
     }
 
     func testTheGridTravelsOnTheUpgradeURLRatherThanAHandshakeFrame() async throws {

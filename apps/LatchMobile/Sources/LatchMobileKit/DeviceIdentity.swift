@@ -110,8 +110,7 @@ public struct KeychainDeviceIdentityStore: DeviceIdentityStoring {
         var wrappingEphemeralPublicKey: Data?
     }
 
-    private let service: String
-    private let account: String
+    private let item: KeychainItem
     private let enclave: SecureEnclaveWrapping
 
     public init(
@@ -122,17 +121,8 @@ public struct KeychainDeviceIdentityStore: DeviceIdentityStoring {
     }
 
     init(service: String, account: String, enclave: SecureEnclaveWrapping) {
-        self.service = service
-        self.account = account
+        self.item = KeychainItem(service: service, account: account)
         self.enclave = enclave
-    }
-
-    private var query: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
     }
 
     public func load() throws -> DeviceIdentity? {
@@ -228,22 +218,11 @@ public struct KeychainDeviceIdentityStore: DeviceIdentityStoring {
     }
 
     public func destroy() throws {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw DeviceIdentityError.keychain(status: status, operation: "remove")
-        }
+        try item.delete()
     }
 
     private func read() throws -> StoredIdentity? {
-        var request = query
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else {
-            throw DeviceIdentityError.keychain(status: status, operation: "read")
-        }
+        guard let data = try item.readData() else { return nil }
         do {
             return try JSONDecoder().decode(StoredIdentity.self, from: data)
         } catch {
@@ -252,17 +231,10 @@ public struct KeychainDeviceIdentityStore: DeviceIdentityStoring {
     }
 
     private func write(_ stored: StoredIdentity) throws {
-        let data = try JSONEncoder().encode(stored)
-        SecItemDelete(query as CFDictionary)
-        var request = query
-        request[kSecValueData as String] = data
         // The identity is worthless on another phone and must not sync: it is
-        // one half of a pairing the Mac pinned to this hardware.
-        request[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(request as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw DeviceIdentityError.keychain(status: status, operation: "save")
-        }
+        // one half of a pairing the Mac pinned to this hardware. `KeychainItem`
+        // stores it this-device-only.
+        try item.write(JSONEncoder().encode(stored))
     }
 }
 

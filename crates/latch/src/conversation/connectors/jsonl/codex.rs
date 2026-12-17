@@ -731,11 +731,8 @@ fn file_changes(
             diff_summary.push_str(&sanitized);
         }
         if diff_summary.len() > MAX_DIFF_BYTES {
-            let mut end = MAX_DIFF_BYTES - '…'.len_utf8();
-            while !diff_summary.is_char_boundary(end) {
-                end -= 1;
-            }
-            diff_summary.truncate(end);
+            let end = MAX_DIFF_BYTES - '…'.len_utf8();
+            diff_summary.truncate(crate::util::floor_char_boundary(&diff_summary, end));
             diff_summary.push('…');
         }
         activity(

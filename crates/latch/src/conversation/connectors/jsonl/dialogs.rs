@@ -51,10 +51,6 @@ fn option(id: &str, label: &str, requires_text: bool) -> RequestOption {
     }
 }
 
-fn bounded(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}
-
 /// What a `permission.open` bridge record adds to a permission: the plan of
 /// an ExitPlanMode and the options the bridge's own hook can carry out.
 pub(super) fn apply_permission_extras(
@@ -69,13 +65,13 @@ pub(super) fn apply_permission_extras(
         if let Some(plan) = string(object, "plan").filter(|plan| !plan.is_empty()) {
             metadata.details.insert(
                 "planMarkdown".into(),
-                Value::String(bounded(&plan, MAX_PLAN_CHARS)),
+                Value::String(bounded_chars(&plan, MAX_PLAN_CHARS)),
             );
         }
         if let Some(path) = string(object, "plan_path").filter(|path| !path.is_empty()) {
             metadata
                 .details
-                .insert("planPath".into(), Value::String(bounded(&path, 1024)));
+                .insert("planPath".into(), Value::String(bounded_chars(&path, 1024)));
         }
         *prompt = "Approve this plan?".to_owned();
     }
@@ -90,7 +86,7 @@ pub(super) fn apply_permission_extras(
             (is_hook_option(id) && !label.is_empty()).then(|| {
                 option(
                     id,
-                    &bounded(label, 256),
+                    &bounded_chars(label, 256),
                     entry
                         .get("requires_text")
                         .and_then(Value::as_bool)
@@ -132,7 +128,7 @@ pub(super) fn terminal_request_from_bridge(
         if !apps.is_empty() {
             details.insert(
                 "appName".into(),
-                Value::String(bounded(&apps.join(", "), 256)),
+                Value::String(bounded_chars(&apps.join(", "), 256)),
             );
         }
     }
@@ -218,7 +214,10 @@ impl JsonlConnector {
         let message = string(object, "message").unwrap_or_default();
         let mut details = serde_json::Map::new();
         details.insert("server".into(), Value::String(sanitize_part(&server, 256)));
-        details.insert("message".into(), Value::String(bounded(&message, 4096)));
+        details.insert(
+            "message".into(),
+            Value::String(bounded_chars(&message, 4096)),
+        );
         let options = if is_url {
             if let Some(url) = string(object, "url").filter(|url| url.len() <= 2048) {
                 details.insert("url".into(), Value::String(url.clone()));
@@ -227,7 +226,7 @@ impl JsonlConnector {
                     .nth(1)
                     .and_then(|rest| rest.split('/').next())
                 {
-                    details.insert("origin".into(), Value::String(bounded(host, 1024)));
+                    details.insert("origin".into(), Value::String(bounded_chars(host, 1024)));
                 }
             }
             vec![
@@ -254,7 +253,7 @@ impl JsonlConnector {
             prompt: if message.is_empty() {
                 format!("{server} is asking for input.")
             } else {
-                bounded(&message, 4096)
+                bounded_chars(&message, 4096)
             },
             choices: Vec::new(),
             questions: Vec::new(),
@@ -458,7 +457,7 @@ impl JsonlConnector {
         command.insert("tool_use_id".into(), Value::from(request.id.clone()));
         command.insert("option".into(), Value::from(offered.id.clone()));
         if let Some(text) = text.filter(|_| offered.requires_text) {
-            command.insert("text".into(), Value::from(bounded(text, 4096)));
+            command.insert("text".into(), Value::from(bounded_chars(text, 4096)));
         }
         Ok(Some(
             match self.ask_bridge("answer_permission", command, deadline)? {

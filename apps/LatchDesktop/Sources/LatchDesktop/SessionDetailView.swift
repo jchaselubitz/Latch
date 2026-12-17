@@ -177,10 +177,7 @@ struct SessionDetailView: View {
 
     /// CLI timestamps are RFC 3339; anything unparseable is shown as sent.
     static func displayTime(_ timestamp: String) -> String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = parser.date(from: timestamp)
-            ?? ISO8601DateFormatter().date(from: timestamp) else { return timestamp }
+        guard let date = AttentionText.date(timestamp) else { return timestamp }
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .short

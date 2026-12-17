@@ -253,10 +253,11 @@ pub(super) async fn set_completion_alerts(
 ) -> Result<Response, ApiError> {
     let service = service(&state)?;
     let request: CompletionAlertsRequest = body(&bytes)?;
-    let stored = tokio::task::spawn_blocking(move || service.set_completion_alerts(request.enabled))
-        .await
-        .map_err(|_| super::internal("set completion alerts"))?
-        .map_err(refusal)?;
+    let stored =
+        tokio::task::spawn_blocking(move || service.set_completion_alerts(request.enabled))
+            .await
+            .map_err(|_| super::internal("set completion alerts"))?
+            .map_err(refusal)?;
     Ok(Json(stored).into_response())
 }
 

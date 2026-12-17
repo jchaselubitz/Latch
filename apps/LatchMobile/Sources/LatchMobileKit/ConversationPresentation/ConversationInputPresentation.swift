@@ -36,48 +36,6 @@ public struct ConversationRequestAnswerPresentation: Equatable, Sendable {
         case .notSent: self.init(choice: attempt.choice, outcome: .notSent(reason))
         }
     }
-
-    /// Whether the choices are offered again. An answer on its way or already
-    /// applied is offered once; any other outcome takes a new explicit choice.
-    public var allowsAnotherAnswer: Bool {
-        switch outcome {
-        case .submitting, .submitted: false
-        case .refused, .uncertain, .notSent: true
-        }
-    }
-
-    /// Whether a settled request row still has something to say about this
-    /// answer. One that went through is already told by the row's outcome.
-    public var explainsSettledRequest: Bool {
-        switch outcome {
-        case .submitting, .submitted: false
-        case .refused, .uncertain, .notSent: true
-        }
-    }
-
-    public var title: String {
-        switch outcome {
-        case .submitting: "Sending “\(choice)”…"
-        case .submitted: "Sent “\(choice)”"
-        case .refused: "“\(choice)” was not applied"
-        case .uncertain: "“\(choice)” may have been applied"
-        case .notSent: "“\(choice)” was not sent"
-        }
-    }
-
-    public var detail: String? {
-        switch outcome {
-        case .submitting: nil
-        case .submitted: "Waiting for the agent to take the answer."
-        case .refused(let reason): Self.join(reason, "Choose again if the request is still open.")
-        case .uncertain(let reason): Self.join(reason, "Check the transcript before answering again.")
-        case .notSent(let reason): Self.join(reason, "Choose again once connected.")
-        }
-    }
-
-    private static func join(_ reason: String, _ advice: String) -> String {
-        reason.isEmpty ? advice : reason + " " + advice
-    }
 }
 
 /// Why the composer cannot send right now, as a state rather than an error.
@@ -234,15 +192,6 @@ public struct ConversationOperationPresentation: Identifiable, Equatable, Sendab
     public static func rows(for operations: [ConversationOperation]) -> [ConversationOperationPresentation] {
         operations.compactMap(ConversationOperationPresentation.init(operation:))
     }
-
-    public func label(for action: Action) -> String {
-        switch action {
-        case .edit: "Edit"
-        // Past an uncertain outcome, the label says a second copy may arrive.
-        case .sendAgain: kind == .refused ? "Send again" : "Send as new message"
-        case .dismiss: "Dismiss"
-        }
-    }
 }
 
 /// Host reasons arrive as lower-case fragments ("agent is working"); shown
@@ -253,35 +202,5 @@ public enum ConversationSentence {
         guard let first = trimmed.first else { return trimmed }
         let capitalized = first.uppercased() + trimmed.dropFirst()
         return ".!?…".contains(capitalized.last!) ? capitalized : capitalized + "."
-    }
-}
-
-/// Local edits for a structured question form. Selection order follows the
-/// offered options so multi-select answers are stable across taps.
-public struct ConversationQuestionDraft: Equatable, Sendable {
-    public private(set) var selected: [String: Set<String>] = [:]
-    public private(set) var text: [String: String] = [:]
-
-    public init() {}
-
-    public mutating func toggle(_ option: String, for question: RequestQuestion) {
-        var values = selected[question.question, default: []]
-        if values.contains(option) { values.remove(option) }
-        else if question.multiSelect { values.insert(option) }
-        else { values = [option]; text[question.question] = "" }
-        selected[question.question] = values
-    }
-
-    public mutating func setText(_ value: String, for question: RequestQuestion) {
-        text[question.question] = value
-        if !question.multiSelect && !value.isEmpty { selected[question.question] = [] }
-    }
-
-    public func answers(for questions: [RequestQuestion]) -> [String: String] {
-        questions.reduce(into: [:]) { result, question in
-            let labels = question.options.map(\.label).filter { selected[question.question, default: []].contains($0) }
-            let custom = text[question.question, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
-            result[question.question] = (labels + (custom.isEmpty ? [] : [custom])).joined(separator: ", ")
-        }
     }
 }

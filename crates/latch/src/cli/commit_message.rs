@@ -16,8 +16,8 @@ use crate::session::paths::LatchHome;
 pub const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 /// The same default model, addressed through OpenRouter.
 pub const DEFAULT_OPENROUTER_MODEL: &str = "google/gemini-3.5-flash-lite";
-#[cfg(target_os = "macos")]
-const ACCOUNT: &str = "api-key";
+/// Keychain account every provider's API key is stored under.
+pub(crate) const ACCOUNT: &str = "api-key";
 /// Legacy location of the Gemini model; kept so existing setups keep working.
 const GEMINI_MODEL_FILE: &str = "commit-message-model";
 /// Non-secret provider choice and OpenRouter model/routing preferences.
@@ -71,8 +71,8 @@ impl Provider {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn keychain_service(self) -> &'static str {
+    /// Keychain service holding this provider's API key.
+    pub(crate) fn keychain_service(self) -> &'static str {
         match self {
             Provider::Gemini => "dev.cooperativ.latch.commit-message.gemini",
             Provider::OpenRouter => "dev.cooperativ.latch.commit-message.openrouter",
@@ -551,21 +551,12 @@ fn status(home: &LatchHome, state: &str) -> serde_json::Value {
 }
 
 fn write_file(path: &Path, contents: &str) -> anyhow::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| -> anyhow::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)?;
-        Ok(())
-    })();
-    let _ = std::fs::remove_file(temporary);
-    result.context("cannot save commit-message configuration")
+    crate::fsio::write_private_atomic_with(
+        path,
+        contents.as_bytes(),
+        crate::fsio::WriteOptions::no_dir_sync(),
+    )
+    .context("cannot save commit-message configuration")
 }
 
 fn read_key(stdin: bool, provider: Provider) -> anyhow::Result<Zeroizing<String>> {

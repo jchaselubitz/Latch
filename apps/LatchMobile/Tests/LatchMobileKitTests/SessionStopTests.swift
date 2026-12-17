@@ -57,7 +57,7 @@ final class SessionStopTests: XCTestCase {
 
     func testAStopEndsTheSessionAndRereadsTheListAsExited() async throws {
         let model = makeModel()
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         await model.refreshSessions()
         XCTAssertEqual(model.sessions.first?.state, "running")
         StubProtocol.stub(path: "/v2/sessions", body: Self.list(state: "exited"))
@@ -81,7 +81,7 @@ final class SessionStopTests: XCTestCase {
     /// button that does nothing.
     func testAGrantDowngradeKeepsTheControlVisibleAndCarriesAnExplanation() async throws {
         let model = makeModel()
-        let control = pairedRecord(permission: .control)
+        let control = PairedDeviceRecord.test(permission: .control)
         await model.connectPairedDevice(control)
 
         XCTAssertTrue(model.advertisesSessionStop)
@@ -99,7 +99,7 @@ final class SessionStopTests: XCTestCase {
     /// refusal is local: nothing is sent for the Mac to reject.
     func testAPhoneWithoutControlNeverSendsAStop() async throws {
         let model = makeModel()
-        await model.connectPairedDevice(pairedRecord(permission: .interact))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .interact))
         await model.refreshSessions()
         let session = try XCTUnwrap(model.sessions.first)
         let requestsBefore = StubProtocol.requests.count
@@ -116,7 +116,7 @@ final class SessionStopTests: XCTestCase {
     func testAPreFeatureGatewayAdvertisesNoStopAndOffersNoExplanation() async {
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities(stop: false))
         let model = makeModel()
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
 
         XCTAssertFalse(model.advertisesSessionStop)
         XCTAssertFalse(model.canStopSessions)
@@ -128,7 +128,7 @@ final class SessionStopTests: XCTestCase {
     /// the stop may have landed even though the answer did not come back.
     func testAFailedStopClearsTheInFlightMarkAndStillRereadsTheList() async throws {
         let model = makeModel()
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         await model.refreshSessions()
         StubProtocol.stub(
             method: "POST",
@@ -158,7 +158,7 @@ final class SessionStopTests: XCTestCase {
           "agent":"claude","canResume":true,"reason":null}]}
         """)
         let model = makeModel()
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         await model.refreshSessions()
         XCTAssertTrue(model.sessions.isEmpty)
         let stopped = try XCTUnwrap(model.sessionBrowserSessions.first)
@@ -186,7 +186,7 @@ final class SessionStopTests: XCTestCase {
     func testADeviceWithoutControlDoesNotRequestTheSavedChatList() async {
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities(savedChats: true))
         let model = makeModel()
-        await model.connectPairedDevice(pairedRecord(permission: .interact))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .interact))
         await model.refreshSessions()
 
         XCTAssertFalse(StubProtocol.requests.contains { $0.path == "/v2/saved-chats" })
@@ -252,7 +252,7 @@ final class SessionStopTests: XCTestCase {
     }
 
     private func connectAndWaitForSessions(_ model: AppModel) async throws {
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
         for _ in 0..<100 {
             if model.recentStages.contains(where: { $0.stage == .sessionList }) { return }
             try await Task.sleep(for: .milliseconds(10))
@@ -261,48 +261,16 @@ final class SessionStopTests: XCTestCase {
     }
 
     private func makeModel(loadsSavedChatCatalog: Bool = true) -> AppModel {
-        let model = AppModel(
-            pairedGatewayFactory: { _ in
-                LatchGateway(
-                    link: try GatewayLink(address: "https://mac.local:8787", token: "token"),
-                    session: StubProtocol.session()
-                )
-            },
-            newSessionFolderStore: MemoryNewSessionFolderStore(),
-            terminalUnlock: TerminalUnlock(authenticator: StubDeviceOwnerAuthenticator(), grace: 600),
-            loadsSavedChatCatalog: loadsSavedChatCatalog
-        )
+        let model = makePairedModel(loadsSavedChatCatalog: loadsSavedChatCatalog)
         addTeardownBlock { await model.unlink() }
         return model
     }
 
-    private func pairedRecord(permission: DevicePermission) -> PairedDeviceRecord {
-        PairedDeviceRecord(
-            deviceId: "phone",
-            name: "Phone",
-            devicePublicKey: String(repeating: "11", count: 32),
-            mac: PairedMac(
-                deviceId: "mac",
-                publicKey: String(repeating: "22", count: 32),
-                name: "Mac"
-            ),
-            permission: permission,
-            comparison: "0123 4567 89ab cdef",
-            controlPlane: URL(string: "https://control.example")!
-        )
-    }
-
     private static func capabilities(stop: Bool = true, savedChats: Bool = false) -> String {
-        """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true,
-          "browseDirectories":true,"createSession":true,"stopSession":\(stop),
-          "savedChats":\(savedChats),"savedChatResume":\(savedChats)},
-         "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-         "operationRetentionSeconds":600}
-        """
+        gatewayCapabilitiesJSON(
+            endpoints: creationEndpoints
+                + #","stopSession":\#(stop),"savedChats":\#(savedChats),"savedChatResume":\#(savedChats)"#
+        )
     }
 
     private static func list(state: String) -> String {

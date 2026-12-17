@@ -290,7 +290,7 @@ final class ForwardingCredentialTests: XCTestCase {
     func testTheRemoteAccessSwitchMintsAndDeletes() async throws {
         let enabled = home.appendingPathComponent("enabled")
         let script = home.appendingPathComponent("latch")
-        try Data("""
+        try FakeCLI.write("""
         #!/bin/sh
         case "$1 $2" in
           "remote-access enable") touch '\(enabled.path)' ;;
@@ -303,8 +303,7 @@ final class ForwardingCredentialTests: XCTestCase {
           *) exit 1 ;;
         esac
 
-        """.utf8).write(to: script)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        """, to: script)
 
         let controlPlane = try host(allowed: false)
         let controller = RemoteAccessController(

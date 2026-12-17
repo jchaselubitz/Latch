@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import LatchUninstallCore
 
 // Latch Desktop is distributed as a notarized ZIP on the same GitHub release
 // as the CLI, so updating it means replacing one app bundle with another one
@@ -339,7 +340,7 @@ enum UpdateInstaller {
     /// Info.plist declares. Both are compiled in: the signature says who
     /// built a bundle, not that it is this app.
     static let bundleName = "Latch.app"
-    static let bundleIdentifier = "co.cooperativ.latch.desktop"
+    static let bundleIdentifier = DesktopUninstall.preferenceDomain
 
     /// `Latch.app` at the top level of an expanded archive, refused unless it
     /// declares the Latch bundle identifier. Anything else the same team

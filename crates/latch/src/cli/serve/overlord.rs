@@ -145,15 +145,6 @@ fn origin(url: &str) -> Option<String> {
     (origin.len() <= 512).then_some(origin)
 }
 
-/// The Overlord connector key `ovld agent-setup` records for each agent
-/// Latch launches.
-fn connector_key(agent: SessionAgent) -> &'static str {
-    match agent {
-        SessionAgent::Claude => "claude",
-        SessionAgent::Codex => "codex",
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectorInstall {
@@ -162,8 +153,11 @@ struct ConnectorInstall {
 
 /// Whether the connector's install record exists and still names a
 /// directory: the same evidence `ovld doctor` reports as installed.
+///
+/// `ovld agent-setup` keys each connector record by the agent's harness
+/// marker.
 fn connector_installed(connectors: &Path, agent: SessionAgent) -> bool {
-    let record = connectors.join(format!("{}.json", connector_key(agent)));
+    let record = connectors.join(format!("{}.json", agent.harness()));
     let Ok(bytes) = std::fs::read(&record) else {
         return false;
     };

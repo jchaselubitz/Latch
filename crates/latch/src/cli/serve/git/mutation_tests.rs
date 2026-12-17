@@ -5,8 +5,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::receipts::{self, Before, Stored};
-use super::tests::{entry, git, home, repository, Fixture};
+use super::receipts::{self, Before};
+use super::tests::{abandoned, code, entry, git, home, id, read, repository, Fixture};
 use super::*;
 use crate::cli::serve::contract::{
     GitMutationKind, GitMutationReceipt, GitPreconditions, GitReceiptState, GitStatusEntry,
@@ -24,14 +24,6 @@ fn workspace() -> Fixture {
         git(&fixture.root, &["config", key, value]);
     }
     fixture
-}
-
-fn id(n: u32) -> String {
-    format!("00000000-0000-4000-8000-{n:012}")
-}
-
-async fn read(fixture: &Fixture) -> GitStatus {
-    status(&home(fixture), fixture.path(), &[]).await.unwrap()
 }
 
 fn target(entry: &GitStatusEntry) -> FileTarget {
@@ -66,20 +58,13 @@ async fn run_as(
     }
 }
 
-async fn run(
+async fn run_settled_now(
     fixture: &Fixture,
     request: u32,
     expected: &GitPreconditions,
     mutation: Mutation,
 ) -> GitMutationReceipt {
     run_as(fixture, Some("phone-a"), request, expected, mutation).await
-}
-
-fn code(receipt: &GitMutationReceipt) -> &str {
-    receipt
-        .outcome
-        .as_ref()
-        .map_or("", |outcome| outcome.code.as_str())
 }
 
 fn stage(files: Vec<FileTarget>) -> Mutation {
@@ -132,7 +117,7 @@ async fn whole_files_stage_and_unstage_including_deletions_and_untracked() {
         target(entry(&before, "doomed.txt", GitChangeArea::Unstaged)),
         target(entry(&before, "notes/", GitChangeArea::Untracked)),
     ];
-    let receipt = run(&fixture, 1, &before.preconditions, stage(files)).await;
+    let receipt = run_settled_now(&fixture, 1, &before.preconditions, stage(files)).await;
     assert_eq!(receipt.state, GitReceiptState::Completed, "{receipt:#?}");
     assert_eq!(code(&receipt), "staged");
     assert_eq!(receipt.operation, GitMutationKind::Stage);
@@ -150,7 +135,7 @@ async fn whole_files_stage_and_unstage_including_deletions_and_untracked() {
         .all(|e| e.area == GitChangeArea::Staged));
 
     let files = after.entries.iter().map(target).collect();
-    let receipt = run(&fixture, 2, &after.preconditions, unstage(files)).await;
+    let receipt = run_settled_now(&fixture, 2, &after.preconditions, unstage(files)).await;
     assert_eq!(receipt.state, GitReceiptState::Completed, "{receipt:#?}");
     let restored = read(&fixture).await;
     assert!(restored
@@ -197,7 +182,7 @@ async fn unusual_names_are_staged_exactly_and_never_as_patterns_or_options() {
             )
         })
         .collect();
-    let receipt = run(&fixture, 1, &before.preconditions, stage(files)).await;
+    let receipt = run_settled_now(&fixture, 1, &before.preconditions, stage(files)).await;
     assert_eq!(receipt.state, GitReceiptState::Completed, "{receipt:#?}");
 
     let after = read(&fixture).await;
@@ -225,7 +210,7 @@ async fn a_non_utf8_name_stages_when_the_filesystem_allows_it() {
     let before = read(&fixture).await;
     let key = status::hex(name);
     let file = before.entries.iter().find(|e| e.path_key == key).unwrap();
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         1,
         &before.preconditions,
@@ -243,7 +228,7 @@ async fn unstaging_a_staged_rename_restores_both_paths() {
     let renamed = entry(&before, "renamed file.md", GitChangeArea::Staged);
     assert_eq!(renamed.orig_path.as_deref(), Some("README.md"));
 
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         1,
         &before.preconditions,
@@ -268,7 +253,7 @@ async fn stage_all_and_unstage_all_cover_what_was_listed() {
     let before = read(&fixture).await;
 
     // Only the Changes section: the untracked file stays untracked.
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         1,
         &before.preconditions,
@@ -283,7 +268,7 @@ async fn stage_all_and_unstage_all_cover_what_was_listed() {
     entry(&middle, "README.md", GitChangeArea::Staged);
     entry(&middle, "new.txt", GitChangeArea::Untracked);
 
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         2,
         &middle.preconditions,
@@ -297,7 +282,7 @@ async fn stage_all_and_unstage_all_cover_what_was_listed() {
     let staged = read(&fixture).await;
     assert_eq!(staged.entries.len(), 2);
 
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         3,
         &staged.preconditions,
@@ -321,7 +306,7 @@ async fn unstaging_on_an_unborn_branch_keeps_the_file() {
     let before = read(&fixture).await;
     assert_eq!(before.preconditions.head, None);
     let staged = entry(&before, "README.md", GitChangeArea::Staged);
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         1,
         &before.preconditions,
@@ -345,7 +330,7 @@ async fn a_file_edited_after_review_is_not_staged() {
     // An agent writes again: same porcelain record, different file.
     fs::write(fixture.root.join("README.md"), "rewritten by an agent\n").unwrap();
 
-    let receipt = run(&fixture, 1, &before.preconditions, stage(vec![file])).await;
+    let receipt = run_settled_now(&fixture, 1, &before.preconditions, stage(vec![file])).await;
     assert_eq!(receipt.state, GitReceiptState::Rejected);
     assert_eq!(code(&receipt), "refresh_required");
     let after = read(&fixture).await;
@@ -361,7 +346,7 @@ async fn stage_all_refuses_when_anything_new_appeared() {
     fs::write(fixture.root.join("seen.txt"), "seen\n").unwrap();
     let before = read(&fixture).await;
     fs::write(fixture.root.join("unseen.txt"), "unseen\n").unwrap();
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         1,
         &before.preconditions,
@@ -398,7 +383,7 @@ async fn a_partially_fingerprinted_untracked_folder_cannot_be_staged() {
             },
         ),
     ] {
-        let result = run(&fixture, request, &before.preconditions, mutation).await;
+        let result = run_settled_now(&fixture, request, &before.preconditions, mutation).await;
         assert_eq!(code(&result), "too_many_changes", "{result:?}");
     }
     assert!(git(&fixture.root, &["diff", "--cached", "--name-only"]).is_empty());
@@ -414,7 +399,7 @@ async fn a_commit_cannot_include_files_omitted_from_the_phone_review() {
     let before = read(&fixture).await;
     assert!(before.entries_truncated);
     let old_head = head(&fixture);
-    let result = run(
+    let result = run_settled_now(
         &fixture,
         2003,
         &before.preconditions,
@@ -436,7 +421,7 @@ async fn an_external_commit_or_branch_switch_makes_every_action_stale() {
         &["commit", "-q", "--allow-empty", "-m", "from a terminal"],
     );
 
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         1,
         &before.preconditions,
@@ -447,7 +432,7 @@ async fn an_external_commit_or_branch_switch_makes_every_action_stale() {
 
     let fresh = read(&fixture).await;
     git(&fixture.root, &["switch", "-q", "-c", "elsewhere"]);
-    let receipt = run(&fixture, 2, &fresh.preconditions, stage(vec![file])).await;
+    let receipt = run_settled_now(&fixture, 2, &fresh.preconditions, stage(vec![file])).await;
     assert_eq!(code(&receipt), "refresh_required");
 }
 
@@ -462,7 +447,7 @@ async fn a_commit_contains_exactly_the_reviewed_index_and_leaves_other_work() {
     let parent = head(&fixture);
     let before = read(&fixture).await;
 
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         1,
         &before.preconditions,
@@ -507,7 +492,7 @@ async fn a_commit_refuses_an_index_that_changed_after_review() {
     // Another terminal stages more before the phone's commit runs.
     git(&fixture.root, &["add", "b.txt"]);
 
-    let receipt = run(&fixture, 1, &before.preconditions, commit("Only a")).await;
+    let receipt = run_settled_now(&fixture, 1, &before.preconditions, commit("Only a")).await;
     assert_eq!(receipt.state, GitReceiptState::Rejected);
     assert_eq!(code(&receipt), "refresh_required");
     assert_eq!(head(&fixture), parent);
@@ -517,7 +502,7 @@ async fn a_commit_refuses_an_index_that_changed_after_review() {
     let reviewed = read(&fixture).await;
     fs::write(fixture.root.join("a.txt"), "a, edited\n").unwrap();
     git(&fixture.root, &["add", "a.txt"]);
-    let receipt = run(&fixture, 2, &reviewed.preconditions, commit("Only a")).await;
+    let receipt = run_settled_now(&fixture, 2, &reviewed.preconditions, commit("Only a")).await;
     assert_eq!(code(&receipt), "refresh_required");
     assert_eq!(head(&fixture), parent);
 }
@@ -526,7 +511,7 @@ async fn a_commit_refuses_an_index_that_changed_after_review() {
 async fn nothing_staged_is_gits_refusal_not_a_success() {
     let fixture = workspace();
     let before = read(&fixture).await;
-    let receipt = run(&fixture, 1, &before.preconditions, commit("Empty")).await;
+    let receipt = run_settled_now(&fixture, 1, &before.preconditions, commit("Empty")).await;
     assert_eq!(receipt.state, GitReceiptState::Rejected);
     assert_eq!(code(&receipt), "nothing_to_commit");
 }
@@ -542,7 +527,7 @@ async fn missing_identity_failed_signing_and_hooks_are_reported_as_refusals() {
     git(&fixture.root, &["config", "--unset", "user.email"]);
     git(&fixture.root, &["config", "user.useConfigOnly", "true"]);
     let before = read(&fixture).await;
-    let receipt = run(&fixture, 1, &before.preconditions, commit("No identity")).await;
+    let receipt = run_settled_now(&fixture, 1, &before.preconditions, commit("No identity")).await;
     assert_eq!(receipt.state, GitReceiptState::Rejected, "{receipt:#?}");
     assert_eq!(code(&receipt), "identity_missing");
     assert!(receipt.outcome.unwrap().git_output.is_some());
@@ -555,7 +540,7 @@ async fn missing_identity_failed_signing_and_hooks_are_reported_as_refusals() {
     );
     git(&fixture.root, &["config", "commit.gpgsign", "true"]);
     git(&fixture.root, &["config", "gpg.program", "/usr/bin/false"]);
-    let receipt = run(&fixture, 2, &before.preconditions, commit("Unsigned")).await;
+    let receipt = run_settled_now(&fixture, 2, &before.preconditions, commit("Unsigned")).await;
     assert_eq!(code(&receipt), "signing_failed", "{receipt:#?}");
     assert_eq!(head(&fixture), parent);
 
@@ -565,7 +550,7 @@ async fn missing_identity_failed_signing_and_hooks_are_reported_as_refusals() {
         "pre-commit",
         "#!/bin/sh\necho 'lint: 3 problems' >&2\nexit 1\n",
     );
-    let receipt = run(&fixture, 3, &before.preconditions, commit("Hooked")).await;
+    let receipt = run_settled_now(&fixture, 3, &before.preconditions, commit("Hooked")).await;
     assert_eq!(code(&receipt), "hook_failed", "{receipt:#?}");
     let output = receipt.outcome.unwrap().git_output.unwrap();
     assert!(output.contains("lint: 3 problems"), "{output}");
@@ -577,7 +562,7 @@ async fn missing_identity_failed_signing_and_hooks_are_reported_as_refusals() {
         "pre-commit",
         "#!/bin/sh\ntouch hook-ran\nexit 0\n",
     );
-    let receipt = run(&fixture, 4, &before.preconditions, commit("Hooked")).await;
+    let receipt = run_settled_now(&fixture, 4, &before.preconditions, commit("Hooked")).await;
     assert_eq!(code(&receipt), "committed", "{receipt:#?}");
     assert!(fixture.root.join("hook-ran").exists());
 }
@@ -593,7 +578,7 @@ async fn commit_hooks_cannot_add_unreviewed_files_to_the_commit_or_real_index() 
         let index = git(&fixture.root, &["write-tree"]);
         hook(&fixture, name, "git add -- extra.txt");
         let snapshot = read(&fixture).await;
-        let result = run(
+        let result = run_settled_now(
             &fixture,
             1001,
             &snapshot.preconditions,
@@ -625,7 +610,7 @@ async fn hooks_that_edit_working_files_without_staging_preserve_the_reviewed_com
     git(&fixture.root, &["add", "README.md"]);
     hook(&fixture, "pre-commit", "printf 'hook edit\\n' > README.md");
     let snapshot = read(&fixture).await;
-    let result = run(
+    let result = run_settled_now(
         &fixture,
         1002,
         &snapshot.preconditions,
@@ -652,7 +637,7 @@ async fn a_hung_hook_is_stopped_and_the_commit_reconciled() {
     hook(&fixture, "pre-commit", "#!/bin/sh\nsleep 60\n");
     let before = read(&fixture).await;
     let started = std::time::Instant::now();
-    let receipt = run(&fixture, 1, &before.preconditions, commit("Slow")).await;
+    let receipt = run_settled_now(&fixture, 1, &before.preconditions, commit("Slow")).await;
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
     // Git was stopped before it committed, and the repository proves it.
     assert_eq!(receipt.state, GitReceiptState::Rejected, "{receipt:#?}");
@@ -673,7 +658,7 @@ async fn no_commit_while_a_merge_is_stopped() {
     git(&fixture.root, &["merge", "-q", "side"]);
     let before = read(&fixture).await;
     assert!(before.operation.is_some());
-    let receipt = run(&fixture, 1, &before.preconditions, commit("Conclude")).await;
+    let receipt = run_settled_now(&fixture, 1, &before.preconditions, commit("Conclude")).await;
     assert_eq!(code(&receipt), "operation_in_progress");
     assert!(fixture.root.join(".git/MERGE_HEAD").exists());
 }
@@ -688,11 +673,11 @@ async fn a_repeated_request_id_returns_the_first_receipt_without_running_git_aga
     let before = read(&fixture).await;
     let parent = head(&fixture);
 
-    let first = run(&fixture, 7, &before.preconditions, commit("Once")).await;
+    let first = run_settled_now(&fixture, 7, &before.preconditions, commit("Once")).await;
     assert_eq!(code(&first), "committed");
     let committed = head(&fixture);
     // The phone lost the answer and sends the same request again.
-    let second = run(&fixture, 7, &before.preconditions, commit("Once")).await;
+    let second = run_settled_now(&fixture, 7, &before.preconditions, commit("Once")).await;
     assert_eq!(second, first);
     assert_eq!(head(&fixture), committed);
     assert_eq!(git(&fixture.root, &["rev-parse", "HEAD^"]).trim(), parent);
@@ -813,37 +798,11 @@ async fn concurrent_commits_from_two_phones_run_one_after_the_other() {
     assert_eq!(git(&fixture.root, &["rev-parse", "HEAD^"]).trim(), parent);
 }
 
-/// Writes a receipt the way a gateway that crashed mid-request leaves it.
-fn abandoned(fixture: &Fixture, request: u32, mutation: Mutation, before: Option<Before>) {
-    let mut stored = Stored::new(
-        Some("phone-a".to_owned()),
-        "digest".to_owned(),
-        mutation.clone(),
-        GitMutationReceipt {
-            request_id: id(request),
-            operation: mutation.kind(),
-            root: fixture.path().to_owned(),
-            state: GitReceiptState::Pending,
-            accepted_at: "2026-10-13T00:00:00Z".to_owned(),
-            finished_at: None,
-            outcome: None,
-            started_at: None,
-            progress: None,
-        },
-    );
-    stored.before = before;
-    assert!(matches!(
-        receipts::claim(&home(fixture), &stored).unwrap(),
-        receipts::Claim::Claimed
-    ));
-    receipts::clear_pid(&home(fixture), Some("phone-a"), &id(request));
-}
-
 #[tokio::test]
 async fn old_request_ids_remain_deduplicated_after_more_than_512_new_receipts() {
     let fixture = workspace();
     let expected = read(&fixture).await.preconditions;
-    let first = run(&fixture, 9000, &expected, commit("Nothing staged")).await;
+    let first = run_settled_now(&fixture, 9000, &expected, commit("Nothing staged")).await;
     let home = home(&fixture);
     let template = receipts::load(&home, Some("phone-a"), &id(9000))
         .unwrap()
@@ -859,7 +818,7 @@ async fn old_request_ids_remain_deduplicated_after_more_than_512_new_receipts() 
     // A file staged much later must not be committed by an old retry.
     fs::write(fixture.root.join("later.txt"), "later\n").unwrap();
     git(&fixture.root, &["add", "later.txt"]);
-    let replay = run(&fixture, 9000, &expected, commit("Nothing staged")).await;
+    let replay = run_settled_now(&fixture, 9000, &expected, commit("Nothing staged")).await;
     assert_eq!(replay, first);
     assert!(receipts::load(&home, Some("phone-a"), &id(9000))
         .unwrap()
@@ -1061,7 +1020,7 @@ async fn a_branch_is_created_at_the_reviewed_commit_and_optionally_switched_to()
         switch,
     };
 
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         1,
         &before.preconditions,
@@ -1075,7 +1034,7 @@ async fn a_branch_is_created_at_the_reviewed_commit_and_optionally_switched_to()
         "main"
     );
 
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         2,
         &before.preconditions,
@@ -1084,7 +1043,7 @@ async fn a_branch_is_created_at_the_reviewed_commit_and_optionally_switched_to()
     .await;
     assert_eq!(code(&receipt), "branch_exists", "{receipt:#?}");
 
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         3,
         &before.preconditions,
@@ -1093,7 +1052,7 @@ async fn a_branch_is_created_at_the_reviewed_commit_and_optionally_switched_to()
     .await;
     assert_eq!(code(&receipt), "invalid_branch_name");
 
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         4,
         &before.preconditions,
@@ -1113,7 +1072,7 @@ async fn a_branch_is_created_at_the_reviewed_commit_and_optionally_switched_to()
         &["commit", "-q", "--allow-empty", "-m", "moved"],
     );
     let moved = read(&fixture).await;
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         5,
         &moved.preconditions,
@@ -1121,7 +1080,7 @@ async fn a_branch_is_created_at_the_reviewed_commit_and_optionally_switched_to()
     )
     .await;
     assert_eq!(code(&receipt), "refresh_required");
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         6,
         &fresh.preconditions,
@@ -1149,7 +1108,7 @@ async fn a_switch_that_would_overwrite_work_returns_gits_refusal_and_keeps_the_w
         name: "other".to_owned(),
         oid: other.oid.clone(),
     };
-    let receipt = run(&fixture, 1, &list.preconditions, switch.clone()).await;
+    let receipt = run_settled_now(&fixture, 1, &list.preconditions, switch.clone()).await;
     assert_eq!(receipt.state, GitReceiptState::Rejected);
     let outcome = receipt.outcome.unwrap();
     assert_eq!(outcome.code, "would_overwrite");
@@ -1169,7 +1128,7 @@ async fn a_switch_that_would_overwrite_work_returns_gits_refusal_and_keeps_the_w
     // With the work committed the switch goes through.
     git(&fixture.root, &["commit", "-q", "-am", "keep"]);
     let list = branches(fixture.path()).await.unwrap();
-    let receipt = run(&fixture, 2, &list.preconditions, switch).await;
+    let receipt = run_settled_now(&fixture, 2, &list.preconditions, switch).await;
     assert_eq!(code(&receipt), "switched", "{receipt:#?}");
     assert_eq!(
         git(&fixture.root, &["branch", "--show-current"]).trim(),
@@ -1208,9 +1167,9 @@ async fn switching_refuses_a_moved_missing_or_borrowed_branch() {
     };
 
     let stale = "0".repeat(40);
-    let receipt = run(&fixture, 1, &list.preconditions, switch("target", stale)).await;
+    let receipt = run_settled_now(&fixture, 1, &list.preconditions, switch("target", stale)).await;
     assert_eq!(code(&receipt), "refresh_required");
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         2,
         &list.preconditions,
@@ -1218,7 +1177,7 @@ async fn switching_refuses_a_moved_missing_or_borrowed_branch() {
     )
     .await;
     assert_eq!(code(&receipt), "not_found");
-    let receipt = run(
+    let receipt = run_settled_now(
         &fixture,
         3,
         &list.preconditions,

@@ -12,6 +12,19 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
     text
 }
 
+/// Whether `value` is exactly `len` lowercase hex characters.
+pub(crate) fn is_lower_hex(value: &str, len: usize) -> bool {
+    is_lower_hex_in(value, len..=len)
+}
+
+/// Whether `value` is lowercase hex whose length is within `lengths`.
+pub(crate) fn is_lower_hex_in(value: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
+    lengths.contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 /// Decodes strictly lowercase hex, or `None` for an odd length or any other
 /// character. Uppercase is refused so a value has exactly one spelling.
 pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
@@ -38,6 +51,16 @@ mod tests {
         let bytes: Vec<u8> = (0..=255).collect();
         assert_eq!(decode(&encode(&bytes)), Some(bytes));
         assert_eq!(encode(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+    }
+
+    #[test]
+    fn checks_lowercase_hex_shape() {
+        assert!(is_lower_hex("00ff", 4));
+        assert!(!is_lower_hex("00ff", 2));
+        assert!(!is_lower_hex("00FF", 4));
+        assert!(!is_lower_hex("00fg", 4));
+        assert!(is_lower_hex_in("abc", 2..=4));
+        assert!(!is_lower_hex_in("abcde", 2..=4));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::manifest::{DisplayMetadata, LaunchSpec, SourceInfo, TerminalSize};
+use super::manifest::{AgentKind, DisplayMetadata, LaunchSpec, SourceInfo, TerminalSize};
 use super::paths::{SessionPaths, FILE_MODE};
 
 /// Metadata schema version.
@@ -233,16 +233,16 @@ pub fn sanitize_display(raw: &str) -> String {
 pub fn launch_harness(launch: &LaunchSpec) -> Option<&'static str> {
     launch
         .agent
-        .map(|agent| agent.harness())
         .or_else(|| harness_kind(&launch.argv))
+        .map(AgentKind::harness)
 }
 
-/// Hosted harness Latch recognizes from launch argv.
-pub fn harness_kind(argv: &[String]) -> Option<&'static str> {
+/// Hosted agent Latch recognizes from launch argv's executable basename.
+pub fn harness_kind(argv: &[String]) -> Option<AgentKind> {
     match redact_command(argv).as_str() {
-        "claude" => Some("claude"),
-        "codex" => Some("codex"),
-        "agent" | "cursor-agent" => Some("cursor"),
+        "claude" => Some(AgentKind::Claude),
+        "codex" => Some(AgentKind::Codex),
+        "agent" | "cursor-agent" => Some(AgentKind::Cursor),
         _ => None,
     }
 }

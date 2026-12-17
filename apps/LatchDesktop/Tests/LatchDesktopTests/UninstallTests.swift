@@ -1,7 +1,9 @@
 import Foundation
 import XCTest
 import LatchUninstallCore
+@testable import LatchDesktop
 
+@MainActor
 final class UninstallTests: XCTestCase {
     private var scratch: URL!
 
@@ -19,11 +21,11 @@ final class UninstallTests: XCTestCase {
     func testUsesExactSelectedCLIAndWaitsForDesktopExit() async throws {
         let cli = try fakeCLI { root in
             """
-            printf '%s\\n' "$@" >> \(quote(root.appendingPathComponent("argv").path))
+            printf '%s\\n' "$@" >> \(TerminalLauncher.shellQuote(root.appendingPathComponent("argv").path))
             case " $* " in
               *" --dry-run "*) printf '%s\\n' '\(report(dryRun: true, remote: "unverified"))';;
               *)
-                test -f \(quote(root.appendingPathComponent("desktop-exited").path)) || exit 9
+                test -f \(TerminalLauncher.shellQuote(root.appendingPathComponent("desktop-exited").path)) || exit 9
                 printf '%s\\n' '\(report())'
                 ;;
             esac
@@ -168,12 +170,9 @@ final class UninstallTests: XCTestCase {
 
     private func fakeCLI(_ script: (URL) -> String) throws -> URL {
         let cli = scratch.appendingPathComponent("selected Latch's cli")
-        try ("#!/bin/sh\nset -eu\n" + script(scratch) + "\n").write(to: cli, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        try FakeCLI.write("#!/bin/sh\nset -eu\n" + script(scratch) + "\n", to: cli, mode: 0o700)
         return cli
     }
-
-    private func quote(_ path: String) -> String { "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
     private func report(
         dryRun: Bool = false, keepData: Bool = false, status: String = "complete",

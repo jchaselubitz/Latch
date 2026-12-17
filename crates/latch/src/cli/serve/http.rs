@@ -1,7 +1,6 @@
 //! Protocol-major-2 HTTP and WebSocket gateway.
 
 use std::net::SocketAddr;
-use std::time::SystemTime;
 
 use anyhow::Context;
 use axum::extract::ws::WebSocketUpgrade;
@@ -474,7 +473,7 @@ async fn gateway_capabilities(State(state): State<AppState>) -> Response {
                 overlord::readiness(
                     OverlordPaths::from_env().as_ref(),
                     SESSION_AGENTS,
-                    &crate::engine::format_rfc3339(SystemTime::now()),
+                    &crate::time::now_rfc3339_secs(),
                 )
             })
             .await
@@ -509,7 +508,7 @@ async fn session_report(state: &AppState) -> Result<crate::cli::json::ListReport
         session.agent_phase = state
             .conversation_hub
             .phase(&id)
-            .map(|phase| phase_wire(phase).to_owned());
+            .and_then(|phase| phase_wire(&phase));
     }
     // The most urgent open incident per session, when attention is served.
     if let Some(incidents) = &state.incidents {
@@ -521,15 +520,12 @@ async fn session_report(state: &AppState) -> Result<crate::cli::json::ListReport
     Ok(report)
 }
 
-/// The conversation-state schema's spelling of a phase.
-fn phase_wire(phase: ConversationPhase) -> &'static str {
-    match phase {
-        ConversationPhase::Starting => "starting",
-        ConversationPhase::Idle => "idle",
-        ConversationPhase::Working => "working",
-        ConversationPhase::AwaitingInput => "awaiting_input",
-        ConversationPhase::Exited => "exited",
-        ConversationPhase::Unavailable => "unavailable",
+/// The conversation-state schema's spelling of a phase: the contract enum's
+/// serde name, so the session list and the conversation stream agree.
+fn phase_wire(phase: &ConversationPhase) -> Option<String> {
+    match serde_json::to_value(super::conversation::wire_phase(phase)) {
+        Ok(serde_json::Value::String(spelling)) => Some(spelling),
+        _ => None,
     }
 }
 
@@ -1116,7 +1112,7 @@ async fn preview_session(
             cols: metrics.cols,
             rows: metrics.rows,
             alternate_screen: metrics.alternate_screen,
-            captured_at: crate::engine::format_rfc3339(SystemTime::now()),
+            captured_at: crate::time::now_rfc3339_secs(),
             scrollback_lines,
         })
     })

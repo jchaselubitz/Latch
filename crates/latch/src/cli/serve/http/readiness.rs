@@ -1,7 +1,7 @@
 //! Gateway identity and private readiness document persistence.
 
 use crate::cli::serve::contract::GatewayReadiness;
-use crate::session::paths::{DIR_MODE, FILE_MODE};
+use crate::session::paths::FILE_MODE;
 use anyhow::Context;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -30,12 +30,9 @@ pub(super) fn write_readiness(path: &FsPath, readiness: &GatewayReadiness) -> an
                 );
             }
         } else {
-            fs::create_dir_all(parent).with_context(|| {
+            crate::fsio::ensure_private_dir(parent).with_context(|| {
                 format!("cannot create readiness directory {}", parent.display())
             })?;
-            fs::set_permissions(parent, fs::Permissions::from_mode(DIR_MODE)).with_context(
-                || format!("cannot tighten readiness directory {}", parent.display()),
-            )?;
         }
     }
     let payload = serde_json::to_vec(readiness).context("cannot serialize gateway readiness")?;

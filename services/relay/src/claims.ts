@@ -1,5 +1,12 @@
 import { createPublicKey, verify } from 'node:crypto';
-import { REMOTE_LINK_LIMITS, type AdmissionClaims } from '../../admission-contract.ts';
+import {
+  ADMISSION_AUDIENCE,
+  ADMISSION_TTL_SECONDS,
+  CLAIM_CLOCK_SKEW_SECONDS,
+  LEASE_TTL_SECONDS,
+  REMOTE_LINK_LIMITS,
+  type AdmissionClaims,
+} from '../../admission-contract.ts';
 
 export type { AdmissionRole as RelayRole } from '../../admission-contract.ts';
 export type { AdmissionPurpose as RoomPurpose } from '../../admission-contract.ts';
@@ -37,7 +44,7 @@ function verifiedObject(
     throw new Error('invalid admission signature');
   }
   const claim = object(JSON.parse(text(parts[1]!).toString('utf8')));
-  if (claim.iss !== issuer || claim.aud !== 'latch-relay' || claim.kid !== header.kid) {
+  if (claim.iss !== issuer || claim.aud !== ADMISSION_AUDIENCE || claim.kid !== header.kid) {
     throw new Error('invalid admission issuer');
   }
   return { claim, kid: header.kid };
@@ -51,7 +58,7 @@ function validateCommon(claim: Record<string, unknown>, nowSeconds: number, maxi
     !['enrollment', 'session'].includes(String(claim.purpose)) ||
     !Number.isSafeInteger(claim.generation) || Number(claim.generation) < 1 ||
     !Number.isSafeInteger(claim.nbf) || !Number.isSafeInteger(claim.exp) ||
-    Number(claim.nbf) > nowSeconds + 5 || Number(claim.exp) <= nowSeconds ||
+    Number(claim.nbf) > nowSeconds + CLAIM_CLOCK_SKEW_SECONDS || Number(claim.exp) <= nowSeconds ||
     Number(claim.exp) - Number(claim.nbf) > maximumLifetime
   ) throw new Error('invalid admission claim');
   const limits = object(claim.limits);
@@ -75,7 +82,7 @@ export function verifyAdmissionClaim(
   if (Object.keys(claim).sort().join(',') !== exact.join(',')) {
     throw new Error('unexpected admission fields');
   }
-  validateCommon(claim, nowSeconds, 65);
+  validateCommon(claim, nowSeconds, ADMISSION_TTL_SECONDS + CLAIM_CLOCK_SKEW_SECONDS);
   return claim as unknown as AdmissionClaim;
 }
 
@@ -92,6 +99,6 @@ export function verifyLeaseExtensionClaim(
       !/^[A-Za-z0-9_-]{16,96}$/.test(String(claim.leaseId))) {
     throw new Error('unexpected lease extension fields');
   }
-  validateCommon(claim, nowSeconds, 605);
+  validateCommon(claim, nowSeconds, LEASE_TTL_SECONDS + CLAIM_CLOCK_SKEW_SECONDS);
   return claim as unknown as LeaseExtensionClaim;
 }

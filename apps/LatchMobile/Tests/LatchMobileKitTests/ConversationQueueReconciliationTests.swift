@@ -8,11 +8,6 @@ import XCTest
 /// reconnect asks about what it does not know rather than sending it again.
 @MainActor
 final class ConversationQueueReconciliationTests: XCTestCase {
-    private final class MemoryStorage: ConversationStoreStorage, @unchecked Sendable {
-        func load(sessionID: String) throws -> ConversationStoreCache? { nil }
-        func save(_ cache: ConversationStoreCache, sessionID: String) throws {}
-    }
-
     /// One line per dispatched client message: kind and operation id.
     private var dispatched: [String] = []
 
@@ -44,12 +39,7 @@ final class ConversationQueueReconciliationTests: XCTestCase {
     }
 
     private func store(_ items: [ConversationItem] = [], state: ConversationState) throws -> ConversationStore {
-        let store = ConversationStore(
-            sessionID: "ses_queue",
-            gateway: LatchGateway(link: try GatewayLink(address: "http://127.0.0.1:8787", token: "")),
-            operationRetentionSeconds: 60,
-            storage: MemoryStorage()
-        )
+        let store = try makeTestConversationStore(sessionID: "ses_queue")
         store.dispatchObserver = { [unowned self] message in
             switch message {
             case .sendMessage(_, let id, _): dispatched.append("send:\(id)")

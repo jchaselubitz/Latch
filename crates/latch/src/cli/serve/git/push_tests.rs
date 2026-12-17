@@ -8,11 +8,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::integrate_tests::{
-    abandoned, code, commit_file, configure, fetch_now, id, message, push_upstream, read, rev, run,
-    settled, submit_now, with_remote, Remote,
+    commit_file, configure, fetch_now, push_upstream, rev, run, settled, submit_now, with_remote,
+    Remote,
 };
 use super::receipts::{self, Before};
-use super::tests::{git, home, repository, Fixture};
+use super::tests::{abandoned, code, git, home, id, message, read, repository, Fixture};
 use super::*;
 use crate::cli::serve::contract::{
     GitMutationReceipt, GitPushPreview, GitPushSelectedBy, GitReceiptState,

@@ -33,15 +33,13 @@
 //! without pushing again.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::paths::{LatchHome, DIR_MODE, FILE_MODE};
+use crate::session::paths::{LatchHome, FILE_MODE};
 
 /// A lease not renewed for this long is free. Longer than any single
 /// control-plane request either forwarder makes, so a slow send never loses
@@ -116,9 +114,7 @@ fn open_lock(home: &LatchHome) -> std::io::Result<File> {
     if !home.remote_access_dir().is_dir() {
         return Err(std::io::ErrorKind::NotFound.into());
     }
-    let dir = dir(home);
-    fs::create_dir_all(&dir)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(DIR_MODE))?;
+    crate::fsio::ensure_private_dir(&dir(home))?;
     OpenOptions::new()
         .read(true)
         .write(true)
@@ -129,8 +125,7 @@ fn open_lock(home: &LatchHome) -> std::io::Result<File> {
 }
 
 fn try_lock(file: &File) -> bool {
-    // SAFETY: flock on a descriptor this function's caller owns.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+    crate::session::lifecycle::try_lock(file, libc::LOCK_EX).is_ok()
 }
 
 /// The current lease record, live or not.
@@ -140,17 +135,11 @@ pub fn read(home: &LatchHome) -> Option<LeaseRecord> {
 }
 
 fn write(home: &LatchHome, record: &LeaseRecord) -> std::io::Result<()> {
-    let path = record_path(home);
-    let temporary = dir(home).join(".attention-forwarder.json.tmp");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(&temporary)?;
-    file.write_all(&serde_json::to_vec(record)?)?;
-    file.sync_all()?;
-    fs::rename(&temporary, path)
+    crate::fsio::write_private_atomic_with(
+        &record_path(home),
+        &serde_json::to_vec(record)?,
+        crate::fsio::WriteOptions::no_dir_sync(),
+    )
 }
 
 /// The headless forwarder's request for one pass: granted unless another

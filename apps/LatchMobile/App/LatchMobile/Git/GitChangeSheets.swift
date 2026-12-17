@@ -466,7 +466,7 @@ struct BranchesSheet: View {
                     }
                 } else if let head = model.list?.head, head.detached {
                     Section("Current") {
-                        Label("Detached at \(String((head.oid ?? "").prefix(7)))", systemImage: "smallcircle.filled.circle")
+                        Label("Detached at \(GitPresentation.shortOid(head.oid ?? ""))", systemImage: "smallcircle.filled.circle")
                     }
                 }
                 if model.support.createBranch, let start = model.startPoint {
@@ -501,7 +501,7 @@ struct BranchesSheet: View {
                         }
                     } footer: {
                         if creating {
-                            Text("Starts at \(String(start.oid.prefix(7))). If switching would overwrite local changes, Git refuses and nothing is stashed or discarded.")
+                            Text("Starts at \(GitPresentation.shortOid(start.oid)). If switching would overwrite local changes, Git refuses and nothing is stashed or discarded.")
                         }
                     }
                 }

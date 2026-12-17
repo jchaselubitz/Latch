@@ -6,9 +6,8 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -293,22 +292,13 @@ fn write_store_receipt(
     receipt: &CreationReceipt,
 ) -> anyhow::Result<()> {
     let dir = store.dir(home);
-    std::fs::create_dir_all(&dir)?;
-    std::fs::set_permissions(
-        &dir,
-        std::fs::Permissions::from_mode(crate::session::paths::DIR_MODE),
-    )?;
+    crate::fsio::ensure_private_dir(&dir)?;
     let path = store_receipt_path(store, home, &receipt.request_id);
-    let temporary = dir.join(format!(".{}.tmp", receipt.request_id));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .open(&temporary)?;
-    file.write_all(&serde_json::to_vec(receipt)?)?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, &path)?;
+    crate::fsio::write_private_atomic_with(
+        &path,
+        &serde_json::to_vec(receipt)?,
+        crate::fsio::WriteOptions::no_dir_sync(),
+    )?;
     prune_receipts(&dir);
     Ok(())
 }
@@ -451,7 +441,7 @@ fn create_remote_session_with(
         launch_digest: None,
         status: CreationReceiptStatus::Accepted,
         session_id: None,
-        accepted_at: crate::engine::format_rfc3339(std::time::SystemTime::now()),
+        accepted_at: crate::time::now_rfc3339_secs(),
     };
     write_receipt(&request.home, &receipt).map_err(failed)?;
     saved_chat::register(&request, &cwd).map_err(failed)?;
@@ -532,6 +522,17 @@ fn hosted_agent_kind(agent: SessionAgent) -> AgentKind {
     }
 }
 
+/// The creatable agent whose recorded harness marker is `harness`, the
+/// inverse of [`SessionAgent::harness`]. Hosted agents a phone cannot create
+/// (Cursor) have none.
+pub(crate) fn agent_from_harness(harness: &str) -> Option<SessionAgent> {
+    match AgentKind::from_harness(harness)? {
+        AgentKind::Claude => Some(SessionAgent::Claude),
+        AgentKind::Codex => Some(SessionAgent::Codex),
+        AgentKind::Cursor => None,
+    }
+}
+
 /// Largest orientation, in UTF-8 bytes, a phone may ask an agent to start
 /// with. A few paragraphs: enough for orientation, small enough that the
 /// create body stays far below the paired proxy's initial-request limit.
@@ -596,10 +597,7 @@ fn reasoning_arguments(agent: SessionAgent, effort: &str) -> [String; 2] {
 /// Hex SHA-256 of an orientation, the only form a receipt keeps.
 fn digest_instructions(text: &str) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::hex::encode(&Sha256::digest(text.as_bytes()))
 }
 
 fn failed(error: impl Into<anyhow::Error>) -> RemoteSessionError {
@@ -849,7 +847,7 @@ impl LocalLaunchBinding {
         Self {
             cwd: comparable_directory(&launch.cwd),
             program,
-            digest: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+            digest: crate::hex::encode(&digest),
         }
     }
 }
@@ -968,7 +966,7 @@ fn create_local_session_with(
         launch_digest: Some(binding.digest.clone()),
         status: CreationReceiptStatus::Accepted,
         session_id: None,
-        accepted_at: crate::engine::format_rfc3339(std::time::SystemTime::now()),
+        accepted_at: crate::time::now_rfc3339_secs(),
     };
     write_store_receipt(store, &home, &receipt).map_err(LocalCreateError::Failed)?;
 
@@ -1088,19 +1086,15 @@ impl CreationLock {
             .mode(FILE_MODE)
             .open(&path)
             .with_context(|| format!("cannot open the creation lock {}", path.display()))?;
-        // SAFETY: `file` outlives the lock; the guard unlocks it on drop.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error())
-                .with_context(|| format!("cannot lock {}", path.display()));
-        }
+        crate::session::lifecycle::lock_blocking(&file, libc::LOCK_EX)
+            .with_context(|| format!("cannot lock {}", path.display()))?;
         Ok(Self { file })
     }
 }
 
 impl Drop for CreationLock {
     fn drop(&mut self) {
-        // SAFETY: the descriptor is still open here.
-        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        crate::session::lifecycle::unlock(&self.file);
     }
 }
 
@@ -1583,7 +1577,7 @@ mod tests {
         assert_eq!(launch.login_shell.unwrap().path, login_shell_path());
         assert_eq!(
             crate::session::meta::harness_kind(&launch.argv),
-            Some("claude")
+            Some(AgentKind::Claude)
         );
         assert_eq!(launch.cwd, cwd.canonicalize().unwrap());
         assert_eq!(launch.size, REMOTE_INITIAL_SIZE);

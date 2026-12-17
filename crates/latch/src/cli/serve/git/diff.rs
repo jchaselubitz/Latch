@@ -3,6 +3,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::cli::serve::contract::{GitDiffHunk, GitDiffLine, GitDiffLineKind};
+use crate::cli::serve::paging;
 
 /// Most raw diff output read for one file. A diff longer than this is called
 /// too large to show on a phone rather than read and paged.
@@ -17,6 +18,8 @@ pub(crate) const DIFF_PAGE_BUDGET: usize = 192 * 1024;
 pub(crate) const MAX_LINE_BYTES: usize = 2048;
 
 const MAX_CURSOR_BYTES: usize = 160;
+/// Version prefix of a diff page cursor.
+const CURSOR_PREFIX: &str = "v1";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ParsedDiff {
@@ -206,17 +209,13 @@ pub(super) fn scoped_fingerprint(
 }
 
 pub(crate) fn cursor(fingerprint: &str, index: usize) -> String {
-    format!("v1-{fingerprint}-{index}")
+    paging::cursor(CURSOR_PREFIX, fingerprint, index)
 }
 
 /// The hunk index a cursor resumes at, or `None` when it is stale or forged.
 pub(crate) fn parse_cursor(cursor: &str, fingerprint: &str, hunks: usize) -> Option<usize> {
-    if cursor.len() > MAX_CURSOR_BYTES {
-        return None;
-    }
-    let (observed, index) = cursor.strip_prefix("v1-")?.rsplit_once('-')?;
-    let index = index.parse::<usize>().ok()?;
-    (observed == fingerprint && index > 0 && index < hunks).then_some(index)
+    let index = paging::parse_cursor(cursor, CURSOR_PREFIX, fingerprint, MAX_CURSOR_BYTES)?;
+    (index > 0 && index < hunks).then_some(index)
 }
 
 /// Takes hunks from `start` while they fit the page budget. The first hunk is

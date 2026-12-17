@@ -63,7 +63,6 @@ final class ConversationProjectionTests: XCTestCase {
         let group = try activity(entries[1])
         XCTAssertEqual(group.tools.map(\.id), ["t1", "t2", "t3"])
         XCTAssertNil(group.parentMessageId)
-        XCTAssertEqual(group.summary, "Ran 3 tools")
     }
 
     func testAMessageBetweenParentlessToolsSeparatesTheirGroups() {
@@ -134,29 +133,13 @@ final class ConversationProjectionTests: XCTestCase {
         XCTAssertEqual(entries.count, 2)
         let group = try activity(entries[0])
         XCTAssertEqual(group.tools.map(\.status), [.failed, .succeeded])
-        XCTAssertEqual(group.failedCount, 1)
-        XCTAssertEqual(group.summary, "Ran 2 tools, 1 failed")
-    }
-
-    func testARunningToolNamesTheLiveActivityLine() throws {
-        let result = project([
-            user("u1", 1),
-            tool("t1", 2, name: "Read", status: "succeeded"),
-            tool("t2", 3, name: "Bash", status: "running"),
-        ])
-
-        let group = try activity(result.turns[0].entries[0])
-        XCTAssertTrue(group.isRunning)
-        XCTAssertEqual(group.runningTool?.id, "t2")
-        XCTAssertEqual(group.summary, "Running Bash")
     }
 
     func testAnUnknownToolStatusIsSettledNotRunning() throws {
         let group = try activity(project([tool("t1", 1, status: "cancelled")]).turns[0].entries[0])
 
         XCTAssertEqual(group.tools[0].status, .other("cancelled"))
-        XCTAssertFalse(group.isRunning)
-        XCTAssertEqual(group.summary, "Ran 1 tool")
+        XCTAssertFalse(group.tools[0].status.isRunning)
     }
 
     // MARK: Requests
@@ -216,22 +199,6 @@ final class ConversationProjectionTests: XCTestCase {
 
         XCTAssertEqual(result.turns[0].entries[1], .unrecognized(id: "x", type: "image"))
         XCTAssertEqual(result.turns[0].entries.map(\.id), ["t1", "x", "t2"])
-    }
-
-    // MARK: Scroll targets
-
-    func testRowIDMapsAToolToItsGroupAndOtherItemsToThemselves() {
-        let result = project([
-            user("u1", 1),
-            assistant("a1", 2),
-            tool("t1", 3),
-            tool("t2", 4),
-        ])
-
-        XCTAssertEqual(result.rowID(containing: "u1"), "u1")
-        XCTAssertEqual(result.rowID(containing: "a1"), "a1")
-        XCTAssertEqual(result.rowID(containing: "t2"), "t1")
-        XCTAssertNil(result.rowID(containing: "missing"))
     }
 
     // MARK: Contract values

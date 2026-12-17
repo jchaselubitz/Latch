@@ -75,7 +75,7 @@ impl ResumeRegistry {
         let Some(grant) = grants.get_mut(session) else {
             return;
         };
-        if !constant_time_eq(&grant.capability, capability) {
+        if !crate::util::constant_time_eq(grant.capability.as_bytes(), capability.as_bytes()) {
             return;
         }
         if resumable {
@@ -104,7 +104,7 @@ impl ResumeRegistry {
         if grant.device.as_deref() != device {
             return false;
         }
-        if !constant_time_eq(&grant.capability, capability) {
+        if !crate::util::constant_time_eq(grant.capability.as_bytes(), capability.as_bytes()) {
             return false;
         }
         match grant.released_at {
@@ -115,24 +115,7 @@ impl ResumeRegistry {
 }
 
 fn random_capability() -> String {
-    use std::io::Read;
-    let mut bytes = [0_u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .expect("system randomness is available");
-    crate::hex::encode(&bytes)
-}
-
-fn constant_time_eq(left: &str, right: &str) -> bool {
-    let left = left.as_bytes();
-    let right = right.as_bytes();
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
-        == 0
+    crate::util::random_hex(32).expect("system randomness is available")
 }
 
 const PTY_BUFFER: usize = 32 * 1024;

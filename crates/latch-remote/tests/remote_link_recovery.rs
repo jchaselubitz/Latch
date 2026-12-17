@@ -18,59 +18,14 @@ use latch::session::paths::LatchHome;
 use latch_transport::link::{
     LinkConfig, LinkError, LinkPurpose, LinkRole, LinkTimings, SecureLink, Service, WssRecordIo,
 };
-use openssl::{pkcs12::Pkcs12, pkey::PKey, stack::Stack, x509::X509};
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tokio_native_tls::TlsAcceptor;
 use tokio_tungstenite::{accept_hdr_async, tungstenite::Message};
 use zeroize::Zeroizing;
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|value| format!("{value:02x}")).collect()
-}
-
-fn decode(value: &str) -> Vec<u8> {
-    (0..value.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&value[index..index + 2], 16).unwrap())
-        .collect()
-}
-
-fn test_certificates(subject: &str) -> (TlsAcceptor, String) {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    // Distinct subject names: see remote_link_composed.rs.
-    ca_params
-        .distinguished_name
-        .push(DnType::CommonName, "Latch recovery-test CA");
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-    let leaf_key = KeyPair::generate().unwrap();
-    let mut leaf_params = CertificateParams::new(vec![subject.to_owned()]).unwrap();
-    leaf_params
-        .distinguished_name
-        .push(DnType::CommonName, subject);
-    let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).unwrap();
-    let leaf_x509 = X509::from_pem(leaf.pem().as_bytes()).unwrap();
-    let ca_x509 = X509::from_pem(ca.pem().as_bytes()).unwrap();
-    let pkey = PKey::private_key_from_pem(leaf_key.serialize_pem().as_bytes()).unwrap();
-    let mut chain = Stack::new().unwrap();
-    chain.push(ca_x509).unwrap();
-    let mut bundle = Pkcs12::builder();
-    bundle
-        .name("latch-recovery-test")
-        .pkey(&pkey)
-        .cert(&leaf_x509)
-        .ca(chain);
-    let der = bundle.build2("latch-test").unwrap().to_der().unwrap();
-    let identity = native_tls::Identity::from_pkcs12(&der, "latch-test").unwrap();
-    (
-        TlsAcceptor::from(native_tls::TlsAcceptor::new(identity).unwrap()),
-        ca.pem(),
-    )
-}
+mod support;
+use support::{decode, hex, test_certificates};
 
 /// What the harness relay may be told to do to a live room.
 #[derive(Clone, Copy)]
@@ -109,7 +64,7 @@ impl HarnessRelay {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (acceptor, ca) = test_certificates("localhost");
+        let (acceptor, ca) = test_certificates("localhost", "recovery-test");
         let (faults, mut fault_rx) = mpsc::channel::<Fault>(4);
         let admitted = Arc::new(Mutex::new(Vec::new()));
         let admitted_log = admitted.clone();

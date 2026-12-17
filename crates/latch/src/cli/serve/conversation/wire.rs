@@ -270,20 +270,30 @@ pub(super) fn wire_item(
     }
 }
 
+/// The v2 contract's phase for a domain phase; its serde spelling is what
+/// every gateway surface reports.
+pub(crate) fn wire_phase(
+    phase: &crate::conversation::ConversationPhase,
+) -> super::super::contract::ConversationPhase {
+    use super::super::contract as wire;
+    use crate::conversation as domain;
+    match phase {
+        domain::ConversationPhase::Starting => wire::ConversationPhase::Starting,
+        domain::ConversationPhase::Idle => wire::ConversationPhase::Idle,
+        domain::ConversationPhase::Working => wire::ConversationPhase::Working,
+        domain::ConversationPhase::AwaitingInput => wire::ConversationPhase::AwaitingInput,
+        domain::ConversationPhase::Exited => wire::ConversationPhase::Exited,
+        domain::ConversationPhase::Unavailable => wire::ConversationPhase::Unavailable,
+    }
+}
+
 pub(super) fn wire_state(
     state: &crate::conversation::ConversationState,
 ) -> super::super::contract::ConversationState {
     use super::super::contract as wire;
     use crate::conversation as domain;
     wire::ConversationState {
-        phase: match state.phase {
-            domain::ConversationPhase::Starting => wire::ConversationPhase::Starting,
-            domain::ConversationPhase::Idle => wire::ConversationPhase::Idle,
-            domain::ConversationPhase::Working => wire::ConversationPhase::Working,
-            domain::ConversationPhase::AwaitingInput => wire::ConversationPhase::AwaitingInput,
-            domain::ConversationPhase::Exited => wire::ConversationPhase::Exited,
-            domain::ConversationPhase::Unavailable => wire::ConversationPhase::Unavailable,
-        },
+        phase: wire_phase(&state.phase),
         send_message: wire::OperationAvailability {
             enabled: state.send_message.enabled,
             reason: state.send_message.reason.clone(),

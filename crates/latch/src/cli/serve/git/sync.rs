@@ -13,6 +13,7 @@ use super::{last_fetched_at, observe, status, worktree, GitError};
 use crate::cli::serve::contract::{
     GitCommitSummary, GitRemote, GitSyncPreview, GitSyncRelation, GitSyncUpstream,
 };
+use crate::cli::serve::paging;
 
 /// Incoming commits per page.
 pub(crate) const PAGE: usize = 50;
@@ -176,15 +177,12 @@ async fn counts(worktree: &worktree::Worktree, oid: &str) -> (Option<u64>, Optio
 }
 
 pub(crate) fn cursor(head: &str, oid: &str, skip: usize) -> String {
-    format!("{CURSOR_PREFIX}-{head}-{oid}-{skip}")
+    paging::cursor(CURSOR_PREFIX, &format!("{head}-{oid}"), skip)
 }
 
 /// The page start a cursor names, if it was made for the upstream at `oid`.
 pub(crate) fn parse_cursor(cursor: &str, head: &str, oid: &str) -> Option<usize> {
-    let rest = cursor.strip_prefix(CURSOR_PREFIX)?.strip_prefix('-')?;
-    let (made_for, skip) = rest.rsplit_once('-')?;
-    (made_for == format!("{head}-{oid}")).then_some(())?;
-    skip.parse().ok()
+    paging::parse_cursor(cursor, CURSOR_PREFIX, &format!("{head}-{oid}"), usize::MAX)
 }
 
 /// One page of commits on `oid` that HEAD lacks, newest first.
@@ -252,7 +250,7 @@ pub(crate) fn parse_log(bytes: &[u8]) -> Vec<GitCommitSummary> {
             };
             let oid = oid.strip_prefix(b"\n").unwrap_or(oid);
             let oid = std::str::from_utf8(oid).ok()?;
-            if !(40..=64).contains(&oid.len()) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !super::is_object_id_any_case(oid) {
                 return None;
             }
             Some(GitCommitSummary {

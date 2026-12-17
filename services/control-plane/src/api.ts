@@ -19,6 +19,7 @@ import type { Config } from './config.ts';
 import type { Device, Permission } from './domain.ts';
 import { randomBytes } from 'node:crypto';
 
+import { ADMISSION_AUDIENCE, ADMISSION_TTL_SECONDS, LEASE_TTL_SECONDS } from '../../admission-contract.ts';
 import { REMOTE_LINK_LIMITS, signAdmission } from './admission.ts';
 import type { ApnsSender } from './apns.ts';
 import { bearerToken, digestOf, digestsMatch, issueCredential, newId, subjectOf } from './credentials.ts';
@@ -47,8 +48,6 @@ const forbidden = (message: string): HttpError => new HttpError(403, 'forbidden'
 
 const OWNER_INVITATION_TTL_SECONDS = 10 * 60;
 const ENROLLMENT_TTL_SECONDS = 5 * 60;
-const ADMISSION_TTL_SECONDS = 60;
-const LEASE_TTL_SECONDS = 10 * 60;
 /** An undelivered attention alert is stale after this; the phone refreshes anyway. */
 const ATTENTION_TTL_SECONDS = 10 * 60;
 const PUSH_TOKEN = /^[0-9a-f]{64}$/;
@@ -107,13 +106,25 @@ export function createRouter(dependencies: ApiDependencies): Router {
     if (!allowed) throw new HttpError(429, 'remote_admission_limited', 'remote-link admission budget exhausted');
   }
 
-  /** Authenticates an account credential (`Authorization: Bearer <token>`). */
-  async function requireAccount(context: RequestContext) {
+  /** Parses `Authorization: Bearer <subject>.<secret>` or rejects as unauthorized. */
+  function bearerSubject(context: RequestContext): { token: string; subject: string } {
     const token = bearerToken(context.headers.authorization);
     const subject = token ? subjectOf(token) : null;
     if (!token || !subject || !validate.isOpaqueId(subject)) {
       throw unauthorized();
     }
+    return { token, subject };
+  }
+
+  /** Requires the bearer token to equal a configured shared secret. */
+  function requireSecret(context: RequestContext, secret: string | null | undefined): void {
+    const token = bearerToken(context.headers.authorization);
+    if (!token || !secret || !digestsMatch(token, secret)) throw unauthorized();
+  }
+
+  /** Authenticates an account credential (`Authorization: Bearer <token>`). */
+  async function requireAccount(context: RequestContext) {
+    const { token, subject } = bearerSubject(context);
     const account = await store.accountByTokenDigest(subject, digestOf('account', token));
     if (!account) {
       throw unauthorized();
@@ -126,11 +137,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
    * revocation takes effect on the very next request rather than at expiry.
    */
   async function requireDevice(context: RequestContext): Promise<Device> {
-    const token = bearerToken(context.headers.authorization);
-    const subject = token ? subjectOf(token) : null;
-    if (!token || !subject || !validate.isOpaqueId(subject)) {
-      throw unauthorized();
-    }
+    const { token, subject } = bearerSubject(context);
     const device = await store.deviceByTokenDigest(subject, digestOf('device', token));
     if (!device) {
       throw unauthorized();
@@ -149,11 +156,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
    * spend the same per-device budget as the host's own requests.
    */
   async function requireAttentionSender(context: RequestContext): Promise<Device> {
-    const token = bearerToken(context.headers.authorization);
-    const subject = token ? subjectOf(token) : null;
-    if (!token || !subject || !validate.isOpaqueId(subject)) {
-      throw unauthorized();
-    }
+    const { token, subject } = bearerSubject(context);
     if (!subject.startsWith(`${ATTENTION_CREDENTIAL_PREFIX}_`)) {
       return requireDevice(context);
     }
@@ -195,15 +198,8 @@ export function createRouter(dependencies: ApiDependencies): Router {
   const body = (context: RequestContext, allowed: readonly string[]) =>
     validate.object(context.body ?? {}, allowed);
 
-  function requireOperator(context: RequestContext): void {
-    const token = bearerToken(context.headers.authorization);
-    if (!token || !config.operatorSecret || !digestsMatch(token, config.operatorSecret)) throw unauthorized();
-  }
-
-  function requireRelayService(context: RequestContext): void {
-    const token = bearerToken(context.headers.authorization);
-    if (!token || !config.relayServiceToken || !digestsMatch(token, config.relayServiceToken)) throw unauthorized();
-  }
+  const requireOperator = (context: RequestContext): void => requireSecret(context, config.operatorSecret);
+  const requireRelayService = (context: RequestContext): void => requireSecret(context, config.relayServiceToken);
 
   async function issueRemoteAdmission(input: {
     linkId: string | null;
@@ -218,7 +214,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
     const id = newId('adm');
     await store.createRemoteAdmission({ ...input, id, expiresAt: at + ADMISSION_TTL_SECONDS });
     const claim = signAdmission({
-      iss: config.admissionIssuer, aud: 'latch-relay', kid: config.admissionKeyId,
+      iss: config.admissionIssuer, aud: ADMISSION_AUDIENCE, kid: config.admissionKeyId,
       roomId: input.roomId, role: input.role, purpose: input.purpose, jti: id,
       generation: input.generation, nbf: at, exp: at + ADMISSION_TTL_SECONDS,
       limits: REMOTE_LINK_LIMITS,
@@ -894,7 +890,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
     const extended = await store.extendRemoteLease(leaseId, expiresAt, at);
     if (!extended) throw forbidden('lease is unavailable');
     const claim = signAdmission({
-      iss: config.admissionIssuer, aud: 'latch-relay', kid: config.admissionKeyId,
+      iss: config.admissionIssuer, aud: ADMISSION_AUDIENCE, kid: config.admissionKeyId,
       roomId: current.roomId, role: current.role, purpose: current.purpose,
       jti: newId('ext'), generation: current.generation, nbf: at, exp: expiresAt,
       limits: REMOTE_LINK_LIMITS, leaseId: current.leaseId,

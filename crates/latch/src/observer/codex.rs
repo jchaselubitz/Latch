@@ -13,7 +13,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -751,7 +751,7 @@ impl Relay {
             turn.remove("items");
         }
         if value.get("timestamp").is_none() {
-            value["timestamp"] = json!(crate::engine::format_rfc3339(SystemTime::now()));
+            value["timestamp"] = json!(crate::time::now_rfc3339_secs());
         }
         let mut bytes = serde_json::to_vec(&value)?;
         bytes.push(b'\n');

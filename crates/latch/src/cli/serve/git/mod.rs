@@ -64,6 +64,23 @@ use super::contract::{
 use crate::cli::json::SessionSummary;
 use crate::session::paths::LatchHome;
 
+/// Whether `value` is a full Git object id as Git prints it and the wire
+/// contract carries it: lowercase hex, 40 (SHA-1) to 64 (SHA-256) digits.
+/// Ids a device sends are held to this.
+pub(crate) fn is_object_id(value: &str) -> bool {
+    crate::hex::is_lower_hex_in(value, 40..=64)
+}
+
+/// [`is_object_id`] in either case.
+///
+/// Git prints full object ids only in lowercase, so for its output the two
+/// agree. The checks inside this module (ids read back from Git, and a draft's
+/// expected head, which is compared with Git's later rather than refused
+/// here) have always accepted either case and keep doing so.
+pub(crate) fn is_object_id_any_case(value: &str) -> bool {
+    (40..=64).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// A session whose output is newer than this counts as working.
 const ACTIVE_WITHIN_MS: u64 = 10_000;
 
@@ -226,7 +243,7 @@ async fn read_status(worktree: &Worktree) -> Result<GitStatus, GitError> {
         entries_truncated: cut || observed.truncated,
         total_entries,
         sessions: Vec::new(),
-        observed_at: crate::engine::format_rfc3339(SystemTime::now()),
+        observed_at: crate::time::now_rfc3339_secs(),
         preconditions: observed.snapshot.preconditions.clone(),
     })
 }

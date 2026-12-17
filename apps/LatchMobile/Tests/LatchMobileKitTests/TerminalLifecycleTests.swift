@@ -9,43 +9,7 @@ import XCTest
 /// `AppModel`, and asserting them should not require a WebSocket listener.
 @MainActor
 final class TerminalLifecycleTests: XCTestCase {
-    private enum Dropped: Error { case now }
-
-    /// A connection that stays open until it is cancelled, the way a live
-    /// attach does between repaints.
-    private final class FakeConnection: TerminalSocketConnection, @unchecked Sendable {
-        private let lock = NSLock()
-        private var cancelled = false
-        private var delivered = false
-
-        var closeCode: Int? { nil }
-        var wasCancelled: Bool { lock.withLock { cancelled } }
-
-        func receive() async throws -> Data {
-            let first: Bool = lock.withLock {
-                defer { delivered = true }
-                return !delivered
-            }
-            if first { return Data("ready".utf8) }
-            while !wasCancelled {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            throw Dropped.now
-        }
-
-        func send(_ bytes: Data) async throws {}
-        func sendControl(_ text: String) async throws {}
-        func cancel() { lock.withLock { cancelled = true } }
-    }
-
-    private static let capabilities = """
-    {"protocolVersion":2,"productVersion":"2.0.0",
-     "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-      "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-     "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true},
-     "features":{"exclusiveTerminal":true},"gatewayInstanceId":"gw-a-b",
-     "operationRetentionSeconds":600}
-    """
+    private static let capabilities = gatewayCapabilitiesJSON(endpoints: coreEndpoints)
 
     private static let sessions = """
     {"sessions":[{"id":"ses_a","name":"api","title":null,"state":"running",
@@ -53,19 +17,12 @@ final class TerminalLifecycleTests: XCTestCase {
       "last_activity_at":null,"idle_ms":0,"connector":"claude"}]}
     """
 
-    /// Counts terminal sockets the model asks for, so a test can assert that
-    /// none was opened rather than that one was opened and closed.
-    private final class TerminalDials: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _count = 0
-        var count: Int { lock.withLock { _count } }
-        func record() { lock.withLock { _count += 1 } }
-    }
-
+    /// `dials` counts terminal sockets the model asks for, so a test can
+    /// assert that none was opened rather than that one was opened and closed.
     private func linkedModel(
         authenticator: StubDeviceOwnerAuthenticator = StubDeviceOwnerAuthenticator(),
         permission: DevicePermission = .control,
-        dials: TerminalDials = TerminalDials(),
+        dials: LockedCounter = LockedCounter(),
         conversationStorage: @escaping @MainActor (PairedDeviceRecord, String) -> any ConversationStoreStorage = { _, _ in
             FileConversationStoreStorage()
         }
@@ -73,23 +30,18 @@ final class TerminalLifecycleTests: XCTestCase {
         StubProtocol.reset()
         StubProtocol.stub(path: "/v2/capabilities", body: Self.capabilities)
         StubProtocol.stub(path: "/v2/sessions", body: Self.sessions)
-        let model = AppModel(
-            pairedGatewayFactory: { _ in
-                LatchGateway(
-                    link: try GatewayLink(address: "https://mac.local:8787", token: "token"),
-                    session: StubProtocol.session()
-                )
-            },
+        let model = makePairedModel(
             presentationStore: MemorySessionPresentationStore(),
             terminalSizeStore: MemoryTerminalSizeStore(),
+            newSessionFolderStore: UserDefaultsNewSessionFolderStore(),
+            authenticator: authenticator,
             terminalConnector: { _, _, _ in
-                dials.record()
-                return FakeConnection()
+                dials.increment()
+                return ScriptedTerminalConnection(output: [Data("ready".utf8)])
             },
-            terminalUnlock: TerminalUnlock(authenticator: authenticator, grace: 600),
             conversationStorage: conversationStorage
         )
-        await model.connectPairedDevice(pairedRecord(permission: permission))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: permission))
         return model
     }
 
@@ -210,7 +162,7 @@ final class TerminalLifecycleTests: XCTestCase {
     /// check, because nothing the check protects is being opened.
     func testOpeningChatOpensNoTerminalAndAsksForNoOwnerCheck() async throws {
         let authenticator = StubDeviceOwnerAuthenticator()
-        let dials = TerminalDials()
+        let dials = LockedCounter()
         let model = await linkedModel(authenticator: authenticator, dials: dials)
         let session = try XCTUnwrap(model.sessions.first)
 
@@ -219,7 +171,7 @@ final class TerminalLifecycleTests: XCTestCase {
         store.start()
         await settle()
 
-        XCTAssertEqual(dials.count, 0, "chat never dials the terminal")
+        XCTAssertEqual(dials.value, 0, "chat never dials the terminal")
         XCTAssertEqual(authenticator.prompts, 0, "reading a chat is not an owner-checked action")
         XCTAssertFalse(model.isTerminalUnlocked)
         XCTAssertNil(model.terminalSession(for: session))
@@ -231,7 +183,7 @@ final class TerminalLifecycleTests: XCTestCase {
     }
 
     func testConversationRestoresFromCallerStorageForThePairedHost() async throws {
-        let expected = pairedRecord(permission: .control)
+        let expected = PairedDeviceRecord.test(permission: .control)
         let storage = MemoryConversationStoreStorage()
         let otherHostStorage = MemoryConversationStoreStorage()
         let model = await linkedModel(conversationStorage: { host, sessionID in
@@ -257,7 +209,7 @@ final class TerminalLifecycleTests: XCTestCase {
     /// conversation socket only. There is no terminal to churn.
     func testBackgroundingAndForegroundingChatNeverTouchesTheTerminal() async throws {
         let authenticator = StubDeviceOwnerAuthenticator()
-        let dials = TerminalDials()
+        let dials = LockedCounter()
         let model = await linkedModel(authenticator: authenticator, dials: dials)
         let session = try XCTUnwrap(model.sessions.first)
         let store = try XCTUnwrap(model.conversationStore(for: session))
@@ -271,7 +223,7 @@ final class TerminalLifecycleTests: XCTestCase {
             await settle()
         }
 
-        XCTAssertEqual(dials.count, 0)
+        XCTAssertEqual(dials.value, 0)
         XCTAssertEqual(authenticator.prompts, 0)
         XCTAssertTrue(model.conversationStore(for: session) === store)
     }
@@ -279,7 +231,7 @@ final class TerminalLifecycleTests: XCTestCase {
     /// A terminal this phone took deliberately is not chat's to release:
     /// opening and leaving a conversation leaves it attached.
     func testOpeningChatLeavesADeliberatelyTakenTerminalAttached() async throws {
-        let dials = TerminalDials()
+        let dials = LockedCounter()
         let model = await linkedModel(dials: dials)
         await unlocked(model)
         let session = try XCTUnwrap(model.sessions.first)
@@ -295,14 +247,14 @@ final class TerminalLifecycleTests: XCTestCase {
         await settle()
 
         XCTAssertEqual(terminal.state, .attached)
-        XCTAssertEqual(dials.count, 1, "the one deliberate attach, and nothing from chat")
+        XCTAssertEqual(dials.value, 1, "the one deliberate attach, and nothing from chat")
     }
 
     /// Observing is the least a paired phone is granted, and it is enough for
     /// chat: no terminal permission, and no owner check to get in.
     func testAnObserveOnlyPhoneOpensChatWithoutTheTerminalOrAPrompt() async throws {
         let authenticator = StubDeviceOwnerAuthenticator()
-        let dials = TerminalDials()
+        let dials = LockedCounter()
         let model = await linkedModel(
             authenticator: authenticator, permission: .observe, dials: dials
         )
@@ -314,7 +266,7 @@ final class TerminalLifecycleTests: XCTestCase {
         store.start()
         await settle()
 
-        XCTAssertEqual(dials.count, 0)
+        XCTAssertEqual(dials.value, 0)
         XCTAssertEqual(authenticator.prompts, 0)
         XCTAssertNil(model.terminalSession(for: session))
     }
@@ -325,25 +277,16 @@ final class TerminalLifecycleTests: XCTestCase {
         StubProtocol.reset()
         StubProtocol.stub(
             path: "/v2/capabilities",
-            body: Self.capabilities.replacingOccurrences(of: "\"terminal\":true", with: "\"terminal\":false")
+            body: gatewayCapabilitiesJSON(endpoints: #""sessions":true,"preview":true,"terminal":false,"conversation":true"#)
         )
         StubProtocol.stub(path: "/v2/sessions", body: Self.sessions)
-        let model = AppModel(
-            pairedGatewayFactory: { _ in
-                LatchGateway(
-                    link: try GatewayLink(address: "https://mac.local:8787", token: "token"),
-                    session: StubProtocol.session()
-                )
-            },
+        let model = makePairedModel(
             presentationStore: MemorySessionPresentationStore(),
             terminalSizeStore: MemoryTerminalSizeStore(),
-            terminalConnector: { _, _, _ in FakeConnection() },
-            terminalUnlock: TerminalUnlock(
-                authenticator: StubDeviceOwnerAuthenticator(),
-                grace: 600
-            )
+            newSessionFolderStore: UserDefaultsNewSessionFolderStore(),
+            terminalConnector: { _, _, _ in ScriptedTerminalConnection(output: [Data("ready".utf8)]) }
         )
-        await model.connectPairedDevice(pairedRecord(permission: .control))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .control))
 
         let session = try XCTUnwrap(model.sessions.first)
         XCTAssertFalse(model.surface.terminal)
@@ -352,22 +295,6 @@ final class TerminalLifecycleTests: XCTestCase {
         // this device is allowed to open.
         let opened = await model.unlockTerminal()
         XCTAssertFalse(opened)
-    }
-
-    private func pairedRecord(permission: DevicePermission) -> PairedDeviceRecord {
-        PairedDeviceRecord(
-            deviceId: "phone",
-            name: "Phone",
-            devicePublicKey: String(repeating: "11", count: 32),
-            mac: PairedMac(
-                deviceId: "mac",
-                publicKey: String(repeating: "22", count: 32),
-                name: "Mac"
-            ),
-            permission: permission,
-            comparison: "0123 4567 89ab cdef",
-            controlPlane: URL(string: "https://control.example")!
-        )
     }
 
     /// The Mac's grant says the phone *may* open a terminal. The owner check

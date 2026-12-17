@@ -149,7 +149,7 @@ impl Inventory {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Directory,
     File,
@@ -193,7 +193,7 @@ fn classify(path: &[&str]) -> Option<Kind> {
         [name]
             if [
                 "create.lock",
-                "conversation-gateway.lock",
+                crate::session::paths::GATEWAY_LOCK,
                 lifecycle::OWNER_LEASE,
                 lifecycle::REMOVAL_REQUEST,
             ]
@@ -289,18 +289,26 @@ fn classify(path: &[&str]) -> Option<Kind> {
         | "attention-forwarder-status.json"
         | ".attention-forwarder-status.json.tmp"
         | "attention-watches.json"] => Runtime,
+        ["remote-access", "runtime", name]
+            if random_temp(name, "attention-forwarder.json")
+                || random_temp(name, "attention-forwarder-status.json") =>
+        {
+            Runtime
+        }
         ["remote-access", "runtime", "attention", name]
             if suffixed(name, ".json")
                 || name
                     .strip_prefix('.')
                     .and_then(|name| name.strip_suffix(".tmp"))
-                    .is_some_and(|name| suffixed(name, ".json")) =>
+                    .is_some_and(|name| suffixed(name, ".json"))
+                || spool_temp(name) =>
         {
             Runtime
         }
         ["attention", "state.json" | "events.jsonl" | "preferences.json" | ".state.json.tmp"] => {
             File
         }
+        ["attention", name] if random_temp(name, "state.json") => File,
         ["attention", "outbox" | "delivery" | "mcp"] => Directory,
         ["attention", "outbox", name] if suffixed(name, ".json") => File,
         ["attention", "delivery", name]
@@ -321,7 +329,8 @@ fn classify(path: &[&str]) -> Option<Kind> {
             if suffixed(name, ".sha256")
                 || name
                     .strip_prefix('.')
-                    .is_some_and(|name| suffixed(name, ".tmp")) =>
+                    .is_some_and(|name| suffixed(name, ".tmp"))
+                || digest_temp(name) =>
         {
             Secret
         }
@@ -339,10 +348,75 @@ fn observer(name: &str) -> bool {
     .any(|prefix| name.starts_with(prefix) && simple(name))
 }
 
+/// A temporary file of an atomic write of `filename` (see `crate::fsio`).
 fn random_temp(name: &str, filename: &str) -> bool {
+    crate::fsio::is_temp_for(name, filename)
+}
+
+/// `.<simple>.<16 hex>.tmp`, with `<simple>` ending in `suffix`.
+fn suffixed_random_temp(name: &str, suffix: &str) -> bool {
     name.strip_prefix('.')
-        .and_then(|name| name.strip_prefix(filename))
-        .and_then(|name| name.strip_prefix('.'))
-        .and_then(|name| name.strip_suffix(".tmp"))
-        .is_some_and(|nonce| nonce.len() == 16 && nonce.bytes().all(|c| c.is_ascii_hexdigit()))
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .and_then(|rest| rest.rsplit_once('.'))
+        .is_some_and(|(filename, _)| {
+            suffixed(filename, suffix) && crate::fsio::is_temp_for(name, filename)
+        })
+}
+
+fn spool_temp(name: &str) -> bool {
+    suffixed_random_temp(name, ".json")
+}
+
+fn digest_temp(name: &str) -> bool {
+    suffixed_random_temp(name, ".sha256")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_name(target: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::fsio::write_private_temp(&dir.path().join(target), b"", 0o600).unwrap();
+        path.file_name().unwrap().to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn atomic_write_temporaries_are_classified_like_their_targets() {
+        let cases: [(&[&str], &str, Kind); 7] = [
+            (&["attention"], "state.json", Kind::File),
+            (&["attention", "mcp"], "dst_a.sha256", Kind::Secret),
+            (&["remote-access"], "identity.json", Kind::Secret),
+            (
+                &["remote-access", "runtime"],
+                "attention-forwarder.json",
+                Kind::Runtime,
+            ),
+            (
+                &["remote-access", "runtime"],
+                "attention-forwarder-status.json",
+                Kind::Runtime,
+            ),
+            (
+                &["remote-access", "runtime", "attention"],
+                "evt_1.json",
+                Kind::Runtime,
+            ),
+            (
+                &["remote-access", "runtime", "attention"],
+                "watches.json",
+                Kind::Runtime,
+            ),
+        ];
+        for (dir, target, kind) in cases {
+            let name = temp_name(target);
+            let path: Vec<&str> = dir.iter().copied().chain([name.as_str()]).collect();
+            assert_eq!(classify(&path), Some(kind), "{path:?}");
+        }
+        assert_eq!(
+            classify(&["attention", "mcp", ".dst_a.sha256.0123.tmp"]),
+            None,
+            "a short nonce is not an atomic-write temporary"
+        );
+    }
 }

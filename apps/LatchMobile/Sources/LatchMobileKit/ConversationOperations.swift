@@ -66,7 +66,7 @@ public struct ConversationOperation: Codable, Equatable, Identifiable, Sendable 
     /// receipt has no item ID, and the canonical row can arrive first.
     var canonicalQueueItemID: String {
         let digest = SHA256.hash(data: Data("hub\u{0}\(operationEpoch)\u{0}\(id)".utf8))
-        return "derived-" + digest.map { String(format: "%02x", $0) }.joined()
+        return "derived-" + HexCoding.encode(Data(digest))
     }
 }
 

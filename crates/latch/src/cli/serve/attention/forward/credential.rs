@@ -169,13 +169,7 @@ fn forwarding_token(token: &str) -> bool {
     let Some((id, secret)) = rest.split_once('.') else {
         return false;
     };
-    let hex = |value: &str, len: usize| {
-        value.len() == len
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    };
-    hex(id, 32) && hex(secret, 64)
+    crate::hex::is_lower_hex(id, 32) && crate::hex::is_lower_hex(secret, 64)
 }
 
 impl CredentialSource for ForwardingCredentialFile {

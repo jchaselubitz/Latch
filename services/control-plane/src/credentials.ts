@@ -6,7 +6,8 @@
  * digests are persisted, and comparison is constant time.
  */
 
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { constantTimeEqual } from '../../constant-time.ts';
 
 const ID_BYTES = 16;
 const SECRET_BYTES = 32;
@@ -56,14 +57,7 @@ export function subjectOf(token: string): string | null {
   return token.slice(0, separator);
 }
 
-export function digestsMatch(left: string, right: string): boolean {
-  const a = Buffer.from(left, 'utf8');
-  const b = Buffer.from(right, 'utf8');
-  if (a.length !== b.length) {
-    return false;
-  }
-  return timingSafeEqual(a, b);
-}
+export const digestsMatch = constantTimeEqual;
 
 /** Extracts a bearer token from an `Authorization` header value. */
 export function bearerToken(header: string | undefined): string | null {

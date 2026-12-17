@@ -1671,7 +1671,9 @@ fn codex_ending_on_an_error_in_a_shell_is_one_observation_of_its_class() {
             )
         });
     for event in &stream.seen {
-        let json = serde_json::to_string(event).unwrap();
+        // Scan only the change: the envelope's timestamp and session id are
+        // numbers and hex that can contain "503" by chance.
+        let json = serde_json::to_string(&event.change).unwrap();
         for text in [
             "503",
             "Unavailable",

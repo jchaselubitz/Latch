@@ -41,6 +41,7 @@ use std::ops::Range;
 use serde::Serialize;
 
 use crate::attention::contract::{AttentionCategory, AttentionKind};
+use crate::session::manifest::AgentKind;
 
 /// An agent whose screens the rules know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -59,18 +60,23 @@ impl Agent {
 
     /// The harness id Latch stores for this agent (`meta.harness`).
     pub fn id(self) -> &'static str {
-        match self {
-            Agent::ClaudeCode => "claude",
-            Agent::Codex => "codex",
-        }
+        self.kind().harness()
     }
 
     /// The agent for a harness id, if the rules cover it.
     pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "claude" => Some(Agent::ClaudeCode),
-            "codex" => Some(Agent::Codex),
-            _ => None,
+        match AgentKind::from_harness(id)? {
+            AgentKind::Claude => Some(Agent::ClaudeCode),
+            AgentKind::Codex => Some(Agent::Codex),
+            AgentKind::Cursor => None,
+        }
+    }
+
+    /// The hosted agent this rule set describes.
+    fn kind(self) -> AgentKind {
+        match self {
+            Agent::ClaudeCode => AgentKind::Claude,
+            Agent::Codex => AgentKind::Codex,
         }
     }
 

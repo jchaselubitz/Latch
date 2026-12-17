@@ -504,14 +504,7 @@ fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
 }
 
 fn is_hex(value: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
-    lengths.contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn is_oid(value: &str) -> bool {
-    is_hex(value, 40..=64)
+    crate::hex::is_lower_hex_in(value, lengths)
 }
 
 fn mutation_target<'a>(state: &'a AppState, path: &'a str) -> Result<git::Target<'a>, ApiError> {
@@ -533,7 +526,7 @@ fn common(request_id: &str, path: &str, expected: &GitPreconditions) -> Result<(
     if path.is_empty() || path.len() > crate::cli::serve::directory::MAX_PATH_BYTES {
         return Err(invalid("path is required"));
     }
-    let head_ok = expected.head.as_deref().is_none_or(is_oid);
+    let head_ok = expected.head.as_deref().is_none_or(git::is_object_id);
     let branch_ok = expected
         .branch
         .as_deref()
@@ -733,7 +726,7 @@ pub(super) async fn git_create_branch(
     if request.start_point != "HEAD" && !git::is_plausible_branch_name(&request.start_point) {
         return Err(invalid("startPoint must be HEAD or a local branch"));
     }
-    if !is_oid(&request.start_oid) {
+    if !git::is_object_id(&request.start_oid) {
         return Err(invalid("startOid must be a commit id"));
     }
     let mutation = Mutation::CreateBranch {
@@ -765,7 +758,7 @@ pub(super) async fn git_switch_branch(
     if !git::is_plausible_branch_name(&request.name) {
         return Err(invalid("name must be a local branch"));
     }
-    if !is_oid(&request.oid) {
+    if !git::is_object_id(&request.oid) {
         return Err(invalid("oid must be a commit id"));
     }
     let mutation = Mutation::SwitchBranch {
@@ -899,7 +892,7 @@ async fn update(
             "upstream must be the upstream the sync preview showed",
         ));
     }
-    if !is_oid(&request.upstream_oid) {
+    if !git::is_object_id(&request.upstream_oid) {
         return Err(invalid("upstreamOid must be a commit id"));
     }
     let (upstream, upstream_oid) = (request.upstream, request.upstream_oid);
@@ -1068,7 +1061,12 @@ pub(super) async fn git_push(
             "sourceBranch must be the branch the preview showed",
         ));
     }
-    if !is_oid(&request.source_oid) || !request.destination_oid.as_deref().is_none_or(is_oid) {
+    if !git::is_object_id(&request.source_oid)
+        || !request
+            .destination_oid
+            .as_deref()
+            .is_none_or(git::is_object_id)
+    {
         return Err(invalid("sourceOid and destinationOid must be commit ids"));
     }
     if request

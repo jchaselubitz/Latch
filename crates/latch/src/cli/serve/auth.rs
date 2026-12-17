@@ -1,14 +1,14 @@
 //! Bearer-token minting and request authentication.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use anyhow::Context;
 use axum::http::{header, HeaderMap, HeaderValue};
 
-use crate::session::paths::{DIR_MODE, FILE_MODE};
+use crate::session::paths::FILE_MODE;
 
 const TOKEN_BYTES: usize = 32;
 const SUBPROTOCOL_PREFIX: &str = "latch.v2.";
@@ -17,19 +17,11 @@ const SUBPROTOCOL_PREFIX: &str = "latch.v2.";
 pub fn mint_token(path: &Path) -> anyhow::Result<String> {
     if let Some(parent) = path.parent() {
         if parent != Path::new("") {
-            fs::create_dir_all(parent)
+            crate::fsio::ensure_private_dir(parent)
                 .with_context(|| format!("cannot create {}", parent.display()))?;
-            fs::set_permissions(parent, fs::Permissions::from_mode(DIR_MODE))
-                .with_context(|| format!("cannot tighten {}", parent.display()))?;
         }
     }
-    let mut bytes = [0u8; TOKEN_BYTES];
-    OpenOptions::new()
-        .read(true)
-        .open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .context("cannot read /dev/urandom")?;
-    let token = crate::hex::encode(&bytes);
+    let token = crate::util::random_hex(TOKEN_BYTES).context("cannot read /dev/urandom")?;
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -50,19 +42,26 @@ pub fn load_token(path: &Path) -> anyhow::Result<String> {
     Ok(token.trim().to_owned())
 }
 
-/// Token presented on an HTTP or WebSocket handshake.
+/// Token presented on an HTTP or WebSocket handshake: the Authorization
+/// bearer token, else the `latch.v2.<token>` subprotocol.
+///
+/// An Authorization header that carries no bearer token presents nothing;
+/// the subprotocol is read only when that header is absent.
 pub fn presented_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(value) = headers.get(header::AUTHORIZATION) {
-        let value = value.to_str().ok()?.trim();
-        let token = value
-            .strip_prefix("Bearer ")
-            .or_else(|| value.strip_prefix("bearer "))?;
-        let token = token.trim();
-        if !token.is_empty() {
-            return Some(token.to_owned());
-        }
+    if headers.contains_key(header::AUTHORIZATION) {
+        return bearer_token(headers).map(str::to_owned);
     }
     subprotocol_token(headers)
+}
+
+/// The non-empty token of an `Authorization: Bearer <token>` header.
+pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let token = value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("bearer "))?
+        .trim();
+    (!token.is_empty()).then_some(token)
 }
 
 /// The protocol-major-2 `latch.v2.<token>` subprotocol, when offered.
@@ -77,16 +76,7 @@ pub fn token_matches(expected: &str, presented: &str) -> bool {
     if expected.is_empty() {
         return false;
     }
-    let left = expected.as_bytes();
-    let right = presented.as_bytes();
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (a, b) in left.iter().zip(right) {
-        diff |= a ^ b;
-    }
-    diff == 0
+    crate::util::constant_time_eq(expected.as_bytes(), presented.as_bytes())
 }
 
 /// The gateway only binds loopback, so a browser Origin is accepted only when
@@ -136,7 +126,9 @@ fn parse_protocols(value: &HeaderValue) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{origin_allowed, presented_token, selected_subprotocol, token_matches};
+    use super::{
+        bearer_token, origin_allowed, presented_token, selected_subprotocol, token_matches,
+    };
     use axum::http::{header, HeaderMap, HeaderValue};
 
     #[test]
@@ -186,5 +178,35 @@ mod tests {
         );
         assert_eq!(presented_token(&headers), None);
         assert_eq!(selected_subprotocol(&headers), None);
+    }
+
+    #[test]
+    fn bearer_token_reads_only_the_authorization_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("latch.v2.secret"),
+        );
+        assert_eq!(bearer_token(&headers), None);
+
+        assert_eq!(presented_token(&headers).as_deref(), Some("secret"));
+
+        // An Authorization header without a token presents nothing; the
+        // subprotocol does not stand in for it.
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer  "));
+        assert_eq!(bearer_token(&headers), None);
+        assert_eq!(presented_token(&headers), None);
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("bearer  token "),
+        );
+        assert_eq!(bearer_token(&headers), Some("token"));
+        assert_eq!(presented_token(&headers).as_deref(), Some("token"));
+
+        // A non-bearer Authorization header presents nothing at all.
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
+        assert_eq!(bearer_token(&headers), None);
+        assert_eq!(presented_token(&headers), None);
     }
 }

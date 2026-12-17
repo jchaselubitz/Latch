@@ -19,9 +19,9 @@
 //! only as digests. Everything attention writes stays inside this directory.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ use super::contract::{
     AttentionEventType, AttentionIncident, AttentionPreferences, AttentionStallPreference,
     ATTENTION_EVENT_SCHEMA, ATTENTION_PREFERENCES_SCHEMA, ATTENTION_SCHEMA_VERSION,
 };
-use crate::session::paths::{LatchHome, DIR_MODE, FILE_MODE};
+use crate::session::paths::{LatchHome, FILE_MODE};
 
 /// `state.json`.
 pub const STATE_FILE: &str = "state.json";
@@ -232,39 +232,26 @@ fn cursor(epoch: &str, seq: u64) -> AttentionCursor {
 
 /// A fresh random store epoch: 16 lowercase hex characters.
 pub(crate) fn new_epoch() -> String {
-    let mut bytes = [0u8; 8];
-    let random = File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
-    if random.is_err() {
-        use sha2::Digest;
-        let mut digest = sha2::Sha256::new();
-        digest.update(crate::util::unix_nanos().to_le_bytes());
-        digest.update(std::process::id().to_le_bytes());
-        bytes.copy_from_slice(&digest.finalize()[..8]);
+    match crate::util::random_bytes(8) {
+        Ok(bytes) => crate::hex::encode(&bytes),
+        Err(_) => {
+            use sha2::Digest;
+            let mut digest = sha2::Sha256::new();
+            digest.update(crate::util::unix_nanos().to_le_bytes());
+            digest.update(std::process::id().to_le_bytes());
+            crate::hex::encode(&digest.finalize()[..8])
+        }
     }
-    crate::hex::encode(&bytes)
 }
 
 fn io_error(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-/// Writes `bytes` to `path` atomically: a temporary file in the same
+/// Writes `bytes` to `dir/name` atomically: a temporary file in the same
 /// directory, fsync, rename, fsync of the directory.
 pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let temporary = dir.join(format!(".{name}.tmp"));
-    {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(FILE_MODE)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(FILE_MODE))?;
-    fs::rename(&temporary, dir.join(name))?;
-    File::open(dir)?.sync_all()
+    crate::fsio::write_private_atomic(&dir.join(name), bytes)
 }
 
 fn event_line(event: &AttentionEvent) -> io::Result<Vec<u8>> {
@@ -330,12 +317,11 @@ impl Store {
     /// Opens or creates the store in `dir` (mode 0700), repairing what a
     /// crash or corruption left behind.
     pub fn open(dir: &Path, bounds: Bounds) -> io::Result<(Self, LoadReport)> {
-        fs::create_dir_all(dir)?;
-        fs::set_permissions(dir, fs::Permissions::from_mode(DIR_MODE))?;
+        crate::fsio::ensure_private_dir(dir)?;
         // A temporary file is a write that never reached its rename: the
         // file it would have replaced is still whole.
         for name in [STATE_FILE, JOURNAL_FILE] {
-            let _ = fs::remove_file(dir.join(format!(".{name}.tmp")));
+            crate::fsio::remove_stale_temps(dir, name);
         }
         let mut report = LoadReport::default();
         let loaded = fs::read(dir.join(STATE_FILE))
@@ -694,8 +680,7 @@ impl Store {
             return Err(io_error("invalid destination id"));
         }
         let dir = self.dir.join(OUTBOX_DIR);
-        fs::create_dir_all(&dir)?;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(DIR_MODE))?;
+        crate::fsio::ensure_private_dir(&dir)?;
         let record = OutboxRecord {
             destination_id: destination.to_owned(),
             cursor: cursor(&self.state.store_epoch, seq),

@@ -5,7 +5,6 @@ use super::*;
 use crate::cli::serve::{SavedChatStatus, SavedChatSummary, SavedChatTarget};
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
 
 const MAX_ATTEMPTS: usize = 128;
 const HISTORY_PREFIX_BYTES: u64 = 8 * 1024 * 1024;
@@ -127,10 +126,7 @@ fn resume_args(agent: SessionAgent, native_id: &str) -> Vec<String> {
 
 fn private_dir(home: &LatchHome, name: &str) -> anyhow::Result<PathBuf> {
     let dir = home.root().join("saved-chats").join(name);
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(crate::session::paths::DIR_MODE)
-        .create(&dir)?;
+    crate::fsio::ensure_private_dir(&dir)?;
     Ok(dir)
 }
 
@@ -143,17 +139,11 @@ fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<Option<T>> 
 }
 
 fn write<T: Serialize>(path: &Path, data: &T) -> anyhow::Result<()> {
-    let temporary = path.with_extension("tmp");
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&temporary)?;
-    file.write_all(&serde_json::to_vec(data)?)?;
-    file.sync_all()?;
-    fs::rename(temporary, path)?;
+    crate::fsio::write_private_atomic_with(
+        path,
+        &serde_json::to_vec(data)?,
+        crate::fsio::WriteOptions::no_dir_sync(),
+    )?;
     Ok(())
 }
 
@@ -203,11 +193,10 @@ pub(super) fn register(request: &RemoteSessionRequest, cwd: &Path) -> anyhow::Re
 }
 
 fn session_agent(metadata: &meta::SessionMeta) -> Option<SessionAgent> {
-    match metadata.harness.as_deref() {
-        Some("claude") => Some(SessionAgent::Claude),
-        Some("codex") => Some(SessionAgent::Codex),
-        _ => None,
-    }
+    metadata
+        .harness
+        .as_deref()
+        .and_then(super::agent_from_harness)
 }
 
 fn chat_id_for_session(metadata: &meta::SessionMeta) -> String {
@@ -226,10 +215,7 @@ fn chat_id_for_session(metadata: &meta::SessionMeta) -> String {
     // and launch registration agree without using an integration's request ID.
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(format!("latch:saved-chat:{}", metadata.id));
-    let hex: String = hash[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hex = crate::hex::encode(&hash[..16]);
     format!(
         "{}-{}-8{}-a{}-{}",
         &hex[..8],
@@ -565,7 +551,7 @@ fn lock_observation(path: &Path) -> anyhow::Result<File> {
         .open(path.with_extension("lock"))?;
     // Observer callbacks can overlap. This lock is independent of creation.
     anyhow::ensure!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0,
+        crate::session::lifecycle::lock_blocking(&lock, libc::LOCK_EX).is_ok(),
         "cannot lock chat observation"
     );
     Ok(lock)

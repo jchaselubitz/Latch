@@ -292,10 +292,7 @@ public enum GitPresentation {
     }
 
     public static func parseDate(_ text: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        if let date = formatter.date(from: text) { return date }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: text)
+        ContractDate.parse(text)
     }
 }
 

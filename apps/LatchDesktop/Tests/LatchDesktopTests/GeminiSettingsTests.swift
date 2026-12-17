@@ -43,8 +43,7 @@ final class GeminiSettingsTests: XCTestCase {
           *) exit 1 ;;
         esac
         """
-        try script.write(to: executable, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        try FakeCLI.write(script, to: executable, mode: 0o700)
         let client = LatchClient(executableURL: executable)
         try await client.setCommitMessageKey("fake_key_123456789", provider: .openrouter)
         try await client.setCommitMessageProvider(.openrouter)

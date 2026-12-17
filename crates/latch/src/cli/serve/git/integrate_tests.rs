@@ -7,8 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::receipts::{self, Before, Stored};
-use super::tests::{entry, git, home, repository, Fixture};
+use super::receipts::Before;
+use super::tests::{
+    abandoned, code, entry, files, git, home, id, message, read, repository, Fixture,
+};
 use super::*;
 use crate::cli::serve::contract::{
     GitControlledOperation, GitMutationReceipt, GitOperationKind, GitPreconditions,
@@ -80,14 +82,6 @@ pub(super) fn rev(dir: &Path, revision: &str) -> String {
     git(dir, &["rev-parse", revision]).trim().to_owned()
 }
 
-pub(super) fn id(n: u32) -> String {
-    format!("00000000-0000-4000-8000-{n:012}")
-}
-
-pub(super) async fn read(fixture: &Fixture) -> GitStatus {
-    status(&home(fixture), fixture.path(), &[]).await.unwrap()
-}
-
 async fn preview(fixture: &Fixture) -> GitSyncPreview {
     sync(fixture.path(), None).await.unwrap()
 }
@@ -135,28 +129,6 @@ pub(super) async fn settled(fixture: &Fixture, request: u32) -> GitMutationRecei
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("request {request} never settled");
-}
-
-pub(super) fn code(receipt: &GitMutationReceipt) -> &str {
-    receipt
-        .outcome
-        .as_ref()
-        .map_or("", |outcome| outcome.code.as_str())
-}
-
-pub(super) fn message(receipt: &GitMutationReceipt) -> &str {
-    receipt
-        .outcome
-        .as_ref()
-        .map_or("", |outcome| outcome.message.as_str())
-}
-
-pub(super) fn files(receipt: &GitMutationReceipt) -> Vec<String> {
-    receipt
-        .outcome
-        .as_ref()
-        .map(|outcome| outcome.files.clone())
-        .unwrap_or_default()
 }
 
 fn fetch() -> Mutation {
@@ -1130,37 +1102,6 @@ async fn a_repeated_update_returns_the_first_receipt_and_never_runs_twice() {
             .unwrap(),
         None
     );
-}
-
-/// Writes a receipt the way a gateway that stopped mid-request leaves it.
-pub(super) fn abandoned(
-    fixture: &Fixture,
-    request: u32,
-    mutation: Mutation,
-    before: Option<Before>,
-) {
-    let mut stored = Stored::new(
-        Some("phone-a".to_owned()),
-        "digest".to_owned(),
-        mutation.clone(),
-        GitMutationReceipt {
-            request_id: id(request),
-            operation: mutation.kind(),
-            root: fixture.path().to_owned(),
-            state: GitReceiptState::Pending,
-            accepted_at: "2026-10-13T00:00:00Z".to_owned(),
-            finished_at: None,
-            outcome: None,
-            started_at: None,
-            progress: None,
-        },
-    );
-    stored.before = before;
-    assert!(matches!(
-        receipts::claim(&home(fixture), &stored).unwrap(),
-        receipts::Claim::Claimed
-    ));
-    receipts::clear_pid(&home(fixture), Some("phone-a"), &id(request));
 }
 
 #[tokio::test]

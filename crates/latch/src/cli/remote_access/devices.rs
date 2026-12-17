@@ -1,20 +1,19 @@
 //! Host identity, enrollment, controller grants, and bounded audit storage.
 
 use super::DevicePermission;
-use crate::session::paths::{LatchHome, DIR_MODE, FILE_MODE};
+use crate::session::paths::LatchHome;
 use anyhow::{anyhow, bail, Context};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use x25519_dalek::{PublicKey, StaticSecret};
 const MAX_PAIRED_DEVICES: usize = 32;
 const MAX_AUDIT_EVENTS: usize = 1_024;
 const MAX_AUDIT_BYTES: usize = 512 * 1024;
-#[cfg(all(target_os = "macos", not(test)))]
-const SECRET_SERVICE: &str = "co.cooperativ.latch.remote-access";
+/// Keychain service holding the remote-access identity secret.
+pub(crate) const SECRET_SERVICE: &str = "co.cooperativ.latch.remote-access";
 
 /// Public data for an enrolled controller.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -239,7 +238,7 @@ pub fn authorize_enrollment(
         bail!("controller identity is already enrolled");
     }
     let record = DeviceRecord {
-        device_id: random_hex(16)?,
+        device_id: crate::util::random_hex(16)?,
         name: name.to_owned(),
         public_key: device_public_key.to_owned(),
         permission,
@@ -513,11 +512,11 @@ fn identity(paths: &Paths) -> anyhow::Result<Identity> {
         return Ok(identity);
     }
     let mut private = [0_u8; 32];
-    fill_random(&mut private)?;
+    private.copy_from_slice(&crate::util::random_bytes(32)?);
     let secret = StaticSecret::from(private);
     let public = PublicKey::from(&secret);
     let identity = Identity {
-        device_id: random_hex(16)?,
+        device_id: crate::util::random_hex(16)?,
         private_key: crate::hex::encode(secret.as_bytes()),
         public_key: crate::hex::encode(public.as_bytes()),
         key_generation: initial_key_generation(),
@@ -543,11 +542,16 @@ fn ensure_root(paths: &Paths) -> anyhow::Result<()> {
 }
 
 pub(super) fn ensure_private_directory(path: &Path) -> anyhow::Result<()> {
-    fs::create_dir_all(path).with_context(|| format!("cannot create {}", path.display()))?;
+    // Checked before tightening too, so a symlink's target is never chmodded.
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        fs::metadata(path).with_context(|| format!("cannot create {}", path.display()))?;
+        bail!("refusing symlinked private directory {}", path.display());
+    }
+    crate::fsio::ensure_private_dir(path)
+        .with_context(|| format!("cannot create {}", path.display()))?;
     if fs::symlink_metadata(path)?.file_type().is_symlink() {
         bail!("refusing symlinked private directory {}", path.display());
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE))?;
     if fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
         bail!("refusing non-private directory {}", path.display());
     }
@@ -592,24 +596,7 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         .parent()
         .ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
     ensure_private_directory(parent)?;
-    let temporary = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("state"),
-        random_hex(8)?
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(FILE_MODE))?;
-    fs::rename(&temporary, path)?;
-    OpenOptions::new().read(true).open(parent)?.sync_all()?;
+    crate::fsio::write_private_atomic(path, bytes)?;
     Ok(())
 }
 
@@ -698,37 +685,14 @@ fn load_identity_secret(paths: &Paths, _account: &str) -> anyhow::Result<String>
         .context("stored remote-access identity is not UTF-8")
 }
 
-fn fill_random(bytes: &mut [u8]) -> anyhow::Result<()> {
-    OpenOptions::new()
-        .read(true)
-        .open("/dev/urandom")?
-        .read_exact(bytes)?;
-    Ok(())
-}
-
-pub(crate) fn random_hex(bytes: usize) -> anyhow::Result<String> {
-    let mut data = vec![0_u8; bytes];
-    fill_random(&mut data)?;
-    Ok(crate::hex::encode(&data))
-}
-
 fn valid_prefixed_id(value: &str, prefix: &str) -> bool {
     value
         .strip_prefix(&format!("{prefix}_"))
-        .is_some_and(|hex| {
-            hex.len() == 32
-                && hex
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
+        .is_some_and(|hex| crate::hex::is_lower_hex(hex, 32))
 }
 
 fn decode_static_key(value: &str) -> anyhow::Result<Vec<u8>> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !crate::hex::is_lower_hex(value, 64) {
         bail!("device key must be 32-byte lowercase hexadecimal");
     }
     crate::hex::decode(value).ok_or_else(|| anyhow!("invalid hex value"))

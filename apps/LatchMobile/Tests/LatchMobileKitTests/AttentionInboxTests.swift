@@ -241,7 +241,7 @@ final class AttentionInboxTests: XCTestCase {
 
         await model.openAttention(sessionID: Self.session, incidentID: Self.incidentID)
         XCTAssertNil(model.requestedSessionID)
-        await model.connectPairedDevice(record(.observe))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .observe))
         await model.waitForAttentionOpen()
 
         XCTAssertEqual(model.requestedSessionID ?? model.quietSessionID, Self.session)
@@ -368,39 +368,22 @@ final class AttentionInboxTests: XCTestCase {
 
     private func linkedModel(_ permission: DevicePermission = .observe) async -> AppModel {
         let model = makeModel()
-        await model.connectPairedDevice(record(permission))
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: permission))
         await model.waitForAttention()
         return model
     }
 
     private func makeModel() -> AppModel {
-        let model = AppModel(
-            pairedGatewayFactory: { _ in
-                LatchGateway(
-                    link: try GatewayLink(address: "https://mac.local:8787", token: "token"),
-                    session: StubProtocol.session()
-                )
-            },
+        let model = makePairedModel(
             presentationStore: MemorySessionPresentationStore(),
             newSessionFolderStore: MemoryNewSessionFolderStore(),
+            authenticator: nil,
             loadsSavedChatCatalog: false,
             deliveredAlerts: alerts,
             watchesAttention: false
         )
         addTeardownBlock { await model.unlink() }
         return model
-    }
-
-    private func record(_ permission: DevicePermission) -> PairedDeviceRecord {
-        PairedDeviceRecord(
-            deviceId: "phone",
-            name: "Phone",
-            devicePublicKey: String(repeating: "11", count: 32),
-            mac: PairedMac(deviceId: "mac", publicKey: String(repeating: "22", count: 32), name: "Mac"),
-            permission: permission,
-            comparison: "0123 4567 89ab cdef",
-            controlPlane: URL(string: "https://control.example")!
-        )
     }
 
     private static func fixture(_ name: String) throws -> String {
@@ -415,16 +398,10 @@ final class AttentionInboxTests: XCTestCase {
     """
 
     private static func capabilities(attention: Bool = true) -> String {
-        """
-        {"protocolVersion":2,"productVersion":"2.0.0",
-         "capabilities":{"create":true,"openViewer":true,"localAttach":true,
-          "cloudAttach":false,"selfUpdate":true,"extensions":[]},
-         "endpoints":{"sessions":true,"preview":true,"terminal":true,"conversation":true,
-          "browseDirectories":true,"createSession":true,"stopSession":true,
-          "savedChats":false,"savedChatResume":false},
-         "features":{"exclusiveTerminal":true\(attention ? #","attention":1"# : "")},
-         "gatewayInstanceId":"gw-a-b","operationRetentionSeconds":600}
-        """
+        gatewayCapabilitiesJSON(
+            endpoints: creationEndpoints + #","stopSession":true,"savedChats":false,"savedChatResume":false"#,
+            features: #""exclusiveTerminal":true"# + (attention ? #","attention":1"# : "")
+        )
     }
 }
 

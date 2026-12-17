@@ -44,7 +44,7 @@ pub mod plan;
 pub mod webhook;
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -101,13 +101,6 @@ impl Default for DeliveryConfig {
             log: false,
         }
     }
-}
-
-/// Random bytes from the kernel.
-pub(crate) fn random_bytes(count: usize) -> std::io::Result<Vec<u8>> {
-    let mut buffer = vec![0u8; count];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut buffer)?;
-    Ok(buffer)
 }
 
 /// What one [`Worker::step`] did.
@@ -824,7 +817,7 @@ pub fn synthetic_event(
     as_of: &str,
     now_ms: u64,
 ) -> std::io::Result<AttentionEvent> {
-    let nonce = crate::hex::encode(&random_bytes(8)?);
+    let nonce = crate::util::random_hex(8)?;
     let filters = &destination.filters;
     let at = rfc3339(now_ms);
     Ok(AttentionEvent {

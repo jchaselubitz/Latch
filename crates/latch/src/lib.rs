@@ -8,8 +8,10 @@ pub mod cli;
 /// Agent-neutral conversation domain and connector boundary.
 pub(crate) mod conversation;
 pub mod engine;
+mod fsio;
 mod hex;
 pub mod observer;
 pub mod session;
+mod time;
 mod util;
 pub mod watchdog;

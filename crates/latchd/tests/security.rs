@@ -5,15 +5,15 @@
 //! a hostile neighbour on the same host. When one of these fails, read the
 //! matching section of that document before changing the assertion.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use latchd::client::{self, Client};
+use latchd::client;
 use latchd::daemon::{PARSER_BACKLOG_CAP, SURFACE_QUEUE_CAP};
 use latchd::paths::{EXIT_RECORD, KERNEL_RECORD};
 use latchd::protocol::{
@@ -21,143 +21,34 @@ use latchd::protocol::{
 };
 use latchd::pty::EXIT_BAD_CWD;
 
-struct Daemon {
-    _dir: tempfile::TempDir,
-    session_dir: PathBuf,
-    socket: PathBuf,
-    child: Child,
+mod support;
+use support::Daemon;
+
+const SEC_PREFIX: &str = "latchd-sec-";
+const WAIT: Duration = Duration::from_secs(10);
+
+/// A daemon with the security suite's fixed shape: id `ses_security`, 40x10,
+/// launched through `/bin/sh` so a prelude can set resource limits.
+fn spawn(script: &str) -> Daemon {
+    launch(script, "/", "")
 }
 
-/// How a daemon under test is launched.
-struct Launch<'a> {
-    script: &'a str,
-    cwd: &'a str,
-    /// Shell fragment run before `exec latchd`, for resource limits.
-    prelude: &'a str,
-}
-
-impl Daemon {
-    fn spawn(script: &str) -> Self {
-        Self::launch(Launch {
-            script,
-            cwd: "/",
-            prelude: "",
-        })
-    }
-
-    fn launch(launch: Launch<'_>) -> Self {
-        let dir = short_tempdir();
-        let session_dir = dir.path().join("session");
-        std::fs::create_dir(&session_dir).unwrap();
-        let socket = dir.path().join(format!("{}.sock", suffix()));
-        assert!(socket.as_os_str().len() < 100);
-        let mut child = daemon_command(&socket, &session_dir, launch)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn latchd");
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready.trim(), "ready");
-        Self {
-            _dir: dir,
-            session_dir,
-            socket,
-            child,
-        }
-    }
-
-    fn client(&self) -> Client {
-        Client::connect(&self.socket).expect("connect")
-    }
-
-    fn stat(&self) -> latchd::protocol::Stat {
-        client::stat(&self.socket).expect("stat")
-    }
-
-    fn text(&self) -> String {
-        self.client()
-            .snapshot(SnapshotFormat::Text, 0)
-            .unwrap()
-            .text
-            .unwrap()
-    }
-
-    fn wait_text(&self, needle: &str) -> String {
-        wait_for(&format!("screen to show {needle:?}"), || {
-            let text = self.text();
-            text.contains(needle).then_some(text)
-        })
-    }
-
-    fn wait_state(&self, state: State) {
-        wait_for(&format!("state {state:?}"), || {
-            (self.stat().state == state).then_some(())
-        });
-    }
-
-    fn child_alive(&self) -> bool {
-        let pid = self.stat().child_pid;
-        // SAFETY: signal zero only asks whether the pid exists.
-        unsafe { libc::kill(pid, 0) == 0 }
-    }
+fn launch(script: &str, cwd: &str, prelude: &str) -> Daemon {
+    Daemon::builder(script)
+        .id("ses_security")
+        .cwd(cwd)
+        .prelude(prelude)
+        .prefix(SEC_PREFIX)
+        .timeout(WAIT)
+        .launch()
 }
 
 fn short_tempdir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("latchd-sec-")
-        .tempdir_in("/tmp")
-        .expect("tempdir")
+    support::short_tempdir(SEC_PREFIX)
 }
 
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = client::call(&self.socket, &Request::Kill);
-        let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.socket);
-    }
-}
-
-fn daemon_command(socket: &Path, session_dir: &Path, launch: Launch<'_>) -> Command {
-    let latchd = env!("CARGO_BIN_EXE_latchd");
-    let mut command = Command::new("/bin/sh");
-    command
-        .arg("-c")
-        .arg(format!("{} exec \"$0\" \"$@\"", launch.prelude))
-        .arg(latchd)
-        .args(["run", "--id", "ses_security", "--socket"])
-        .arg(socket)
-        .arg("--session-dir")
-        .arg(session_dir)
-        .args(["--cwd", launch.cwd, "--cols", "40", "--rows", "10"])
-        .args(["--quiet-ms", "200", "--", "/bin/sh", "-c", launch.script]);
-    command
-}
-
-fn suffix() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    format!(
-        "{:x}{:x}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .subsec_nanos(),
-        N.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Some(value) = probe() {
-            return value;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(20));
-    }
+fn wait_for<T>(what: &str, probe: impl FnMut() -> Option<T>) -> T {
+    support::wait_for(WAIT, what, probe)
 }
 
 fn mode_of(path: &Path) -> u32 {
@@ -190,7 +81,7 @@ fn run_latchd_expect_failure(args: &[&str]) -> String {
 
 #[test]
 fn socket_and_records_are_owner_only() {
-    let daemon = Daemon::spawn("exit 3");
+    let daemon = spawn("exit 3");
     assert_eq!(mode_of(&daemon.socket), 0o600, "socket mode");
     assert_eq!(
         mode_of(&daemon.session_dir.join(KERNEL_RECORD)),
@@ -207,7 +98,7 @@ fn socket_and_records_are_owner_only() {
 
 #[test]
 fn a_live_socket_is_not_hijacked_by_a_second_daemon() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     let first_pid = daemon.stat().daemon_pid;
     let output = Command::new(env!("CARGO_BIN_EXE_latchd"))
         .args(["run", "--id", "ses_intruder", "--socket"])
@@ -236,11 +127,7 @@ fn command_line_rejects_unsafe_ids_and_dimensions() {
 
 #[test]
 fn a_cwd_that_cannot_be_entered_fails_closed() {
-    let daemon = Daemon::launch(Launch {
-        script: "pwd; sleep 30",
-        cwd: "/definitely/not/a/directory",
-        prelude: "",
-    });
+    let daemon = launch("pwd; sleep 30", "/definitely/not/a/directory", "");
     daemon.wait_state(State::Exited);
     let stat = daemon.stat();
     assert_eq!(stat.exit.unwrap().status, Some(EXIT_BAD_CWD));
@@ -254,7 +141,7 @@ fn a_cwd_that_cannot_be_entered_fails_closed() {
 
 #[test]
 fn oversized_and_malformed_frames_close_only_that_connection() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     let before = daemon.stat().control_failures;
 
     // A frame header claiming more than MAX_FRAME bytes.
@@ -292,7 +179,7 @@ fn oversized_and_malformed_frames_close_only_that_connection() {
 
 #[test]
 fn a_protocol_mismatch_never_reaches_the_surface() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     let mut stream = UnixStream::connect(&daemon.socket).unwrap();
     protocol::write_frame(
         &mut stream,
@@ -310,7 +197,7 @@ fn a_protocol_mismatch_never_reaches_the_surface() {
 
 #[test]
 fn dimensions_are_bounded_on_resize_and_attach() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     let error = daemon
         .client()
         .call(&Request::Resize {
@@ -350,7 +237,7 @@ fn dimensions_are_bounded_on_resize_and_attach() {
 
 #[test]
 fn signal_is_refused_once_the_child_has_exited() {
-    let daemon = Daemon::spawn("exit 0");
+    let daemon = spawn("exit 0");
     daemon.wait_state(State::Exited);
     let error = daemon
         .client()
@@ -360,7 +247,7 @@ fn signal_is_refused_once_the_child_has_exited() {
         .unwrap_err();
     assert!(error.to_string().contains("exited"), "{error}");
     // Negative signal numbers are refused before reaching kill(2).
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     assert!(daemon
         .client()
         .call(&Request::Signal { signal: -1 })
@@ -375,7 +262,7 @@ fn signal_is_refused_once_the_child_has_exited() {
 fn child_output_flood_is_bounded_by_backpressure() {
     // 96 MiB of NULs with no surface attached: without a bound the parser
     // queue would absorb all of it.
-    let daemon = Daemon::spawn("head -c 100663296 /dev/zero; echo FLOOD_DONE; sleep 30");
+    let daemon = spawn("head -c 100663296 /dev/zero; echo FLOOD_DONE; sleep 30");
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut peak = 0;
     let mut samples = 0;
@@ -406,7 +293,7 @@ fn child_output_flood_is_bounded_by_backpressure() {
 
 #[test]
 fn a_slow_surface_is_evicted_within_its_bound_and_the_child_continues() {
-    let daemon = Daemon::spawn("head -c 33554432 /dev/zero; echo SLOW_DONE; sleep 30");
+    let daemon = spawn("head -c 33554432 /dev/zero; echo SLOW_DONE; sleep 30");
     // Attach and never read.
     let surface = client::attach(&daemon.socket, 40, 10).unwrap();
     daemon.wait_text("SLOW_DONE");
@@ -423,9 +310,8 @@ fn a_slow_surface_is_evicted_within_its_bound_and_the_child_continues() {
 
 #[test]
 fn random_bytes_from_the_child_do_not_take_the_kernel_down() {
-    let daemon = Daemon::spawn(
-        "head -c 4194304 /dev/urandom; printf '\\033c\\033[?1049l'; echo SURVIVED; sleep 30",
-    );
+    let daemon =
+        spawn("head -c 4194304 /dev/urandom; printf '\\033c\\033[?1049l'; echo SURVIVED; sleep 30");
     daemon.wait_text("SURVIVED");
     let stat = daemon.stat();
     assert_eq!(stat.state, State::Running);
@@ -450,7 +336,7 @@ fn random_bytes_from_the_child_do_not_take_the_kernel_down() {
 
 #[test]
 fn titles_from_the_child_are_display_text_only() {
-    let daemon = Daemon::spawn("printf '\\033]2;evil\\001\\002title\\007'; echo TITLED; sleep 30");
+    let daemon = spawn("printf '\\033]2;evil\\001\\002title\\007'; echo TITLED; sleep 30");
     daemon.wait_text("TITLED");
     let title = wait_for("a title", || daemon.stat().title);
     assert_eq!(title, "eviltitle");
@@ -469,11 +355,7 @@ fn titles_from_the_child_are_display_text_only() {
 
 #[test]
 fn descriptor_exhaustion_does_not_end_the_session() {
-    let mut daemon = Daemon::launch(Launch {
-        script: "sleep 60",
-        cwd: "/",
-        prelude: "ulimit -n 48;",
-    });
+    let mut daemon = launch("sleep 60", "/", "ulimit -n 48;");
     let child_pid = daemon.stat().child_pid;
 
     // Far more connections than the daemon can hold descriptors for. Each is
@@ -505,7 +387,7 @@ fn descriptor_exhaustion_does_not_end_the_session() {
 
 #[test]
 fn many_idle_control_connections_do_not_block_others() {
-    let daemon = Daemon::spawn("sleep 30");
+    let daemon = spawn("sleep 30");
     let idle: Vec<UnixStream> = (0..32)
         .map(|_| UnixStream::connect(&daemon.socket).unwrap())
         .collect();
