@@ -1,4 +1,5 @@
 import Foundation
+import LatchRemoteLinkCore
 
 public struct RemoteEnrollmentClaim: Decodable, Equatable, Sendable {
     public let version: Int
@@ -76,6 +77,32 @@ public enum ControlPlaneError: Error, Equatable, Sendable, LocalizedError {
     /// The network failed.
     case transport(String)
 
+    /// A refusal the phone cannot retry its way out of is `rejected`.
+    init(_ failure: ControlPlaneFailure) {
+        switch failure {
+        case .transport(let detail):
+            self = .transport(detail)
+        case .malformedResponse(let detail):
+            self = .malformedResponse(detail)
+        case .http(let status, let path, let code, let reason):
+            let reason = reason ?? code ?? ""
+            switch status {
+            case 401, 403, 404, 409, 410:
+                self = .rejected(
+                    reason.isEmpty
+                        ? "The control plane rejected this Remote Link operation."
+                        : reason
+                )
+            default:
+                self = .http(
+                    status: status,
+                    path: path,
+                    reason: reason.isEmpty ? "request failed" : reason
+                )
+            }
+        }
+    }
+
     public var message: String {
         switch self {
         case .rejected(let reason):
@@ -123,13 +150,10 @@ public protocol ControlPlaneClient: Sendable {
 
 /// HTTP implementation of Remote Link enrollment and control operations.
 public actor HTTPControlPlaneClient: ControlPlaneClient, SignalingClient {
-    private let baseURL: URL
-    private let session: URLSession
-    private let decoder = JSONDecoder()
+    let transport: ControlPlaneTransport
 
     public init(baseURL: URL, session: URLSession = .shared) {
-        self.baseURL = baseURL
-        self.session = session
+        transport = ControlPlaneTransport(baseURL: baseURL, session: session)
     }
 
     public func claimRemoteEnrollment(
@@ -145,7 +169,7 @@ public actor HTTPControlPlaneClient: ControlPlaneClient, SignalingClient {
             "publicKey": publicKey,
         ])
         return try await request(
-            path: "/v1/enrollments/\(escape(enrollmentId))/claim",
+            path: "/v1/enrollments/\(ControlPlaneTransport.escape(enrollmentId))/claim",
             method: "POST",
             body: body,
             accessToken: nil
@@ -154,7 +178,7 @@ public actor HTTPControlPlaneClient: ControlPlaneClient, SignalingClient {
 
     public func device(deviceId: String, accessToken: String) async throws -> PairingConfirmation {
         try await request(
-            path: "/v1/devices/\(escape(deviceId))",
+            path: "/v1/devices/\(ControlPlaneTransport.escape(deviceId))",
             method: "GET",
             body: nil,
             accessToken: accessToken
@@ -163,7 +187,7 @@ public actor HTTPControlPlaneClient: ControlPlaneClient, SignalingClient {
 
     public func revoke(deviceId: String, accessToken: String) async throws {
         let _: NoContent = try await request(
-            path: "/v1/devices/\(escape(deviceId))/revoke",
+            path: "/v1/devices/\(ControlPlaneTransport.escape(deviceId))/revoke",
             method: "POST",
             body: Data("{}".utf8),
             accessToken: accessToken
@@ -189,72 +213,15 @@ public actor HTTPControlPlaneClient: ControlPlaneClient, SignalingClient {
         )
     }
 
-    func escape(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
-    }
-
-    func request<T: Decodable>(
+    func request<T: Decodable & Sendable>(
         path: String,
         method: String,
         body: Data?,
         accessToken: String?
     ) async throws -> T {
-        guard let url = URL(string: baseURL.absoluteString + path) else {
-            throw ControlPlaneError.transport("\(baseURL.absoluteString + path) is not a usable address")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let accessToken {
-            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        }
-        if let body {
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw ControlPlaneError.transport(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw ControlPlaneError.malformedResponse("no HTTP status")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw Self.error(status: http.statusCode, path: path, data: data)
-        }
-        if data.isEmpty, let empty = NoContent() as? T {
-            return empty
-        }
-        do {
-            return try decoder.decode(T.self, from: data)
-        } catch {
-            throw ControlPlaneError.malformedResponse(String(describing: error))
-        }
+        let result: Result<T, ControlPlaneFailure> = await transport.send(
+            path: path, method: method, token: accessToken, body: body
+        )
+        return try result.mapError(ControlPlaneError.init).get()
     }
-
-    /// Turns a control-plane error body into a typed failure.
-    static func error(status: Int, path: String, data: Data) -> ControlPlaneError {
-        let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let code = body?["error"] as? String
-        let reason = body?["reason"] as? String ?? code ?? ""
-        switch status {
-        case 401, 403, 404, 409, 410:
-            return .rejected(
-                reason.isEmpty
-                    ? "The control plane rejected this Remote Link operation."
-                    : reason
-            )
-        default:
-            return .http(
-                status: status,
-                path: path,
-                reason: reason.isEmpty ? "request failed" : reason
-            )
-        }
-    }
-
 }

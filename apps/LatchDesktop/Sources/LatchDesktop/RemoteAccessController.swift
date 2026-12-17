@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import LatchRemoteLinkCore
 
 /// Owns every Desktop-launched Remote Link helper and the explicit enrollment
 /// decision. The ordinary `latch` command remains a local grant authority and

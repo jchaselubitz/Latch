@@ -1,0 +1,20 @@
+{
+  "links": [
+    {
+      "version": 1,
+      "linkId": "link_fixture_00000001",
+      "peerDeviceId": "dev_fixture_00000001",
+      "peerPublicKey": "2222222222222222222222222222222222222222222222222222222222222222",
+      "permission": "control",
+      "grantRevision": 7
+    },
+    {
+      "version": 1,
+      "linkId": "link_fixture_00000002",
+      "peerDeviceId": "dev_fixture_00000002",
+      "peerPublicKey": "4444444444444444444444444444444444444444444444444444444444444444",
+      "permission": "future-permission",
+      "grantRevision": 2
+    }
+  ]
+}

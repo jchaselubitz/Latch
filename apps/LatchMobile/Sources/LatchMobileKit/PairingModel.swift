@@ -1,4 +1,5 @@
 import Foundation
+import LatchRemoteLinkCore
 import Observation
 
 #if canImport(AVFoundation)
@@ -355,49 +356,9 @@ public final class PairingModel {
     }
 
     /// This phone's name, reduced to what the control plane will accept.
-    ///
-    /// The service takes letters, digits, spaces, and `. _ ' ( ) -`, up to 64
-    /// characters, and answers anything else with a 400. A phone called
-    /// "Jake’s iPhone" — with the typographic apostrophe iOS puts there —
-    /// would otherwise fail pairing with a message about the control plane
-    /// rather than about the name, so the name is fixed here instead.
-    ///
-    /// Typographic punctuation is folded to its ASCII equivalent before
-    /// anything is dropped, so the name survives as a name: that phone enrolls
-    /// as "Jake's iPhone" rather than losing the character to a space. The name
-    /// is composed first for the same reason: the service matches letters, and
-    /// a decomposed accent is a combining mark rather than part of one.
     static func enrollableName(_ raw: String) -> String {
-        let allowed = CharacterSet.letters
-            .union(.decimalDigits)
-            .union(CharacterSet(charactersIn: " ._'()-"))
-        let folded = String(
-            raw.precomposedStringWithCanonicalMapping.map { Self.punctuationFolding[$0] ?? $0 }
-        )
-        let cleaned = String(
-            String.UnicodeScalarView(folded.unicodeScalars.map { allowed.contains($0) ? $0 : " " })
-        )
-        let collapsed = cleaned
-            .split(separator: " ", omittingEmptySubsequences: true)
-            .joined(separator: " ")
-        // The control plane counts 64 characters; the Mac refuses more than
-        // 80 UTF-8 bytes. Both bounds hold, or the Mac rejects the pairing.
-        var bounded = String(collapsed.prefix(64))
-        while bounded.utf8.count > maxEnrollableNameBytes { bounded.removeLast() }
-        bounded = bounded.trimmingCharacters(in: .whitespaces)
-        return bounded.isEmpty ? defaultDeviceName : bounded
+        DeviceName.enrollable(raw, policy: .phone, fallback: defaultDeviceName)
     }
-
-    /// Mirrors `MAX_DEVICE_NAME_BYTES` on the Mac and
-    /// `fixtures/remote-link/v1/device-names.json`.
-    static let maxEnrollableNameBytes = 80
-
-    /// Punctuation the platforms put in device names that the control plane's
-    /// label set does not accept, mapped to the character it stands for.
-    private static let punctuationFolding: [Character: Character] = [
-        "\u{2018}": "'", "\u{2019}": "'", "\u{02BC}": "'", "\u{00B4}": "'", "`": "'",
-        "\u{2013}": "-", "\u{2014}": "-", "\u{2212}": "-",
-    ]
 
     // MARK: - Permission state and revocation
 

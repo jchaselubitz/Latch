@@ -36,7 +36,7 @@ let usesDictationKit: Bool = {
 
 let package = Package(
     name: "LatchDictation",
-    platforms: [.iOS(.v17), .macOS(.v14)],
+    platforms: [.iOS("26.0"), .macOS("27.0")],
     products: [
         .library(name: "LatchDictation", targets: ["LatchDictation"]),
     ],

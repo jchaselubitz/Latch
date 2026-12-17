@@ -1,4 +1,5 @@
 import Foundation
+import LatchRemoteLinkCore
 
 public struct GatewayLink: Equatable, Sendable, Codable {
     public let url: URL
@@ -968,11 +969,4 @@ struct AttentionPreferencesDocument: Codable {
     var mutedSessions: [String]
     var stall: Stall
     var explicitWatches: [Watch]
-}
-
-/// The answer of a route that carries nothing: a 204 or an empty body. Shared by
-/// the gateway and control-plane clients.
-struct NoContent: Decodable {
-    init() {}
-    init(from decoder: Decoder) throws {}
 }

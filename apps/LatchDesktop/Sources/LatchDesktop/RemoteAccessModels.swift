@@ -1,13 +1,8 @@
 import Foundation
+import LatchRemoteLinkCore
 
-/// The grant the Mac enforces before every proxied action.
-enum DevicePermission: String, Codable, CaseIterable, Identifiable, Sendable {
-    case observe
-    case interact
-    case control
-
-    var id: String { rawValue }
-
+/// How this app words a phone's grant.
+extension DevicePermission {
     var label: String {
         switch self {
         case .observe: return "Observe"
@@ -21,16 +16,6 @@ enum DevicePermission: String, Codable, CaseIterable, Identifiable, Sendable {
         case .observe: return "Read sessions, conversations, and events."
         case .interact: return "Also send messages and resolve prompts."
         case .control: return "Control sessions and open the terminal."
-        }
-    }
-
-    func permits(_ required: DevicePermission) -> Bool { rank >= required.rank }
-
-    private var rank: Int {
-        switch self {
-        case .observe: return 0
-        case .interact: return 1
-        case .control: return 2
         }
     }
 }

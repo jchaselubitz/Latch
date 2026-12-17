@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LatchRemoteLinkCore
 import Security
 
 /// Credentials for this Mac at one control-plane deployment.
@@ -140,34 +141,20 @@ enum ControlPlaneHostError: LocalizedError, Equatable, Sendable {
         }
     }
 
+    init(_ failure: ControlPlaneFailure) {
+        switch failure {
+        case .transport(let detail):
+            self = .transport(detail)
+        case .malformedResponse(let detail):
+            self = .malformedResponse(detail)
+        case .http(let status, let path, let code, let reason):
+            self = .http(status: status, path: path, reason: reason ?? code ?? "request failed")
+        }
+    }
+
     var isStaleCredential: Bool {
         guard case .http(let status, _, _) = self else { return false }
         return status == 401 || status == 404
-    }
-}
-
-enum ControlPlaneLabel {
-    static let fallback = "Latch Mac"
-    private static let maxScalars = 64
-    private static let substitutions: [Character: Character] = [
-        "\u{2018}": "'", "\u{2019}": "'", "\u{02BC}": "'", "\u{00B4}": "'", "`": "'",
-        "\u{2013}": "-", "\u{2014}": "-", "\u{2212}": "-",
-    ]
-    private static let allowed: CharacterSet = CharacterSet.letters
-        .union(.decimalDigits)
-        .union(CharacterSet(charactersIn: " ._'()-"))
-        .subtracting(.nonBaseCharacters)
-
-    static func enrollable(_ raw: String, fallback: String = ControlPlaneLabel.fallback) -> String {
-        let composed = raw.precomposedStringWithCanonicalMapping
-        let folded = String(composed.map { substitutions[$0] ?? $0 })
-        let cleaned = String(
-            String.UnicodeScalarView(folded.unicodeScalars.map { allowed.contains($0) ? $0 : " " })
-        )
-        var bounded = cleaned.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
-        while bounded.unicodeScalars.count > maxScalars { bounded.removeLast() }
-        let trimmed = bounded.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? fallback : trimmed
     }
 }
 
@@ -186,33 +173,6 @@ struct RemoteLinkAssignment: Equatable, Sendable {
 struct RemoteLinkAdmission: Equatable, Sendable {
     let relayURL: String
     let admission: String
-}
-
-struct ControlPlaneRemoteLink: Decodable, Equatable, Sendable {
-    let version: Int
-    let linkId: String
-    let peerDeviceId: String
-    let peerPublicKey: String
-    let permission: DevicePermission
-    let grantRevision: UInt64
-}
-
-struct ControlPlaneRelayAdmission: Decodable, Equatable, Sendable {
-    let version: Int
-    let relayUrl: String
-    let admission: String
-    let expiresAt: UInt64
-}
-
-struct ControlPlaneLeaseExtension: Decodable, Equatable, Sendable {
-    let leaseId: String
-    let expiresAt: UInt64
-    let claim: String
-
-    enum CodingKeys: String, CodingKey {
-        case leaseId, expiresAt
-        case claim = "extension"
-    }
 }
 
 struct ControlPlaneEnrollment: Decodable, Equatable, Sendable {
@@ -250,9 +210,9 @@ protocol ControlPlaneHostAPI: Sendable {
     func cancelEnrollment(deviceToken: String, enrollmentID: String) async throws
     func setPairingPermission(deviceToken: String, clientDeviceID: String, permission: DevicePermission) async throws
     func revokePairing(deviceToken: String, clientDeviceID: String) async throws
-    func remoteLinks(deviceToken: String) async throws -> [ControlPlaneRemoteLink]
-    func relayAdmission(deviceToken: String, peerDeviceID: String) async throws -> ControlPlaneRelayAdmission
-    func renewRelayLease(deviceToken: String, leaseID: String) async throws -> ControlPlaneLeaseExtension
+    func remoteLinks(deviceToken: String) async throws -> [RemoteLinkDirectoryEntry]
+    func relayAdmission(deviceToken: String, peerDeviceID: String) async throws -> RelayAdmission
+    func renewRelayLease(deviceToken: String, leaseID: String) async throws -> RelayLeaseExtension
     /// Asks for one attention alert, optionally carrying a payload sealed to
     /// the phone. Returns whether it was delivered.
     func notifyAttention(deviceToken: String, clientDeviceID: String, eventID: String, sealed: String?, incidentID: String?) async throws -> Bool
@@ -262,12 +222,10 @@ protocol ControlPlaneHostAPI: Sendable {
 }
 
 actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
-    private let baseURL: URL
-    private let session: URLSession
+    private let transport: ControlPlaneTransport
 
     init(baseURL: URL, session: URLSession = .shared) {
-        self.baseURL = baseURL
-        self.session = session
+        transport = ControlPlaneTransport(baseURL: baseURL, session: session)
     }
 
     func claimAccount(invitation: String, label: String) async throws -> String {
@@ -289,8 +247,8 @@ actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
     }
 
     func rotateHostKey(deviceToken: String, deviceID: String, publicKey: String) async throws {
-        let _: Empty = try await send(
-            path: "/v1/devices/\(escape(deviceID))/rotate-key", method: "POST",
+        let _: NoContent = try await send(
+            path: "/v1/devices/\(ControlPlaneTransport.escape(deviceID))/rotate-key", method: "POST",
             token: deviceToken, body: ["publicKey": publicKey]
         )
     }
@@ -307,7 +265,7 @@ actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
         grantRevision: UInt64
     ) async throws -> ControlPlaneEnrollmentReceipt {
         try await send(
-            path: "/v1/enrollments/\(escape(enrollmentID))/complete", method: "POST", token: deviceToken,
+            path: "/v1/enrollments/\(ControlPlaneTransport.escape(enrollmentID))/complete", method: "POST", token: deviceToken,
             body: [
                 "controllerPublicKey": controllerPublicKey,
                 "permission": permission.rawValue,
@@ -317,40 +275,40 @@ actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
     }
 
     func cancelEnrollment(deviceToken: String, enrollmentID: String) async throws {
-        let _: Empty = try await send(
-            path: "/v1/enrollments/\(escape(enrollmentID))", method: "DELETE", token: deviceToken, body: nil
+        let _: NoContent = try await send(
+            path: "/v1/enrollments/\(ControlPlaneTransport.escape(enrollmentID))", method: "DELETE", token: deviceToken, body: nil
         )
     }
 
     func setPairingPermission(deviceToken: String, clientDeviceID: String, permission: DevicePermission) async throws {
-        let _: Empty = try await send(
+        let _: NoContent = try await send(
             path: "/v1/pairings", method: "POST", token: deviceToken,
             body: ["clientDeviceId": clientDeviceID, "permission": permission.rawValue]
         )
     }
 
     func revokePairing(deviceToken: String, clientDeviceID: String) async throws {
-        let _: Empty = try await send(
-            path: "/v1/pairings/\(escape(clientDeviceID))", method: "DELETE", token: deviceToken, body: nil
+        let _: NoContent = try await send(
+            path: "/v1/pairings/\(ControlPlaneTransport.escape(clientDeviceID))", method: "DELETE", token: deviceToken, body: nil
         )
     }
 
-    func remoteLinks(deviceToken: String) async throws -> [ControlPlaneRemoteLink] {
-        struct Response: Decodable { let links: [ControlPlaneRemoteLink] }
+    func remoteLinks(deviceToken: String) async throws -> [RemoteLinkDirectoryEntry] {
+        struct Response: Decodable { let links: [RemoteLinkDirectoryEntry] }
         let response: Response = try await send(path: "/v1/remote-links", method: "GET", token: deviceToken, body: nil)
         return response.links
     }
 
-    func relayAdmission(deviceToken: String, peerDeviceID: String) async throws -> ControlPlaneRelayAdmission {
+    func relayAdmission(deviceToken: String, peerDeviceID: String) async throws -> RelayAdmission {
         try await send(
             path: "/v1/relay-admissions", method: "POST", token: deviceToken,
             body: ["peerDeviceId": peerDeviceID]
         )
     }
 
-    func renewRelayLease(deviceToken: String, leaseID: String) async throws -> ControlPlaneLeaseExtension {
+    func renewRelayLease(deviceToken: String, leaseID: String) async throws -> RelayLeaseExtension {
         try await send(
-            path: "/v1/relay-leases/\(escape(leaseID))/renew", method: "POST", token: deviceToken, body: [:]
+            path: "/v1/relay-leases/\(ControlPlaneTransport.escape(leaseID))/renew", method: "POST", token: deviceToken, body: [:]
         )
     }
 
@@ -384,58 +342,24 @@ actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
     }
 
     func revokeAttentionCredential(deviceToken: String) async throws {
-        let _: Empty = try await send(
+        let _: NoContent = try await send(
             path: "/v1/attention-credentials/current", method: "DELETE", token: deviceToken, body: nil
         )
     }
 
-    private struct Empty: Decodable {
-        init() {}
-        init(from decoder: Decoder) throws {}
-    }
-
-    private func escape(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
-    }
-
-    private func send<Response: Decodable>(
+    private func send<Response: Decodable & Sendable>(
         path: String,
         method: String,
         token: String?,
         body: [String: Any]?
     ) async throws -> Response {
-        guard let url = URL(string: baseURL.absoluteString + path) else {
-            throw ControlPlaneHostError.transport("\(baseURL.absoluteString + path) is not a usable address")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let result: Result<Response, ControlPlaneFailure>
         if let body {
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            result = await transport.send(path: path, method: method, token: token, json: body)
+        } else {
+            result = await transport.send(path: path, method: method, token: token)
         }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw ControlPlaneHostError.transport(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw ControlPlaneHostError.malformedResponse("no HTTP status")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let reason = object?["reason"] as? String ?? object?["error"] as? String ?? "request failed"
-            throw ControlPlaneHostError.http(status: http.statusCode, path: path, reason: reason)
-        }
-        if data.isEmpty, let empty = Empty() as? Response { return empty }
-        do {
-            return try JSONDecoder().decode(Response.self, from: data)
-        } catch {
-            throw ControlPlaneHostError.malformedResponse(String(describing: error))
-        }
+        return try result.mapError(ControlPlaneHostError.init).get()
     }
 }
 
@@ -546,7 +470,7 @@ final class ControlPlaneHost {
         publicKey: String,
         name: String
     ) async throws -> HostEnrollment {
-        let label = ControlPlaneLabel.enrollable(name)
+        let label = DeviceName.enrollable(name, policy: .mac, fallback: "Latch Mac")
         guard let invitation = ownerInvitation else {
             throw ControlPlaneHostError.malformedResponse(
                 "this Mac needs a one-use owner invitation before its first control-plane enrollment"
@@ -665,7 +589,7 @@ final class ControlPlaneHost {
             assignments.append(RemoteLinkAssignment(
                 peerDeviceID: link.peerDeviceId,
                 configuration: RemoteLinkHostConfiguration(
-                    purpose: "session", relayUrl: admission.relayUrl, admission: admission.admission,
+                    purpose: "session", relayUrl: admission.relayUrl.absoluteString, admission: admission.admission,
                     peerPublicKey: link.peerPublicKey, grantRevision: link.grantRevision
                 )
             ))
@@ -679,16 +603,16 @@ final class ControlPlaneHost {
         let admission = try await validatedAdmission(
             api: apiFactory(address), deviceToken: credentials.deviceToken, peerDeviceID: peerDeviceID
         )
-        return RemoteLinkAdmission(relayURL: admission.relayUrl, admission: admission.admission)
+        return RemoteLinkAdmission(relayURL: admission.relayUrl.absoluteString, admission: admission.admission)
     }
 
     /// Mints one relay admission and refuses any that is not the current
     /// version over WSS, so no caller can launch a helper on an unchecked one.
     private func validatedAdmission(
         api: ControlPlaneHostAPI, deviceToken: String, peerDeviceID: String
-    ) async throws -> ControlPlaneRelayAdmission {
+    ) async throws -> RelayAdmission {
         let admission = try await api.relayAdmission(deviceToken: deviceToken, peerDeviceID: peerDeviceID)
-        guard admission.version == 1, admission.relayUrl.hasPrefix("wss://") else {
+        guard admission.version == 1, admission.relayUrl.absoluteString.hasPrefix("wss://") else {
             throw ControlPlaneHostError.malformedResponse("unsupported or insecure Remote Link admission")
         }
         return admission
@@ -702,7 +626,7 @@ final class ControlPlaneHost {
         )
     }
 
-    func renewRemoteLinkLease(_ leaseID: String) async throws -> ControlPlaneLeaseExtension {
+    func renewRemoteLinkLease(_ leaseID: String) async throws -> RelayLeaseExtension {
         let (address, credentials) = try await configuredCredentials()
         return try await apiFactory(address).renewRelayLease(
             deviceToken: credentials.deviceToken, leaseID: leaseID

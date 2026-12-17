@@ -1,4 +1,5 @@
 import Foundation
+import LatchRemoteLinkCore
 
 protocol RemoteAccessProcess: AnyObject, Sendable {
     func stop()
@@ -188,7 +189,7 @@ final class RemoteAccessSupervisor: RemoteAccessProcess, @unchecked Sendable {
     /// refused rather than filtered.
     static let forbiddenArguments: Set<String> = ["serve", "--allow-remote", "--token-file"]
 
-    typealias LeaseRenewal = @Sendable (String) async throws -> ControlPlaneLeaseExtension
+    typealias LeaseRenewal = @Sendable (String) async throws -> RelayLeaseExtension
     typealias AdmissionRequest = @Sendable () async throws -> RemoteLinkAdmission
     typealias StatusHandler = @Sendable (HelperLinkStatus) -> Void
 

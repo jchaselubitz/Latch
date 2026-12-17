@@ -1,3 +1,4 @@
+import LatchRemoteLinkCore
 import XCTest
 @testable import LatchDesktop
 
@@ -34,10 +35,10 @@ final class StubControlPlaneHostAPI: ControlPlaneHostAPI, @unchecked Sendable {
         grantRevision: 4,
         remoteLinkId: "link_1"
     )
-    var links: [ControlPlaneRemoteLink] = []
-    var admission = ControlPlaneRelayAdmission(
+    var links: [RemoteLinkDirectoryEntry] = []
+    var admission = RelayAdmission(
         version: 1,
-        relayUrl: "wss://relay.example/v1/connect",
+        relayUrl: URL(string: "wss://relay.example/v1/connect")!,
         admission: "session-admission",
         expiresAt: 1_900_000_000
     )
@@ -82,15 +83,15 @@ final class StubControlPlaneHostAPI: ControlPlaneHostAPI, @unchecked Sendable {
         revoked.append(clientDeviceID)
     }
 
-    func remoteLinks(deviceToken: String) async throws -> [ControlPlaneRemoteLink] { links }
+    func remoteLinks(deviceToken: String) async throws -> [RemoteLinkDirectoryEntry] { links }
 
-    func relayAdmission(deviceToken: String, peerDeviceID: String) async throws -> ControlPlaneRelayAdmission {
+    func relayAdmission(deviceToken: String, peerDeviceID: String) async throws -> RelayAdmission {
         relayPeers.append(peerDeviceID)
         return admission
     }
 
-    func renewRelayLease(deviceToken: String, leaseID: String) async throws -> ControlPlaneLeaseExtension {
-        ControlPlaneLeaseExtension(leaseId: leaseID, expiresAt: 1_900_000_100, claim: "signed-extension")
+    func renewRelayLease(deviceToken: String, leaseID: String) async throws -> RelayLeaseExtension {
+        RelayLeaseExtension(leaseId: leaseID, expiresAt: 1_900_000_100, claim: "signed-extension")
     }
 
     var attention: [(String, String)] = []
@@ -271,9 +272,9 @@ final class ControlPlaneHostTests: XCTestCase {
 
     func testCurrentLinksReceiveFreshWSSAdmissions() async throws {
         let api = StubControlPlaneHostAPI()
-        api.links = [ControlPlaneRemoteLink(
+        api.links = [RemoteLinkDirectoryEntry(
             version: 1, linkId: "link_1", peerDeviceId: "dev_phone",
-            peerPublicKey: phoneKey, permission: .control, grantRevision: 8
+            peerPublicKey: phoneKey, permission: "control", grantRevision: 8
         )]
         let configurations = try await host(api: api).remoteLinkAssignments(
             publicKey: macKey, macName: "Mac"
@@ -293,5 +294,19 @@ final class ControlPlaneHostTests: XCTestCase {
         XCTAssertEqual(api.mirrored.first?.0, "dev_phone")
         XCTAssertEqual(api.mirrored.first?.1, .interact)
         XCTAssertEqual(api.revoked, ["dev_phone"])
+    }
+
+    func testControlPlaneFailuresKeepTheirStatusAndReason() {
+        func error(_ status: Int, code: String? = nil, reason: String? = nil) -> ControlPlaneHostError {
+            ControlPlaneHostError(.http(status: status, path: "/p", code: code, reason: reason))
+        }
+        XCTAssertEqual(error(403, code: "forbidden", reason: "No."), .http(status: 403, path: "/p", reason: "No."))
+        XCTAssertEqual(error(500, code: "internal"), .http(status: 500, path: "/p", reason: "internal"))
+        XCTAssertEqual(error(500), .http(status: 500, path: "/p", reason: "request failed"))
+        XCTAssertTrue(error(401).isStaleCredential)
+        XCTAssertTrue(error(404).isStaleCredential)
+        XCTAssertFalse(error(403).isStaleCredential)
+        XCTAssertEqual(ControlPlaneHostError(.transport("down")), .transport("down"))
+        XCTAssertEqual(ControlPlaneHostError(.malformedResponse("bad")), .malformedResponse("bad"))
     }
 }

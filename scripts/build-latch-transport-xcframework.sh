@@ -8,7 +8,7 @@ cd "$repo_root"
 framework_dir="${LATCH_TRANSPORT_FRAMEWORK_DIR:-apps/LatchMobile/Native/LatchTransportFFI.xcframework}"
 generated_dir="${LATCH_TRANSPORT_GENERATED_DIR:-apps/LatchMobile/Sources/LatchTransportNative/Generated}"
 scratch_dir="${LATCH_TRANSPORT_BUILD_DIR:-${TMPDIR:-/tmp}/latch-transport-xcframework}"
-deployment_target="${LATCH_TRANSPORT_IOS_DEPLOYMENT_TARGET:-17.0}"
+deployment_target="${LATCH_TRANSPORT_IOS_DEPLOYMENT_TARGET:-26.0}"
 
 required_targets=(
   aarch64-apple-ios

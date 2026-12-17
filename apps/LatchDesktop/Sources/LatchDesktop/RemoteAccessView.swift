@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import LatchRemoteLinkCore
 
 /// Settings surface for the Remote Access lifecycle.
 ///
@@ -264,7 +265,7 @@ private struct RemoteDeviceRow: View {
                         Task { await controller.grant(device, permission: permission) }
                     }
                 )) {
-                    ForEach(Self.baseChoices) { permission in
+                    ForEach(Self.baseChoices, id: \.self) { permission in
                         Text(permission.label).tag(permission)
                     }
                 }
