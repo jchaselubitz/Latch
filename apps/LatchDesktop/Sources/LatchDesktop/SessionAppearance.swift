@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// Shared visual vocabulary for sessions: the state pill and the Liquid Glass
-/// button and card styles, with their pre-macOS 26 equivalents. The agents'
+/// button and card styles. The agents'
 /// logos live in AgentLogo.swift.
 
 extension SessionState {
@@ -72,38 +72,21 @@ struct CaptionedIconButton: View {
 }
 
 extension View {
-    @ViewBuilder func latchGlassButtonStyle() -> some View {
-        if #available(macOS 26.0, *) {
-            buttonStyle(.glass)
-        } else {
-            buttonStyle(.bordered)
-        }
+    func latchGlassButtonStyle() -> some View {
+        buttonStyle(.glass)
     }
 
-    @ViewBuilder func latchProminentButtonStyle() -> some View {
-        if #available(macOS 26.0, *) {
-            buttonStyle(.glassProminent)
-        } else {
-            buttonStyle(.borderedProminent)
-        }
+    func latchProminentButtonStyle() -> some View {
+        buttonStyle(.glassProminent)
     }
 
-    /// A tinted toolbar button on macOS 26; earlier toolbars keep their
-    /// standard buttons, where a filled button looks out of place.
-    @ViewBuilder func latchProminentToolbarButton() -> some View {
-        if #available(macOS 26.0, *) {
-            buttonStyle(.glassProminent)
-        } else {
-            self
-        }
+    /// A tinted toolbar button.
+    func latchProminentToolbarButton() -> some View {
+        buttonStyle(.glassProminent)
     }
 
-    @ViewBuilder func latchCircleButtonShape() -> some View {
-        if #available(macOS 14.0, *) {
-            buttonBorderShape(.circle)
-        } else {
-            self
-        }
+    func latchCircleButtonShape() -> some View {
+        buttonBorderShape(.circle)
     }
 
     /// A quiet grouped surface for content inside glass panels.

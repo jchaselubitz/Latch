@@ -311,32 +311,18 @@ struct SessionsView: View {
     }
 }
 
-/// Shows session details as a trailing inspector column on macOS 14 and later,
-/// and as a fixed-width drawer on macOS 13, which has no inspector.
+/// Shows session details as a trailing inspector column.
 private struct SessionInspector<Inspector: View>: ViewModifier {
     @Binding var isPresented: Bool
     let inspector: () -> Inspector
 
     func body(content: Content) -> some View {
-        if #available(macOS 14.0, *) {
-            content.inspector(isPresented: $isPresented) {
-                // A fixed minimum keeps the column from reporting a new size
-                // every time the selection swaps the content underneath it.
-                inspector()
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                    .inspectorColumnWidth(min: 300, ideal: 340, max: 420)
-            }
-        } else {
-            HStack(spacing: 0) {
-                content
-                if isPresented {
-                    Divider()
-                    inspector()
-                        .frame(width: 330)
-                        .frame(maxHeight: .infinity)
-                        .background(.regularMaterial)
-                }
-            }
+        content.inspector(isPresented: $isPresented) {
+            // A fixed minimum keeps the column from reporting a new size
+            // every time the selection swaps the content underneath it.
+            inspector()
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .inspectorColumnWidth(min: 300, ideal: 340, max: 420)
         }
     }
 }
