@@ -31,19 +31,26 @@ native_inputs() {
 }
 native_inputs > "$package_dir/NativeInputs.sha256"
 
-for module in LatchMobileKit LatchChatAdapter LatchNotificationKit LatchTransportNative; do
+copy_module() {
+  # $1 is a directory holding Sources/$2.
   # SwiftPM's generated UniFFI source is copied in by the native builder.
-  git ls-files --cached --others --exclude-standard -z "$mobile_dir/Sources/$module" |
+  git ls-files --cached --others --exclude-standard -z "$1/Sources/$2" |
     while IFS= read -r -d '' source; do
       # Deleted here but not yet committed: git still lists it.
       [[ -e "$source" ]] || continue
-      destination="$package_dir/${source#"$mobile_dir/"}"
+      destination="$package_dir/${source#"$1/"}"
       mkdir -p "$(dirname "$destination")"
       cp "$source" "$destination"
     done
+}
+for module in LatchMobileKit LatchChatAdapter LatchNotificationKit LatchTransportNative; do
+  copy_module "$mobile_dir" "$module"
 done
+# A path outside the archive cannot resolve inside it, so the shared package's
+# sources ship as a target of this one.
+copy_module packages/swift/LatchRemoteLinkCore LatchRemoteLinkCore
 
-export LATCH_TRANSPORT_IOS_DEPLOYMENT_TARGET=17.0
+export LATCH_TRANSPORT_IOS_DEPLOYMENT_TARGET=26.0
 framework="$package_dir/Native/LatchTransportFFI.xcframework"
 LATCH_TRANSPORT_BUILD_DIR="${LATCH_TRANSPORT_BUILD_DIR:-$work_dir/native-build}" \
   CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work_dir/native-host}" \

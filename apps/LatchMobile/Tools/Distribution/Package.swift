@@ -4,7 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "LatchMobile",
-    platforms: [.iOS(.v17), .macOS(.v14)],
+    platforms: [.iOS("26.0"), .macOS("27.0")],
     products: [
         .library(name: "LatchMobileKit", targets: ["LatchMobileKit"]),
         .library(name: "LatchChatAdapter", targets: ["LatchChatAdapter"]),
@@ -16,7 +16,10 @@ let package = Package(
     ],
     targets: [
         .target(name: "LatchNotificationKit"),
-        .target(name: "LatchMobileKit", dependencies: ["LatchNotificationKit"]),
+        // Copied from packages/swift/LatchRemoteLinkCore, which the repository's
+        // own manifests take as a path dependency.
+        .target(name: "LatchRemoteLinkCore"),
+        .target(name: "LatchMobileKit", dependencies: ["LatchNotificationKit", "LatchRemoteLinkCore"]),
         .target(
             name: "LatchChatAdapter",
             dependencies: ["LatchMobileKit", .product(name: "ChatCore", package: "ChatKit")]

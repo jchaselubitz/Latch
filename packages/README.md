@@ -1,10 +1,13 @@
 # packages/
 
-TypeScript protocol contracts and the terminal presentation client.
+TypeScript protocol contracts and the terminal presentation client, plus the
+Swift packages the Apple apps share.
 
 ```text
 client/            # protocol-major-2 discovery, sessions, and terminal
 terminal-react/    # xterm.js behind a Latch renderer API
+swift/             # Swift packages; not part of the npm workspace
+  LatchRemoteLinkCore/   # control-plane client shared by Desktop and Mobile
 ```
 
 The local plane remains Rust only. `@latch/client` currently exposes discovery,
@@ -21,6 +24,7 @@ in the
 npm run typecheck
 npm run build
 npm test
+swift test --package-path packages/swift/LatchRemoteLinkCore
 ```
 
-The packages are private while Latch is unlicensed.
+The TypeScript packages are private while Latch is unlicensed.

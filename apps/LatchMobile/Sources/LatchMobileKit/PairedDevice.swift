@@ -1,18 +1,15 @@
 import Foundation
+import LatchRemoteLinkCore
 
 /// What a paired phone is allowed to do, as the Mac stores it.
 ///
-/// This mirrors the desktop's `DevicePermission`. The phone never decides its
-/// own permission — it displays the one the Mac granted, so that a screen
-/// missing a control has a stated reason rather than looking broken.
-public enum DevicePermission: String, Codable, CaseIterable, Equatable, Sendable {
-    /// List sessions and read events or terminal output.
-    case observe
-    /// Also send messages and answer prompts.
-    case interact
-    /// Also send terminal bytes and resize.
-    case control
+/// Defined in LatchRemoteLinkCore, which the desktop app shares. The phone
+/// never decides its own permission — it displays the one the Mac granted, so
+/// that a screen missing a control has a stated reason rather than looking
+/// broken.
+public typealias DevicePermission = LatchRemoteLinkCore.DevicePermission
 
+extension DevicePermission {
     public var label: String {
         switch self {
         case .observe: return "Watch only"
@@ -29,16 +26,6 @@ public enum DevicePermission: String, Codable, CaseIterable, Equatable, Sendable
             return "This phone can read sessions and send messages and prompt answers."
         case .control:
             return "This phone can also type into the terminal and resize it."
-        }
-    }
-
-    /// Whether this grant covers an operation needing `required`.
-    public func permits(_ required: DevicePermission) -> Bool {
-        switch (self, required) {
-        case (.control, _): return true
-        case (.interact, .interact), (.interact, .observe): return true
-        case (.observe, .observe): return true
-        default: return false
         }
     }
 

@@ -35,7 +35,7 @@
         </dict>
     </array>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>27.0</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>Latch opens session attachments in your selected terminal application.</string>
     <key>NSHighResolutionCapable</key>

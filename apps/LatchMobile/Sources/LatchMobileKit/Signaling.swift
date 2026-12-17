@@ -1,63 +1,11 @@
 import Foundation
+import LatchRemoteLinkCore
 
-/// The short-lived admission needed to join one opaque relay session.
-public struct RelayAdmission: Decodable, Equatable, Sendable {
-    public let version: Int
-    public let relayUrl: URL
-    public let admission: String
-    public let expiresAt: UInt64
-
-    public init(version: Int, relayUrl: URL, admission: String, expiresAt: UInt64) {
-        self.version = version
-        self.relayUrl = relayUrl
-        self.admission = admission
-        self.expiresAt = expiresAt
-    }
-}
-
-/// The control plane's current projection of an authenticated peer link.
-public struct RemoteLinkDirectoryEntry: Decodable, Equatable, Sendable {
-    public let version: Int
-    public let linkId: String
-    public let peerDeviceId: String
-    public let peerPublicKey: String
-    public let permission: String
-    public let grantRevision: UInt64
-
-    public init(
-        version: Int,
-        linkId: String,
-        peerDeviceId: String,
-        peerPublicKey: String,
-        permission: String,
-        grantRevision: UInt64
-    ) {
-        self.version = version
-        self.linkId = linkId
-        self.peerDeviceId = peerDeviceId
-        self.peerPublicKey = peerPublicKey
-        self.permission = permission
-        self.grantRevision = grantRevision
-    }
-}
-
-/// A signed extension for an already redeemed relay lease.
-public struct RelayLeaseExtension: Decodable, Equatable, Sendable {
-    public let leaseId: String
-    public let expiresAt: UInt64
-    public let claim: String
-
-    public init(leaseId: String, expiresAt: UInt64, claim: String) {
-        self.leaseId = leaseId
-        self.expiresAt = expiresAt
-        self.claim = claim
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case leaseId, expiresAt
-        case claim = "extension"
-    }
-}
+// Defined in LatchRemoteLinkCore, which the desktop app shares. The aliases let
+// an app that imports only this kit keep naming them.
+public typealias RelayAdmission = LatchRemoteLinkCore.RelayAdmission
+public typealias RemoteLinkDirectoryEntry = LatchRemoteLinkCore.RemoteLinkDirectoryEntry
+public typealias RelayLeaseExtension = LatchRemoteLinkCore.RelayLeaseExtension
 
 /// Device-authenticated Remote Link control-plane operations.
 public protocol SignalingClient: Sendable {
@@ -104,30 +52,22 @@ extension HTTPControlPlaneClient {
         accessToken: String
     ) async throws -> RelayLeaseExtension {
         try await sendRemoteLink(
-            path: "/v1/relay-leases/\(escape(leaseId))/renew",
+            path: "/v1/relay-leases/\(ControlPlaneTransport.escape(leaseId))/renew",
             method: "POST",
             json: [:],
             accessToken: accessToken
         )
     }
 
-    private func sendRemoteLink<T: Decodable>(
+    private func sendRemoteLink<T: Decodable & Sendable>(
         path: String,
         method: String,
         json: [String: Any],
         accessToken: String
     ) async throws -> T {
-        let body: Data
-        do {
-            body = try JSONSerialization.data(withJSONObject: json)
-        } catch {
-            throw ControlPlaneError.malformedResponse(String(describing: error))
-        }
-        return try await request(
-            path: path,
-            method: method,
-            body: body,
-            accessToken: accessToken
+        let result: Result<T, ControlPlaneFailure> = await transport.send(
+            path: path, method: method, token: accessToken, json: json
         )
+        return try result.mapError(ControlPlaneError.init).get()
     }
 }

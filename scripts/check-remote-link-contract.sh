@@ -17,7 +17,7 @@ fi
 
 # One device-name policy: the Mac refuses any proposed name the phone or the
 # control plane would not produce, so every copy must state the same allowlist
-# and byte bound as the shared fixture.
+# and byte bound as the shared fixture. Both Apple apps use one copy.
 python3 - "$root_dir" <<'PY'
 import json, re, sys
 root = sys.argv[1]
@@ -35,13 +35,11 @@ def expect(path, pattern, value, what):
         sys.exit(f"device-name policy drift: {path} {what} is {found!r}, fixture says {value!r}")
 
 host = "crates/latch/src/cli/remote_access/devices.rs"
-phone = "apps/LatchMobile/Sources/LatchMobileKit/PairingModel.swift"
+apple = "packages/swift/LatchRemoteLinkCore/Sources/LatchRemoteLinkCore/DeviceName.swift"
 service = "services/control-plane/src/validation.ts"
-desktop = "apps/LatchDesktop/Sources/LatchDesktop/ControlPlaneHost.swift"
 expect(host, r'DEVICE_NAME_PUNCTUATION: &str = "([^"]*)"', punctuation, "punctuation")
 expect(host, r"MAX_DEVICE_NAME_BYTES: usize = (\d+)", max_bytes, "byte bound")
-expect(phone, r'enrollableName[\s\S]*?CharacterSet\(charactersIn: "([^"]*)"\)', punctuation, "punctuation")
-expect(phone, r"maxEnrollableNameBytes = (\d+)", max_bytes, "byte bound")
+expect(apple, r'allowed = [\s\S]*?CharacterSet\(charactersIn: "([^"]*)"\)', punctuation, "punctuation")
+expect(apple, r"maxEnrollableNameBytes = (\d+)", max_bytes, "byte bound")
 expect(service, r"SAFE_LABEL = /\^\[\\p\{L\}\\p\{N\}([^\]]*)\]", punctuation, "punctuation")
-expect(desktop, r'enum ControlPlaneLabel[\s\S]*?CharacterSet\(charactersIn: "([^"]*)"\)', punctuation, "punctuation")
 PY

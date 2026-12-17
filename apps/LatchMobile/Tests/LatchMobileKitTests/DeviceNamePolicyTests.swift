@@ -1,3 +1,4 @@
+import LatchRemoteLinkCore
 import XCTest
 @testable import LatchMobileKit
 
@@ -45,7 +46,7 @@ final class DeviceNamePolicyTests: XCTestCase {
 
     func testThePhonePolicyMatchesTheSharedFixture() throws {
         let fixture = try fixture()
-        XCTAssertEqual(fixture.policy.maxBytes, PairingModel.maxEnrollableNameBytes)
+        XCTAssertEqual(fixture.policy.maxBytes, DeviceName.maxEnrollableNameBytes)
         for name in fixture.accepted {
             XCTAssertEqual(PairingModel.enrollableName(name), name, "accepted name changed: \(name)")
         }

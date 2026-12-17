@@ -29,7 +29,10 @@ let targets: [Target] = [
     ),
     .target(
         name: "LatchMobileKit",
-        dependencies: ["LatchNotificationKit"],
+        dependencies: [
+            "LatchNotificationKit",
+            .product(name: "LatchRemoteLinkCore", package: "LatchRemoteLinkCore")
+        ],
         path: "Sources/LatchMobileKit"
     ),
     // The kit's conversation as ChatKit's display values, and ChatKit's
@@ -59,7 +62,10 @@ let targets: [Target] = [
     ),
     .testTarget(
         name: "LatchMobileKitTests",
-        dependencies: ["LatchMobileKit"],
+        dependencies: [
+            "LatchMobileKit",
+            .product(name: "LatchRemoteLinkCore", package: "LatchRemoteLinkCore")
+        ],
         path: "Tests/LatchMobileKitTests"
     ),
     // The emulator's own test target, deliberately separate from the kit's.
@@ -91,9 +97,13 @@ let products: [Product] = [
 
 let package = Package(
     name: "LatchMobile",
-    platforms: [.iOS(.v17), .macOS(.v14)],
+    platforms: [.iOS("26.0"), .macOS("27.0")],
     products: products,
     dependencies: [
+        // The control-plane client code shared with Latch Desktop. The release
+        // archive has no path to it, so Tools/Distribution/Package.swift builds
+        // the same sources as a target of its own.
+        .package(path: "../../packages/swift/LatchRemoteLinkCore"),
         // The terminal emulator, admitted by the `fixtures/vt` measurement in
         // `Tests/TerminalEmulatorTests`. The app links it through its own
         // package reference in LatchMobile.xcodeproj so that `SwiftTermSurface`
