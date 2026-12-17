@@ -282,15 +282,9 @@ extension View {
     /// Moves the view's leading edge past the window's corner controls (the
     /// close, minimise and resize buttons iPadOS 26 draws in a windowed scene)
     /// and shrinks it to fit what is left, so a control at the leading edge
-    /// is never covered. Without window controls, and before iOS 26, the
-    /// view is unchanged.
-    @ViewBuilder
+    /// is never covered. Without window controls the view is unchanged.
     func clearingWindowControls() -> some View {
-        if #available(iOS 26.0, *) {
-            containerCornerOffset(.leading, sizeToFit: true)
-        } else {
-            self
-        }
+        containerCornerOffset(.leading, sizeToFit: true)
     }
 
     /// Marks a destination that was pushed over the session in the two-column

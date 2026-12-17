@@ -226,7 +226,7 @@ struct SessionsView: View {
     /// is pushed over it.
     private var stackBrowser: some View {
         NavigationStack(path: stackPath) {
-            framedList(navigationBar: Self.navigationBarVisibility) {
+            framedList {
                 linkContent
             }
             .navigationDestination(for: SessionPush.self) { push in
@@ -249,7 +249,7 @@ struct SessionsView: View {
     /// iPad at regular width: sessions on the left, the open session on the right.
     private var columnBrowser: some View {
         NavigationSplitView(columnVisibility: .constant(.doubleColumn)) {
-            framedList(navigationBar: Self.navigationBarVisibility) {
+            framedList {
                 linkContent
             }
             .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 400)
@@ -325,10 +325,9 @@ struct SessionsView: View {
 
     /// The title is drawn by the list itself, up where the stock large title
     /// leaves a band of empty screen. The bar keeps only the back label of a
-    /// pushed screen, and where the search field no longer lives in it, it
-    /// goes altogether. The sidebar uses that same bar.
+    /// pushed screen, and since the search field lives in the bottom bar, it
+    /// is otherwise hidden. The sidebar uses that same bar.
     private func framedList<Content: View>(
-        navigationBar: Visibility,
         @ViewBuilder content: () -> Content
     ) -> some View {
         content()
@@ -339,7 +338,7 @@ struct SessionsView: View {
                     Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
                 }
             }
-            .toolbar(navigationBar, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             // A state that sizes to its content, like the Connecting spinner,
             // would otherwise carry the inset up to the middle of the screen
             // with it. Filling the screen keeps the gear where the list puts it.
@@ -601,23 +600,6 @@ struct SessionsView: View {
         }
     }
 
-    /// Hidden from iOS 26, where the search field sits in the bottom bar and
-    /// an inline bar would only hold the list's title away from the top of
-    /// the screen. Earlier systems draw the search field in that bar, so
-    /// hiding it there would take search with it.
-    private static var navigationBarVisibility: Visibility {
-        if #available(iOS 26, *) { .hidden } else { .visible }
-    }
-
-    /// In a sidebar the search field stays open, because a pull-to-reveal
-    /// field is easy to miss beside the open session. iOS 26 draws search
-    /// in the bottom bar on its own, so the automatic placement stays.
-    private var searchPlacement: SearchFieldPlacement {
-        if browserLayout == .columns, Self.navigationBarVisibility == .visible {
-            return .navigationBarDrawer(displayMode: .always)
-        }
-        return .automatic
-    }
 
     /// The paired Mac's name, when this phone has finished pairing.
     private var pairedMacName: String? {
@@ -680,7 +662,7 @@ struct SessionsView: View {
                     }
                 }
             }
-            .searchable(text: $searchQuery, placement: searchPlacement, prompt: "Search sessions")
+            .searchable(text: $searchQuery, placement: .automatic, prompt: "Search sessions")
             .refreshable {
                 await refreshPermission()
                 await model.refreshSessions()
