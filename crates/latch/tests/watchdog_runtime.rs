@@ -1403,8 +1403,6 @@ fn new_output_is_progress_and_a_spinner_alone_is_not() {
     use latch::watchdog::ProgressSignal;
     let _serial = serial();
     let harness = Harness::new(false);
-    let runtime = harness.runtime();
-    let mut stream = Stream::of(&runtime);
     let writer = harness.fake_agent(
         "writer-bin",
         "claude",
@@ -1415,8 +1413,16 @@ fn new_output_is_progress_and_a_spinner_alone_is_not() {
         "claude",
         "printf '\\342\\227\\217 zebracorn plan\\r\\n\\r\\n'\ni=0\nwhile [ $i -lt 40 ]; do printf '\\r\\033[2K\\342\\234\\273 Thinking %ss (esc to interrupt)' $i; sleep 0.25; i=$((i+1)); done\nexec cat > \"$LATCH_TEST_INPUT_LOG\"\n",
     );
-    let writing = harness.create(&[writer.to_str().unwrap()], 100, 30);
     let spinning = harness.create(&[spinner.to_str().unwrap()], 100, 30);
+    // Watch only once the spinner is drawn: its first paint is a real change.
+    wait_until(
+        || harness.visible(&spinning).contains("Thinking"),
+        "the spinner was never painted",
+        Duration::from_secs(5),
+    );
+    let runtime = harness.runtime();
+    let mut stream = Stream::of(&runtime);
+    let writing = harness.create(&[writer.to_str().unwrap()], 100, 30);
     stream
         .wait(Duration::from_secs(8), |event| {
             event.session == writing
@@ -1593,7 +1599,7 @@ fn codex_ending_on_an_error_in_a_shell_is_one_observation_of_its_class() {
     let script = format!(
         "set -m\n\
          '{codex}' -c 'cat \"$1\"; until [ -e \"$2\" ]; do sleep 0.1; done; cat \"$3\"' codex '{live}' '{ended}' '{exit}'\n\
-         until [ -e '{restart}' ]; do read -t 0.1 -r _; done\n\
+         until [ -e '{restart}' ]; do read -t 1 -r _; done\n\
          '{codex}' -c 'cat \"$1\"; while :; do sleep 1; done' codex '{idle}'\n\
          exit 0\n",
         codex = codex.display(),
@@ -1773,7 +1779,7 @@ fn an_exit_error_clears_when_the_session_exits() {
     let script = format!(
         "set -m\n\
          '{codex}' -c 'cat \"$1\"; sleep 2; cat \"$2\"' codex '{live}' '{exit}'\n\
-         until [ -e '{quit}' ]; do read -t 0.1 -r _; done\n\
+         until [ -e '{quit}' ]; do read -t 1 -r _; done\n\
          exit 0\n",
         codex = codex.display(),
         live = vt_input("wd-codex-idle").display(),
