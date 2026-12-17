@@ -103,6 +103,20 @@ PATH, declare it and let Latch build the shell wrapper:
   `capabilities.extensions` before sending these fields. Older builds ignore
   them and would run the agent argv directly, with no identity.
 
+Latch can host the private app server for a structured interactive Codex
+launch. Pass the opening prompt as one argument after the options. Use
+`--` before a single-word prompt or one beginning with a dash. The Codex
+terminal submits that prompt once. The server and terminal receive the model,
+configuration (including reasoning effort), approval policy, and sandbox mode.
+The installed Codex version must qualify before the host holds busy messages.
+
+Unsupported Codex arguments use the existing direct launch path. Check the
+`codex.hosting` phase in `latch inspect --json <session>` for the reason.
+Latch can fall back if its app server fails before the terminal starts. After
+the terminal starts, a server crash ends the hosted session without replaying
+the prompt. Shell-only manifests and externally managed Codex sessions retain
+their existing launch paths.
+
 ### Saved freeform chat resume
 
 Latch registers Claude Code and Codex agent sessions launched by Desktop, the

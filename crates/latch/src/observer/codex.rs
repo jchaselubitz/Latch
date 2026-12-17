@@ -23,6 +23,7 @@ use super::{write_private, PrivateWrite, FILE_MODE};
 use crate::session::{
     manifest::LaunchManifest,
     paths::{LatchHome, SessionId, SessionPaths, SESSION_ID_ENV},
+    timing,
 };
 
 pub(crate) const ACTIVITY_JOURNAL: &str = "codex-activity.jsonl";
@@ -46,8 +47,11 @@ pub(crate) use requests::decode_presentation;
 pub(crate) fn wrap_launch(paths: &SessionPaths, manifest: &mut LaunchManifest) -> Result<bool> {
     if crate::session::meta::launch_harness(&manifest.launch) != Some("codex")
         || manifest.launch.env.contains_key(super::CODEX_SOURCE_ENV)
-        || server_config_flags(&manifest.launch.argv[1..]).is_none()
     {
+        return Ok(false);
+    }
+    if let Err(reason) = server_config_flags(&manifest.launch.argv[1..]) {
+        timing::record(paths, "codex.hosting", Duration::ZERO, Some(reason));
         return Ok(false);
     }
     let executable = fs::canonicalize(std::env::current_exe()?)?;
@@ -67,38 +71,78 @@ pub(crate) fn wrap_launch(paths: &SessionPaths, manifest: &mut LaunchManifest) -
     Ok(true)
 }
 
-/// Fresh hosted TUIs use session config overrides and an optional model.
-/// Exact-ID resumes use the same observer as fresh sessions. Other subcommands
-/// and explicitly remote clients keep their existing CLI argument semantics.
-fn server_config_flags(args: &[String]) -> Option<Vec<String>> {
+/// The remote terminal receives the original argv. The server receives only
+/// configuration, since the terminal owns submission of the opening prompt.
+fn server_config_flags(args: &[String]) -> Result<Vec<String>, &'static str> {
     if let [command, thread] = args {
         if command == "resume" && crate::cli::create::is_request_id(thread) {
-            return Some(Vec::new());
+            return Ok(Vec::new());
         }
     }
     let mut remaining = args;
     let mut config = Vec::new();
-    while !remaining.is_empty() {
-        let [flag, value, rest @ ..] = remaining else {
-            return None;
+    let (mut model, mut approval, mut sandbox) = (None, None, None);
+    while let [arg, tail @ ..] = remaining {
+        match remaining {
+            // Overlord sends its opening instructions as one positional
+            // argument. A bare word can also be a Codex subcommand.
+            [prompt] if !prompt.starts_with('-') && prompt.contains(char::is_whitespace) => break,
+            [separator, _prompt] if separator == "--" => break,
+            _ => {}
+        }
+        let (flag, value, rest) = if let Some((flag, value)) = arg.split_once('=') {
+            (flag, value, tail)
+        } else if let [value, rest @ ..] = tail {
+            (arg.as_str(), value.as_str(), rest)
+        } else {
+            return Err("unsupported Codex arguments or ambiguous prompt");
         };
-        let value = match flag.as_str() {
-            "-c" | "--config" if value.contains('=') => value.clone(),
-            "-m" | "--model" if !value.starts_with('-') && !value.is_empty() => {
-                format!("model={}", serde_json::to_string(value).ok()?)
+        if value.is_empty() || value.starts_with('-') {
+            return Err("invalid Codex option value");
+        }
+        match flag {
+            "-c" | "--config" if value.contains('=') => {
+                config.extend(["-c".to_owned(), value.to_owned()]);
             }
-            _ => return None,
-        };
-        config.extend(["-c".to_owned(), value]);
+            "-m" | "--model" if model.is_none() => model = Some(value),
+            "-a" | "--ask-for-approval"
+                if approval.is_none() && matches!(value, "on-request" | "never") =>
+            {
+                approval = Some(value);
+            }
+            "-s" | "--sandbox"
+                if sandbox.is_none()
+                    && matches!(
+                        value,
+                        "read-only" | "workspace-write" | "danger-full-access"
+                    ) =>
+            {
+                sandbox = Some(value);
+            }
+            _ => return Err("unsupported Codex option or subcommand"),
+        }
         remaining = rest;
     }
-    Some(config)
+    // Dedicated options take precedence over generic -c overrides in Codex.
+    for (key, value) in [
+        ("model", model),
+        ("approval_policy", approval),
+        ("sandbox_mode", sandbox),
+    ] {
+        if let Some(value) = value {
+            let value = serde_json::to_string(value).map_err(|_| "invalid Codex option value")?;
+            config.extend(["-c".to_owned(), format!("{key}={value}")]);
+        }
+    }
+    Ok(config)
 }
 
 /// Runs the session's Codex terminal and supervises its private app-server.
 pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
     let (program, args) = argv.split_first().context("Codex command is missing")?;
-    let config = server_config_flags(args).context("unsupported Codex server launch")?;
+    let config = server_config_flags(args).map_err(anyhow::Error::msg)?;
+    let paths = SessionPaths::new(dir);
+    let started = Instant::now();
     let socket = dir.join("codex.sock");
     let address = format!("unix://{}", socket.display());
     // Keep the supervisor alive through a graceful group stop. Codex may
@@ -152,6 +196,7 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
                                 .spawn()
                                 .context("launch remote Codex terminal")?,
                         );
+                        timing::record(&paths, "codex.hosting", started.elapsed(), Some("hosted"));
                         loop {
                             let signal = STOP_SIGNAL.load(Ordering::Relaxed);
                             if signal != 0 {
@@ -161,6 +206,15 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
                                 return Ok(exit
                                     .code()
                                     .unwrap_or_else(|| 128 + exit.signal().unwrap_or(0)));
+                            }
+                            if server.0.try_wait()?.is_some() {
+                                timing::record(
+                                    &paths,
+                                    "codex.hosting",
+                                    started.elapsed(),
+                                    Some("private server exited during hosted session"),
+                                );
+                                bail!("Codex app server exited during the hosted session");
                             }
                             thread::sleep(CHILD_POLL_INTERVAL);
                         }
@@ -176,6 +230,12 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
         return Ok(128 + signal);
     }
     // Older Codex versions and unavailable listeners keep the original TUI.
+    timing::record(
+        &paths,
+        "codex.hosting",
+        started.elapsed(),
+        Some("private server unavailable before terminal launch"),
+    );
     super::install_codex_hook(&mut argv)?;
     Err(Command::new(&argv[0]).args(&argv[1..]).exec()).context("launch local Codex terminal")
 }
@@ -926,9 +986,9 @@ mod tests {
             server_config_flags(&args[1..]).unwrap(),
             [
                 "-c",
-                "model=\"gpt-fixture\"",
+                "model_reasoning_effort=\"high\"",
                 "-c",
-                "model_reasoning_effort=\"high\""
+                "model=\"gpt-fixture\""
             ],
         );
         let mut fifo_contents = Vec::new();
@@ -942,9 +1002,119 @@ mod tests {
             server_config_flags(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
         };
         let id = "a62041a7-aabc-4cc8-ae96-18464e2d5a5a";
-        assert_eq!(flags(&["resume", id]), Some(Vec::new()));
-        assert!(flags(&["resume", "--last"]).is_none());
-        assert!(flags(&["resume", id, "prompt"]).is_none());
-        assert!(flags(&["resume", "a named chat"]).is_none());
+        assert_eq!(flags(&["resume", id]), Ok(Vec::new()));
+        assert!(flags(&["resume", "--last"]).is_err());
+        assert!(flags(&["resume", id, "prompt"]).is_err());
+        assert!(flags(&["resume", "a named chat"]).is_err());
+    }
+
+    #[test]
+    fn opening_prompt_stays_in_terminal_argv_and_policies_reach_server() {
+        let args = [
+            "codex",
+            "--model=gpt-fixture",
+            "-c",
+            "model_reasoning_effort=\"high\"",
+            "-c",
+            "sandbox_mode=\"workspace-write\"",
+            "--sandbox",
+            "read-only",
+            "-a",
+            "on-request",
+            "Read the objective.\nUse the literal text \"$(pwd)\".",
+        ]
+        .map(str::to_owned);
+        let temp = tempfile::tempdir().unwrap();
+        let paths = SessionPaths::new(temp.path());
+        let mut manifest = LaunchManifest::new(LaunchRequest {
+            argv: args.to_vec(),
+            cwd: temp.path().to_owned(),
+            size: TerminalSize::new(100, 30),
+        });
+        manifest.launch.login_shell = Some(manifest::LoginShell {
+            path: "/bin/zsh".into(),
+            prelude: Some("export OVLD_FIXTURE=from-prelude".to_owned()),
+        });
+        manifest
+            .launch
+            .env
+            .insert("OVERLORD_OBJECTIVE_ID".to_owned(), "coo:1.test".to_owned());
+        let env = manifest.launch.env.clone();
+        assert!(wrap_launch(&paths, &mut manifest).unwrap());
+        assert_eq!(manifest.launch.argv[4..], args);
+        manifest.launch.apply_login_shell();
+        assert_eq!(manifest.launch.argv[0], "/bin/zsh");
+        assert_eq!(
+            manifest.launch.argv[2],
+            "export OVLD_FIXTURE=from-prelude\nexec \"$@\""
+        );
+        assert_eq!(manifest.launch.argv[8..], args);
+        assert_eq!(manifest.launch.env, env);
+        assert_eq!(
+            server_config_flags(&args[1..]).unwrap(),
+            [
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "-c",
+                "sandbox_mode=\"workspace-write\"",
+                "-c",
+                "model=\"gpt-fixture\"",
+                "-c",
+                "approval_policy=\"on-request\"",
+                "-c",
+                "sandbox_mode=\"read-only\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn unsupported_launch_is_untouched_and_diagnostic_omits_arguments() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = SessionPaths::new(temp.path());
+        for args in [
+            &["--remote", "unix:///private/other", "Open this task."][..],
+            &["exec", "Run this task."],
+            &["update"],
+            &["--sandbox", "unexpected", "Run this task."],
+            &["--unknown=secret", "Run this task."],
+        ] {
+            let mut manifest = LaunchManifest::new(LaunchRequest {
+                argv: std::iter::once("codex")
+                    .chain(args.iter().copied())
+                    .map(str::to_owned)
+                    .collect(),
+                cwd: temp.path().to_owned(),
+                size: TerminalSize::new(100, 30),
+            });
+            let original = manifest.clone();
+            assert!(!wrap_launch(&paths, &mut manifest).unwrap());
+            assert_eq!(manifest, original);
+        }
+        let phases = timing::read(&paths);
+        assert_eq!(phases.len(), 5);
+        assert!(phases.iter().all(|phase| phase.phase == "codex.hosting"));
+        assert!(!format!("{phases:?}").contains("secret"));
+        assert_eq!(
+            server_config_flags(&["--".into(), "exec".into()]),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn externally_managed_codex_is_not_wrapped() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = SessionPaths::new(temp.path());
+        let mut manifest = LaunchManifest::new(LaunchRequest {
+            argv: vec!["codex".into(), "Open the objective.".into()],
+            cwd: temp.path().to_owned(),
+            size: TerminalSize::new(100, 30),
+        });
+        manifest.launch.env.insert(
+            super::super::CODEX_SOURCE_ENV.to_owned(),
+            "/path/to/external/source.jsonl".to_owned(),
+        );
+        let original = manifest.clone();
+        assert!(!wrap_launch(&paths, &mut manifest).unwrap());
+        assert_eq!(manifest, original);
     }
 }
