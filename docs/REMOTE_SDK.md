@@ -139,12 +139,15 @@ uncertain handoff is unsent. Device-held text waits for readiness and transport;
 grant loss discards unsent content rather than replaying it on restoration.
 Files require a ready direct send, and slash commands require an idle terminal.
 
-Live acceptance used Claude Code 2.1.347 with bridge v7 and Codex CLI/private
-app-server 0.177.3; Claude Steer requires 2.1.333 or later. An older Codex host
-was tested with device fallback. New clients must negotiate capabilities, not
-infer them from version alone. Reverse-version pairing, abrupt bridge restart,
-production transport and downstream adoption remain unverified. See the
-[acceptance evidence](../planning/HARNESS_MESSAGE_QUEUE_EVIDENCE.md#combined-latch-client-acceptance).
+Live client acceptance used Claude Code 2.1.347 with bridge v7 and Codex
+CLI/private app-server 0.177.3. Separate gateway trials qualified Codex 0.178.0;
+other Codex versions retain the direct connection until
+[qualified](CODEX_QUEUE_QUALIFICATION.md). Claude Steer
+requires 2.1.333 or later. An older Codex host was tested with device fallback.
+New clients must negotiate capabilities, not infer them from version alone.
+Reverse-version pairing, abrupt bridge restart, production transport and
+downstream adoption remain unverified. See the [acceptance evidence](../planning/HARNESS_MESSAGE_QUEUE_EVIDENCE.md#combined-latch-client-acceptance)
+and [0.178.0 qualification](../planning/HARNESS_MESSAGE_QUEUE_EVIDENCE.md#codex-01780-qualification).
 
 ### State-only initial snapshot
 

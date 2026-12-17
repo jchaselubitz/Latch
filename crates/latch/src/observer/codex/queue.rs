@@ -10,6 +10,29 @@ const RPC_PREFIX: &str = "latch-host-queue-";
 const MAX_HELD: usize = 64;
 const POLL: Duration = Duration::from_millis(12);
 const RPC_DEADLINE: Duration = Duration::from_secs(3);
+/// Shared with `scripts/qualify-codex-queue.py`, which tests new releases.
+const QUALIFIED_CODEX_VERSIONS: &str = include_str!("qualified-versions.txt");
+/// Left in a hosted session's directory, holding the version, when its queue
+/// is off because that version is unqualified. `latch doctor` reads it.
+pub(crate) const UNQUALIFIED_MARKER: &str = "codex-queue-unqualified";
+
+pub(crate) fn qualified_version(version: &str) -> bool {
+    let version = version.trim();
+    !version.starts_with('#')
+        && !version.is_empty()
+        && QUALIFIED_CODEX_VERSIONS
+            .lines()
+            .any(|line| line.trim() == version)
+}
+
+/// What `program --version` prints, if it runs.
+pub(crate) fn codex_version(program: &str) -> Option<String> {
+    let output = Command::new(program).arg("--version").output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
 
 pub(super) struct Proxy {
     pub address: String,
@@ -20,10 +43,20 @@ pub(super) struct Proxy {
 pub(super) fn launch(program: &str, path: &Path, relay: &Relay) -> Option<Proxy> {
     // This is the app-server/TUI pair whose scheduling and item ordering
     // have been verified. Other pairs keep their existing direct connection.
-    let version = Command::new(program).arg("--version").output().ok()?;
-    if !version.status.success()
-        || String::from_utf8_lossy(&version.stdout).trim() != "codex-cli 0.177.3"
-    {
+    let version = codex_version(program)?;
+    if !qualified_version(&version) {
+        let marker = relay
+            .home
+            .session(&relay.session)
+            .dir()
+            .join(UNQUALIFIED_MARKER);
+        let _ = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(FILE_MODE)
+            .open(marker)
+            .and_then(|mut file| file.write_all(version.as_bytes()));
         return None;
     }
     let tui_path = answers::socket_path(&relay.home, &relay.session, "tui").ok()?;
@@ -756,6 +789,26 @@ mod tests {
                 .lines()
                 .map(|line| serde_json::from_str::<Value>(line).unwrap()["params"].clone())
                 .collect()
+        }
+    }
+
+    #[test]
+    fn only_explicitly_qualified_versions_enable_the_queue() {
+        assert!(qualified_version("codex-cli 0.177.3\n"));
+        assert!(qualified_version("codex-cli 0.178.0\n"));
+        for version in [
+            "codex-cli 0.177.2",
+            "codex-cli 0.178.1",
+            "codex-cli 0.179.0",
+            "codex-cli 0.178.0-dev",
+            "0.178.0",
+            "# Codex versions whose host queue passed scripts/qualify-codex-queue.py, one",
+            "",
+        ] {
+            assert!(
+                !qualified_version(version),
+                "unexpected qualification: {version}"
+            );
         }
     }
 

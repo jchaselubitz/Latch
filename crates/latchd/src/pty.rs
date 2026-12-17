@@ -145,22 +145,43 @@ pub fn spawn(
             libc::sigemptyset(&mut mask);
             libc::sigprocmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut());
             if libc::chdir(cwd.as_ptr()) != 0 {
-                const MESSAGE: &[u8] = b"latchd: cannot enter the session directory\r\n";
-                let _ = libc::write(2, MESSAGE.as_ptr().cast(), MESSAGE.len());
-                libc::_exit(EXIT_BAD_CWD);
+                fail_child(
+                    b"latchd: cannot enter the session directory\r\n",
+                    EXIT_BAD_CWD,
+                );
             }
             if env_strings.is_some() {
                 libc::execve(program.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
             } else {
                 libc::execv(program.as_ptr(), argv_ptrs.as_ptr());
             }
-            const FAILED: &[u8] = b"latchd: exec failed\r\n";
-            let _ = libc::write(2, FAILED.as_ptr().cast(), FAILED.len());
-            libc::_exit(127);
+            fail_child(b"latchd: exec failed\r\n", 127);
         }
     }
     drop(slave);
     Ok(PtyChild { master, pid })
+}
+
+/// Says why the launch failed on the terminal, then ends the forked child.
+///
+/// The child is the session leader, and macOS can drop output still queued
+/// on the PTY when the leader exits, so it waits for the master to read the
+/// message first. That needs a master that is being read, or closed; the
+/// daemon's reader thread provides one.
+///
+/// # Safety
+///
+/// Only for the child between `fork` and `exec`: it never returns, and calls
+/// nothing but async-signal-safe functions.
+unsafe fn fail_child(message: &[u8], status: i32) -> ! {
+    // SAFETY: write, tcdrain, errno and _exit are all async-signal-safe.
+    unsafe {
+        let _ = libc::write(2, message.as_ptr().cast(), message.len());
+        while libc::tcdrain(2) != 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+        {}
+        libc::_exit(status);
+    }
 }
 
 fn set_cloexec(fd: RawFd) -> io::Result<()> {
@@ -351,9 +372,23 @@ pub fn dup_file(fd: RawFd) -> io::Result<File> {
 mod tests {
     use super::*;
 
+    /// `spawn`, one at a time: the daemon calls it single-threaded, and
+    /// macOS `openpty` fails when tests call it from several threads at once.
+    fn spawn_one(
+        argv: &[String],
+        cwd: &Path,
+        env: Option<&[(String, String)]>,
+        cols: u16,
+        rows: u16,
+    ) -> io::Result<PtyChild> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        spawn(argv, cwd, env, cols, rows)
+    }
+
     #[test]
     fn wait_exit_reports_before_reaping() {
-        let child = spawn(
+        let child = spawn_one(
             &["/bin/sh".into(), "-c".into(), "exit 7".into()],
             Path::new("/"),
             None,
@@ -371,7 +406,7 @@ mod tests {
 
     #[test]
     fn wait_exit_reports_a_signal() {
-        let child = spawn(
+        let child = spawn_one(
             &["/bin/sh".into(), "-c".into(), "kill -TERM $$".into()],
             Path::new("/"),
             None,
@@ -382,17 +417,55 @@ mod tests {
         assert_eq!(wait(child.pid), (None, Some(libc::SIGTERM)));
     }
 
+    /// Reads the terminal as the daemon does, until the child's side closes.
+    fn read_to_close(child: &PtyChild) -> String {
+        let mut master = dup_file(child.master.as_raw_fd()).unwrap();
+        let mut output = Vec::new();
+        // Linux ends a PTY with EIO, not end of file.
+        let _ = io::Read::read_to_end(&mut master, &mut output);
+        String::from_utf8_lossy(&output).into_owned()
+    }
+
     #[test]
     fn a_missing_cwd_fails_the_launch_instead_of_running_elsewhere() {
-        let child = spawn(
+        let child = spawn_one(
             &["/bin/sh".into(), "-c".into(), "pwd".into()],
             Path::new("/definitely/not/a/directory"),
             None,
-            10,
+            80,
             2,
         )
         .unwrap();
+        let output = read_to_close(&child);
+        assert_eq!(
+            output.trim_end(),
+            "latchd: cannot enter the session directory"
+        );
         assert_eq!(wait(child.pid), (Some(EXIT_BAD_CWD), None));
+    }
+
+    /// The loss is a race between the exit and the read, so one launch rarely
+    /// shows it.
+    #[test]
+    fn a_failed_launch_says_why_even_when_launches_race() {
+        std::thread::scope(|scope| {
+            for _ in 0..12 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        for (program, cwd, message) in [
+                            ("/bin/sh", "/definitely/not", "cannot enter"),
+                            ("/definitely/not", "/", "exec failed"),
+                        ] {
+                            let child =
+                                spawn_one(&[program.into()], Path::new(cwd), None, 80, 2).unwrap();
+                            let output = read_to_close(&child);
+                            wait(child.pid);
+                            assert!(output.contains(message), "{message}: got {output:?}");
+                        }
+                    }
+                });
+            }
+        });
     }
 
     #[test]

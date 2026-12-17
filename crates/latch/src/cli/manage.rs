@@ -16,6 +16,7 @@ use crate::cli::json::{
 };
 use crate::conversation::connector_kind;
 use crate::engine::{self, SessionState, PROTOCOL_VERSION};
+use crate::observer::codex::queue;
 use crate::session::manifest::TerminalSize;
 use crate::session::meta;
 use crate::session::paths::{LatchHome, SessionId, DIR_MODE};
@@ -410,12 +411,14 @@ fn doctor_common(
         }
     }
     let root = options.home.root();
+    let mut codex_versions = Vec::from_iter(queue::codex_version("codex"));
     if !root.exists() {
         findings.push(DoctorFinding {
             code: "home_missing".to_owned(),
             severity: "warning".to_owned(),
             message: format!("Latch home {} does not exist yet", root.display()),
         });
+        findings.extend(codex_queue_findings(codex_versions));
         return Ok(DoctorReport {
             kernel: engine::KERNEL_NAME.to_owned(),
             latchd_version,
@@ -442,10 +445,16 @@ fn doctor_common(
         .into_iter()
         .map(|session| session.id)
         .collect::<std::collections::HashSet<_>>();
-    let lost = session_ids_or_empty(&options.home)?
+    // A session may run a different Codex from the one on PATH.
+    let (running, gone): (Vec<_>, Vec<_>) = session_ids_or_empty(&options.home)?
         .into_iter()
-        .filter(|id| !live.contains(id.as_str()))
-        .count();
+        .partition(|id| live.contains(id.as_str()));
+    codex_versions.extend(running.iter().filter_map(|id| {
+        let paths = options.home.session(id);
+        fs::read_to_string(paths.dir().join(queue::UNQUALIFIED_MARKER)).ok()
+    }));
+    findings.extend(codex_queue_findings(codex_versions));
+    let lost = gone.len();
     if lost > 0 {
         findings.push(DoctorFinding {
             code: "lost_sessions".to_owned(),
@@ -458,6 +467,25 @@ fn doctor_common(
         latchd_version,
         findings,
     })
+}
+
+/// One warning per Codex version that would leave the host queue off, so a new
+/// release does not disable it silently.
+fn codex_queue_findings(versions: Vec<String>) -> Vec<DoctorFinding> {
+    versions
+        .into_iter()
+        .filter(|version| !queue::qualified_version(version))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|version| DoctorFinding {
+            code: "codex_queue_unqualified".to_owned(),
+            severity: "warning".to_owned(),
+            message: format!(
+                "the Codex message queue is off for {version}, which is not qualified; \
+                 messages sent while Codex is busy are not held by the host"
+            ),
+        })
+        .collect()
 }
 
 /// Config request.
@@ -641,5 +669,22 @@ fn unquote(raw: &str) -> String {
             .replace("\\\\", "\\")
     } else {
         raw.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::codex_queue_findings;
+
+    #[test]
+    fn each_unqualified_codex_version_is_reported_once() {
+        let findings = codex_queue_findings(vec![
+            "codex-cli 0.178.0".to_owned(),
+            "codex-cli 9.0.0".to_owned(),
+            "codex-cli 9.0.0".to_owned(),
+        ]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].code, "codex_queue_unqualified");
+        assert!(findings[0].message.contains("codex-cli 9.0.0"));
     }
 }

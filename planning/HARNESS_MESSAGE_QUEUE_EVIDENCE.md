@@ -209,3 +209,32 @@ All 36 focused Swift tests passed. The full Swift package suite then passed
 adapter decisions using test connections. The final iOS Simulator build retry
 ran out of disk while compiling ChatKit. Full on-device and accessibility
 playback remain unverified.
+
+
+## Codex 0.178.0 qualification
+
+On 2026-12-17, a local trial build changed only the temporary version gate to
+`codex-cli 0.178.0`; the shipped gate was unchanged during these trials. A real
+Codex 0.178.0 terminal and private app-server ran through Latch's loopback
+conversation gateway with an Interact grant, isolated Latch and Codex homes,
+and synthetic directories. Provider journal events and gateway receipts are
+separate observations; each row below describes the observed run, not a general
+exactly-once guarantee.
+
+| Required case | Result and evidence |
+| --- | --- |
+| Busy send | **Pass.** The gateway reported `queued` and a distinct item ID during T1. After T1 `turn/completed`, its handoff began, a fresh T2 started, and its provider user item was bound to that ID. |
+| FIFO | **Pass.** Two equal-text items received distinct IDs and, after T1, each was delivered in enqueue order on distinct T2 and T3; both replies were observed. A disconnected client did not stop release. |
+| Open request | **Pass.** A real command approval opened after an item was held. While open, its sole queue record was `Held` and no corresponding provider user item existed. Terminal approval resolved it; its provider input then appeared. |
+| Withdraw and steer | **Pass.** A third held item was withdrawn and absent from provider input. On a later turn, stale expected-turn steer was refused; current-turn steer was accepted and its stored text appeared in that same turn. The queue record remained `Uncertain`, since steer did not prove a source-row mapping. |
+| Terminal input during delivery | **Pass.** After the queued item's `HandoffPending`, a terminal prompt was typed and submitted. The queued item bound to one provider user row on T2, followed by one terminal user row on T2; Codex treated Enter as in-turn input and replied to the terminal instruction. A separate trial preserved an unsubmitted terminal draft through two queue deliveries. The contention probe initially waited for an unnecessary third turn and was stopped after the two-row event order was inspected. |
+| Interrupted turn | **Pass.** Escape interrupted a running command with an item held; the item appeared once on the subsequent provider turn and received the expected reply. |
+| Owner loss | **Pass.** Stopping the isolated session while a message was held yielded the same ID and unsent text as `refused` on reconnect; the provider journal contained zero copies. This exercises loss before handoff, not every possible loss during an uncertain handoff. |
+| Idle send | **Pass.** The gateway accepted an idle send and the provider recorded its input and reply. |
+| Queue disabled control | **Pass.** With the unchanged 0.177.3-only gate and Codex 0.178.0, the busy state advertised `sendMessage.enabled=false` with `agent is working`; a direct gateway send was refused as `action is not currently available`, with no marker in the terminal during the observation. This is the gateway control, not a phone-side queue trial. |
+
+These are finite live trials on this installed version, not qualification of
+newer versions. The temporary probe used a short socket alias to the isolated
+scratch home. The regular queue now explicitly admits 0.177.3 and 0.178.0 only.
+Later releases are checked by `scripts/qualify-codex-queue.py`, which repeats
+these cases; see [the qualification guide](../docs/CODEX_QUEUE_QUALIFICATION.md).
