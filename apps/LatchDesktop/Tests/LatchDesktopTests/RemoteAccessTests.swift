@@ -1,3 +1,4 @@
+import LatchRemoteLinkCore
 import XCTest
 @testable import LatchDesktop
 

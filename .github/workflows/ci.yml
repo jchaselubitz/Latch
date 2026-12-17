@@ -35,9 +35,22 @@ jobs:
       - name: Mobile contract drift
         run: python3 apps/LatchMobile/Tools/generate-contract.py --check --upstream .
 
+  # The Apple jobs use the Xcode 27 image because it is the one that runs macOS
+  # 27: `macos-latest` is macOS 26, which cannot load tests built for the
+  # packages' macOS 27 floor.
+  desktop:
+    name: Desktop client
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the shared Remote Link package
+        run: swift test --package-path packages/swift/LatchRemoteLinkCore
+      - name: Test the desktop app
+        run: swift test --package-path apps/LatchDesktop
+
   mobile:
     name: Mobile client
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -126,7 +139,7 @@ jobs:
 
   remote-link-security:
     name: Remote Link security gate
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -73,7 +73,7 @@ in [REMOTE_ACCESS_DESKTOP.md](REMOTE_ACCESS_DESKTOP.md).
 
 ## Development
 
-Latch Desktop requires macOS 13 or later and Xcode 15 or later:
+Latch Desktop requires macOS 27 or later and Xcode 27 or later:
 
 ```bash
 swift test --package-path apps/LatchDesktop

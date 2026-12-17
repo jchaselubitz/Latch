@@ -336,7 +336,7 @@ public final class NativeRemoteLinkConnector: RemoteLinkConnecting, @unchecked S
         guard let descriptor = directory.first(where: { $0.peerDeviceId == macDeviceID }),
               descriptor.version == 1,
               descriptor.peerPublicKey == record.mac.publicKey,
-              let permission = DevicePermission(rawValue: descriptor.permission),
+              let permission = descriptor.devicePermission,
               descriptor.grantRevision > 0 else {
             throw RemoteLinkFailure.revoked(
                 "The Remote Link directory does not match this locally pinned pairing. Pair again from a new code on your Mac."

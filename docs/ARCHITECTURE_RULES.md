@@ -11,6 +11,7 @@ crates/
   latch/                   # CLI, metadata sidecar, latchd engine
 apps/LatchDesktop/         # native macOS client
 packages/                  # TypeScript presentation clients
+packages/swift/            # Swift packages shared by the Apple apps
 services/control-plane/    # cloud control plane (independent deployable)
 services/relay/            # opaque Remote Link frames (independent deployable)
 fixtures/conversation/     # raw Claude/Codex connector corpus

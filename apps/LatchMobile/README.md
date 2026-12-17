@@ -75,7 +75,7 @@ checksum before extraction. Add the extracted `LatchMobile` directory as an
 Xcode local package and link both `LatchMobileKit` and `LatchTransportNative` to
 the app target. Keep the extracted dependency under the consuming build's
 workspace so the package reference can be relative. The app can build with
-iOS 17 or later. The binary includes arm64 devices, arm64 and x86_64 simulators,
+iOS 26 or later. The binary includes arm64 devices, arm64 and x86_64 simulators,
 and arm64 and x86_64 Macs for SwiftPM development.
 
 Give the app its own keychain service, such as
