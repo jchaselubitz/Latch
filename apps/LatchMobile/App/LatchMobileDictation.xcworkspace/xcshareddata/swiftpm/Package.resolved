@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/cooperativ-labs/ChatKit.git",
       "state" : {
-        "revision" : "2467cb2f9e5cae5b96e1fcdd33e672570b437111",
-        "version" : "1.3.0"
+        "revision" : "ebc8d643d430d256cfae586e2e2af29f3405e887",
+        "version" : "1.3.1"
       }
     },
     {
