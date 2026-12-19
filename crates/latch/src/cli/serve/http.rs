@@ -486,17 +486,22 @@ async fn gateway_capabilities(State(state): State<AppState>) -> Response {
 }
 
 async fn list_sessions(State(state): State<AppState>) -> Result<Response, ApiError> {
-    Ok(Json(session_report(&state).await?).into_response())
+    Ok(Json(session_report(&state, manage::SessionDirectory::Launch).await?).into_response())
 }
 
 /// The session list as the gateway serves it: the engine's rows plus the
 /// agent phase the Hub already knows.
-async fn session_report(state: &AppState) -> Result<crate::cli::json::ListReport, ApiError> {
+async fn session_report(
+    state: &AppState,
+    directory: manage::SessionDirectory,
+) -> Result<crate::cli::json::ListReport, ApiError> {
     let home = state.home.clone();
-    let mut report = tokio::task::spawn_blocking(move || manage::list(ListOptions { home }))
-        .await
-        .map_err(|_| internal("list sessions"))?
-        .map_err(map_engine_error)?;
+    let mut report = tokio::task::spawn_blocking(move || {
+        manage::list_with_directory(ListOptions { home }, directory)
+    })
+    .await
+    .map_err(|_| internal("list sessions"))?
+    .map_err(map_engine_error)?;
     // A phase the Hub already has costs one lookup; a session it is not yet
     // observing is left unknown rather than started here, so listing stays
     // cheap and side-effect free.

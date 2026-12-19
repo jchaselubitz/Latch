@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 
 use super::{is_request_id, session_report, ApiError, AppState, DeviceContext};
 use crate::cli::json::SessionSummary;
+use crate::cli::manage::SessionDirectory;
 use crate::cli::serve::contract::{
     GitChangeArea, GitCommitRequest, GitCreateBranchRequest, GitFetchRequest, GitIndexRequest,
     GitOperationControlRequest, GitPreconditions, GitPushReconcileRequest, GitPushReconciliation,
@@ -117,14 +118,9 @@ fn required(value: Option<String>, name: &str) -> Result<String, ApiError> {
 
 /// Running sessions with their agent phase, for "sessions working here".
 async fn running_sessions(state: &AppState) -> Result<Vec<SessionSummary>, ApiError> {
-    let mut sessions = session_report(state).await?.sessions;
-    let home = state.home.clone();
-    tokio::task::spawn_blocking(move || {
-        git::refresh_directories(&home, &mut sessions);
-        sessions
-    })
-    .await
-    .map_err(|_| super::internal("read session directories"))
+    Ok(session_report(state, SessionDirectory::Current)
+        .await?
+        .sessions)
 }
 
 pub(super) async fn git_repositories(State(state): State<AppState>) -> Result<Response, ApiError> {

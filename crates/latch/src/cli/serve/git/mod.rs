@@ -22,7 +22,6 @@ mod push;
 mod receipts;
 mod recent;
 mod scoped;
-mod session;
 mod snapshot;
 mod status;
 mod sync;
@@ -52,7 +51,6 @@ pub(crate) use mutation::{
 pub(crate) use ops::{is_plausible_branch_name, FileTarget, Mutation, Selection};
 pub(crate) use push::{is_plausible_destination, preview as push_preview, worktree_push};
 pub(crate) use scoped::{control_revision, WorktreeReferences};
-pub(crate) use session::refresh_directories;
 pub(crate) use status::{hex as status_hex, unhex as status_unhex};
 pub(crate) use sync::{sync, worktree_sync};
 pub(crate) use worktree::Worktree;
@@ -278,7 +276,7 @@ pub(crate) async fn repositories(
         .collect::<HashMap<_, _>>();
 
     let mut by_root: Vec<(Worktree, Vec<GitSessionRef>)> = Vec::new();
-    for (session, worktree) in resolved_sessions(sessions).await {
+    for (session, worktree) in resolved_sessions(sessions, None).await {
         let reference = session_ref(session);
         match by_root
             .iter_mut()
@@ -341,12 +339,7 @@ pub(crate) async fn repositories(
 pub(crate) async fn sessions_in(root: &Path, sessions: &[SessionSummary]) -> Vec<GitSessionRef> {
     // A working tree's top level contains every folder that resolves to it,
     // so anything outside `root` is skipped without asking Git.
-    let candidates = sessions
-        .iter()
-        .filter(|session| canonical_cwd(session).is_some_and(|cwd| cwd.starts_with(root)))
-        .cloned()
-        .collect::<Vec<_>>();
-    resolved_sessions(&candidates)
+    resolved_sessions(sessions, Some(root))
         .await
         .into_iter()
         .filter(|(_, worktree)| worktree.root == root)
@@ -354,22 +347,22 @@ pub(crate) async fn sessions_in(root: &Path, sessions: &[SessionSummary]) -> Vec
         .collect()
 }
 
-fn canonical_cwd(session: &SessionSummary) -> Option<PathBuf> {
-    (session.state == "running")
-        .then(|| std::fs::canonicalize(&session.cwd).ok())
-        .flatten()
-}
-
 /// Each running session paired with the working tree its folder resolves
-/// to, in the session list's order. A folder is resolved once however many
-/// sessions share it.
-async fn resolved_sessions(sessions: &[SessionSummary]) -> Vec<(&SessionSummary, Worktree)> {
+/// to, in the session list's order. Each distinct canonical folder is queried
+/// once, even when several sessions share it.
+async fn resolved_sessions<'a>(
+    sessions: &'a [SessionSummary],
+    within: Option<&Path>,
+) -> Vec<(&'a SessionSummary, Worktree)> {
     let mut folders: HashMap<PathBuf, Option<Worktree>> = HashMap::new();
     let mut paired = Vec::new();
-    for session in sessions {
-        let Some(cwd) = canonical_cwd(session) else {
+    for session in sessions.iter().filter(|session| session.state == "running") {
+        let Ok(cwd) = std::fs::canonicalize(&session.cwd) else {
             continue;
         };
+        if within.is_some_and(|root| !cwd.starts_with(root)) {
+            continue;
+        }
         if !folders.contains_key(&cwd) {
             let resolved = worktree::resolve_canonical(&cwd).await.ok();
             folders.insert(cwd.clone(), resolved);

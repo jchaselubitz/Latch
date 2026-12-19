@@ -1,5 +1,7 @@
 //! Session management backed by authenticated latchd queries.
 
+mod process_directory;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -32,8 +34,24 @@ pub struct ListOptions {
     pub home: LatchHome,
 }
 
-/// Lists metadata enriched with live kernel state.
+/// Which directory to use in the session summary.
+#[derive(Clone, Copy)]
+pub(crate) enum SessionDirectory {
+    Launch,
+    Current,
+}
+
+/// Lists metadata enriched with live kernel state and the recorded launch directory.
 pub fn list(options: ListOptions) -> anyhow::Result<ListReport> {
+    list_with_directory(options, SessionDirectory::Launch)
+}
+
+/// Git groups sessions by their current directory when it can be read.
+/// Reuse the same kernel state for the running check and the child PID.
+pub(crate) fn list_with_directory(
+    options: ListOptions,
+    directory: SessionDirectory,
+) -> anyhow::Result<ListReport> {
     let live = engine::list(&options.home)?
         .into_iter()
         .map(|session| (session.id.clone(), session))
@@ -64,12 +82,18 @@ pub fn list(options: ListOptions) -> anyhow::Result<ListReport> {
         // The same helper the Conversation Hub builds from, so a routing
         // client and the Hub can never disagree about one session.
         let connector = connector_kind(metadata.harness.as_deref()).map(str::to_owned);
+        let cwd = match (directory, info) {
+            (SessionDirectory::Current, Some(info)) if state == SessionState::Running => {
+                process_directory::process_directory(info.pane_pid).unwrap_or(metadata.cwd)
+            }
+            _ => metadata.cwd,
+        };
         sessions.push(SessionSummary {
             id: metadata.id,
             name: metadata.name,
             title: metadata.title,
             state: state.as_wire().to_owned(),
-            cwd: metadata.cwd,
+            cwd,
             command_label: metadata.command_label,
             created_at: metadata.created_at,
             last_activity_at: Some(engine::format_rfc3339(activity)),
