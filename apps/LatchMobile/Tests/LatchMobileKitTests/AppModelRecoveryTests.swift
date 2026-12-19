@@ -74,7 +74,9 @@ final class AppModelRecoveryTests: XCTestCase {
             presentationStore: MemorySessionPresentationStore(),
             terminalSizeStore: MemoryTerminalSizeStore(),
             newSessionFolderStore: UserDefaultsNewSessionFolderStore(),
-            authenticator: nil
+            authenticator: nil,
+            // A saved snapshot for ses_a can flush the fixture's queue immediately.
+            conversationStorage: { _, _ in MemoryConversationStoreStorage() }
         )
         await model.connectPairedDevice(record())
         defer { model.unlink() }
@@ -85,6 +87,7 @@ final class AppModelRecoveryTests: XCTestCase {
         let store = try XCTUnwrap(model.conversationStore(for: session))
         store.draft = "draft"
         XCTAssertTrue(store.queueOnDevice(text: "on this phone"))
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["on this phone"])
 
         connector.latest?.drop()
         for _ in 0..<200 {
