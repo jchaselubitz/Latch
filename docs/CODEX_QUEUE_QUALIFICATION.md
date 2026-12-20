@@ -44,6 +44,18 @@ detail, and use `--keep` to inspect the journals before judging the version.
 `--self-test` feeds wrong event orders to the judgements and needs no Codex; CI
 runs it.
 
+## Check launch settings on a qualified release
+
+```sh
+scripts/qualify-codex-queue.py /path/to/codex --launch-config gpt-6.1-sol
+```
+
+Choose a model available to your account that supports low effort. This
+separate check uses one real turn and the actual version. It reads developer
+messages and the first turn context from the isolated rollout, checks the
+terminal and server stderr for deprecation warnings, and tries an invalid
+nested override. It does not generate a queue qualification report.
+
 ## Automatic check for new releases
 
 `scripts/watch-codex-releases.py` runs on a maintainer's Mac under launchd. It

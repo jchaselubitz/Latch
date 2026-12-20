@@ -286,8 +286,9 @@ def slow(seconds, reply):
 class Host:
     """An isolated Latch session running Codex, its terminal and a gateway."""
 
-    def __init__(self, options, claimed, config=""):
+    def __init__(self, options, claimed, config="", args=()):
         self.options, self.claimed, self.config = options, claimed, config
+        self.args = args
 
     def __enter__(self):
         self.ui = self.gateway = self.session = self.master = self.short = None
@@ -322,6 +323,7 @@ class Host:
         shim.write_text(
             '#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = --version ]; then\n'
             f"  echo {shlex.quote(self.claimed)}\n  exit 0\nfi\n"
+            'if [ "$1" = app-server ]; then exec 2>"$CODEX_HOME/server.stderr"; fi\n'
             f'exec {shlex.quote(str(self.options.codex))} "$@"\n')
         shim.chmod(0o700)
         keep = ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "OPENAI_API_KEY")
@@ -332,7 +334,8 @@ class Host:
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 38, 110, 0, 0))
         self.ui = subprocess.Popen(
-            [str(self.options.latch), "run", "--name", "codex-queue-check", "--", str(shim)],
+            [str(self.options.latch), "run", "--name", "codex-queue-check", "--", str(shim),
+             *self.args],
             stdin=slave, stdout=slave, stderr=slave, cwd=self.cwd, env=self.env,
             start_new_session=True)
         os.close(slave)
@@ -450,6 +453,40 @@ class Host:
 
 
 # Scenarios. Each calls passed(case) as soon as that case is proven.
+
+
+def launch_config(options, version):
+    """Compare the first effective turn with intentionally different home defaults."""
+    marker = "LATCH_ORIENTATION_" + secrets.token_hex(8)
+    config = ('model_reasoning_effort = "high"\napproval_policy = "on-request"\n'
+              'sandbox_mode = "workspace-write"\n')
+    args = ["-c", f'developer_instructions="{marker}"', "--config", 'model_reasoning_effort="low"',
+            "-m", options.launch_config, "-a", "never", "-s", "read-only"]
+    with Host(options, version, config, args) as host:
+        host.prompt(quiet("CHECK_LAUNCH"))
+        host.until(host.completed_turns, "the hosted turn to complete")
+        require(host.replied("CHECK_LAUNCH"), "no successful response")
+        home = host.root / "codex"
+        records = [json.loads(line) for path in home.glob("sessions/**/rollout-*.jsonl")
+                   for line in path.read_text().splitlines()]
+        require(any(row["type"] == "response_item" and row["payload"].get("role") == "developer"
+                    and marker in json.dumps(row["payload"]) for row in records),
+                "orientation missing from developer messages")
+        turn = next((row["payload"] for row in records if row["type"] == "turn_context"), {})
+        for key, expected in (("model", options.launch_config), ("effort", "low"),
+                              ("approval_policy", "never")):
+            require(turn.get(key) == expected, f"unexpected {key} in turn context")
+        require(turn.get("sandbox_policy", {}).get("type") == "read-only", "unexpected sandbox")
+        for stream in (host.output, (home / "server.stderr").read_bytes()):
+            require(b"deprecat" not in stream.lower(), "deprecation warning at launch")
+        # An unknown field inside a valid table must fail before server startup.
+        refused = subprocess.run(
+            [options.latch, "__codex-session", host.root, "--", options.codex,
+             "--config", "tui={latch_unknown_field=true}"],
+            cwd=host.cwd, env=host.env, capture_output=True, timeout=15)
+        require(refused.returncode != 0 and b"latch_unknown_field" in refused.stderr
+                and b"config.toml" in refused.stderr and not (host.root / "codex.sock").exists(),
+                "unknown nested override was not clearly refused")
 
 
 def idle_send(options, passed):
@@ -727,6 +764,8 @@ def main():
     parser.add_argument("--report", help="write the JSON result here")
     parser.add_argument("--work-dir", help="where the isolated homes are created")
     parser.add_argument("--keep", action="store_true", help="keep the isolated homes")
+    parser.add_argument("--launch-config", metavar="MODEL",
+                        help="only check launch settings with a qualified release and low-effort model")
     parser.add_argument("--self-test", action="store_true",
                         help="check that wrong event orders fail; no Codex needed")
     options = parser.parse_args()
@@ -743,6 +782,16 @@ def main():
         os.makedirs(options.work_dir, exist_ok=True)
     version = subprocess.run([str(options.codex), "--version"], capture_output=True,
                              text=True, timeout=30, check=True).stdout.strip()
+    if options.launch_config:
+        if version not in qualified_versions() or options.report:
+            parser.error("--launch-config needs a qualified version and produces no queue report")
+        try:
+            launch_config(options, version)
+        except Failure as error:
+            print(f"FAIL  {version} launch config: {error}", file=sys.stderr)
+            return 1
+        print(f"PASS  {version} launch config")
+        return 0
     options.claimed = qualified_versions()[-1]
     started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     revision = subprocess.run(["git", "-C", str(REPO), "describe", "--always", "--dirty"],

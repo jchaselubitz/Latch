@@ -235,6 +235,42 @@ exactly-once guarantee.
 
 These are finite live trials on this installed version, not qualification of
 newer versions. The temporary probe used a short socket alias to the isolated
-scratch home. The regular queue now explicitly admits 0.177.3 and 0.178.0 only.
+scratch home. At that point the regular queue admitted 0.177.3 and 0.178.0.
 Later releases are checked by `scripts/qualify-codex-queue.py`, which repeats
 these cases; see [the qualification guide](../docs/CODEX_QUEUE_QUALIFICATION.md).
+
+## Codex 0.179.0 qualification
+
+On 2026-12-20 the real 0.179.0 terminal and private server passed
+[all ten loopback gateway cases](codex-qualification/0.179.0.json) on macOS
+before the version was listed. The trial used the guide's version shim and
+omitted Git dirty-state detection in the shared checkout. The rebuilt host
+then ran the launch checks below with each release's actual version.
+
+### Launch settings
+
+The [0.179.0 frozen fields](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/utils/cli/src/legacy_fields.rs)
+include all five keys and the direct fallback's `hooks.SessionStart`.
+The [TUI](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/app_server_session.rs)
+can send model, approval policy and sandbox through `thread/start`.
+The private server has no equivalent dedicated flags for developer
+instructions or reasoning effort. Latch keeps those two session overrides
+without writing user configuration or taking over thread creation.
+
+The [CLI parser](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/utils/cli/src/config_override.rs)
+checks nested values as well as dotted paths. Latch exercises it via
+`completion bash` with output discarded before starting the private server.
+The 0.177.3 `app-server --print-startup-config` probe accepted an unknown
+nested field. CLI validation rejected it on all three releases.
+
+| Hosted observation | 0.177.3 | 0.178.0 | 0.179.0 |
+| --- | --- | --- | --- |
+| `config/read` returned the orientation and low effort. The rollout included the marker in a developer message. | Pass | Pass | Pass |
+| With conflicting defaults of gpt-6.3-astra, on-request and workspace-write, the turn recorded gpt-6.1-sol, low, never and read-only. | Pass | Pass | Pass |
+| Scratch write under read-only | No command observed | No command observed | Denied by sandbox, exit 1 |
+| With never and read-only defaults, `-a on-request -s workspace-write` allowed a scratch write. The terminal and gateway showed a pending approval for elevated `pwd`. | Pass | Pass | Pass |
+| No deprecation warning in terminal output or private server stderr. Unknown nested override refused. | Pass | Pass | Pass |
+
+The approval probes stopped at the prompt. The queue check separately
+verified release after approval on 0.179.0. Server defaults came from
+`config/read` and effective settings from the rollout's `turn_context`.

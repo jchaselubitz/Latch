@@ -106,8 +106,16 @@ PATH, declare it and let Latch build the shell wrapper:
 Latch can host the private app server for a structured interactive Codex
 launch. Pass the opening prompt as one argument after the options. Use
 `--` before a single-word prompt or one beginning with a dash. The Codex
-terminal submits that prompt once. The server and terminal receive the model,
-configuration (including reasoning effort), approval policy, and sandbox mode.
+terminal submits that prompt once. Use `-m`, `-a` and `-s` for model, approval
+policy and sandbox mode. The terminal sends these choices when starting the
+thread. Server-wide `config/read` can therefore show different defaults.
+Inspect the rollout's `turn_context` for the effective choices.
+
+Codex still accepts `developer_instructions` and `model_reasoning_effort`
+as legacy overrides. Latch forwards explicit `-c` and `--config` settings to
+both processes after checking them with the installed Codex CLI. Unknown
+fields, including nested ones, stop the hosted launch with a terminal error.
+Use a dedicated flag or `config.toml` for newer settings.
 The installed Codex version must qualify before the host holds busy messages.
 
 Unsupported Codex arguments use the existing direct launch path. Check the
