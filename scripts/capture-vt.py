@@ -57,6 +57,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VT_DIR = os.path.join(ROOT, "fixtures", "vt")
+COMPOSER_DIR = os.path.join(ROOT, "fixtures", "conversation", "claude", "composer")
 
 DEFAULT_COLS = 100
 DEFAULT_ROWS = 30
@@ -526,6 +527,30 @@ def claude_dialog(tools, note, *, draft=False, mode="default"):
     )
 
 
+SUGGESTION = b'Try "fix lint errors"'
+
+
+def claude_composer(note, *keys, cols=DEFAULT_COLS, native_cursor=False):
+    """Claude Code's prompt before the first turn. The words of the suggestion
+    vary between runs. The connector tests read these cases, not the VT suite."""
+    env = {"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "1"}
+    if native_cursor:
+        # The terminal's own cursor, instead of one Claude draws in reverse video.
+        env["CLAUDE_CODE_ACCESSIBILITY"] = "1"
+    return dict(
+        argv=CLAUDE_TUI + ["default"],
+        cwd=PROJECT,
+        claude_home=True,
+        seconds=8.0,
+        cols=cols,
+        keys=keys,
+        env=env,
+        mock=dict(),
+        dir=COMPOSER_DIR,
+        note=note,
+    )
+
+
 def case_definitions():
     long_file = _scratch(
         "pager.txt",
@@ -625,6 +650,34 @@ def case_definitions():
             "painted at all, only a one-row notice above the composer.",
             draft=True,
             mode="plan",
+        ),
+        # --- Claude's prompt: suggestion or draft --------------------------
+        "claude-composer-suggestion": claude_composer(
+            "The suggestion in a new session: first character in reverse video, the rest dim."
+        ),
+        "claude-composer-suggestion-native-cursor": claude_composer(
+            "The suggestion where the terminal shows the cursor: all dim.", native_cursor=True
+        ),
+        "claude-composer-suggestion-narrow": claude_composer(
+            "The suggestion at phone width: still one row.", cols=30
+        ),
+        "claude-composer-draft": claude_composer(
+            "The words of a suggestion, typed.", (4.0, SUGGESTION)
+        ),
+        "claude-composer-draft-home": claude_composer(
+            "The words of a suggestion, typed, with the cursor moved to the start.",
+            (4.0, SUGGESTION),
+            (5.5, b"\x01"),
+        ),
+        "claude-composer-draft-home-native-cursor": claude_composer(
+            "The same where the terminal shows the cursor.",
+            (4.0, SUGGESTION),
+            (5.5, b"\x01"),
+            native_cursor=True,
+        ),
+        "claude-composer-draft-blank-first-line": claude_composer(
+            "A pasted draft whose first line is blank, which leaves the prompt row bare.",
+            (4.0, b"\x1b[200~\n" + SUGGESTION + b"\x1b[201~"),
         ),
         "claude-code-login-required": dict(
             argv=CLAUDE_TUI + ["default"],
@@ -828,7 +881,7 @@ def write_case(name: str, spec: dict) -> None:
         data = scrub_usage(data)
     for value in names:
         data = data.replace(value, _mask(value))
-    case_dir = os.path.join(VT_DIR, name)
+    case_dir = os.path.join(spec.get("dir", VT_DIR), name)
     os.makedirs(case_dir, exist_ok=True)
     with open(os.path.join(case_dir, "input.bin"), "wb") as handle:
         handle.write(data)

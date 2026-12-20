@@ -190,3 +190,41 @@ fn settled_unknown_and_odd_entries_are_counted_carefully() {
     let absent = serde_json::json!({ "hook_event_name": "Stop" });
     assert_eq!(claude::background_work(absent.as_object().unwrap()), None);
 }
+
+/// The bridge's word that a stop made through Latch could not end a command.
+/// No `Stop` hook follows a stopped turn, so the state has no other source.
+#[test]
+fn a_command_a_latch_stop_could_not_end_is_reported_running() {
+    let (_dir, mut connector) = connector();
+    let left = |at: &str, task: &str| {
+        serde_json::json!({
+            "hook_event_name": "LatchBridge",
+            "bridge_event": "command.left_running",
+            "timestamp": at,
+            "task_id": task,
+            "turn_id": "t1",
+        })
+    };
+    let first = left("2026-12-20T10:00:05.000Z", "b1");
+    connector.claude_record(first.as_object().unwrap(), "hook", 1);
+    let state = connector.state();
+    assert_eq!(state.phase, ConversationPhase::Idle);
+    assert_eq!(state.background_work, running(1, &["shell"]));
+    let second = left("2026-12-20T10:00:05.100Z", "b2");
+    connector.claude_record(second.as_object().unwrap(), "hook", 2);
+    assert_eq!(connector.state().background_work, running(2, &["shell"]));
+
+    // The stopped turn's own prompt is read after the hooks.
+    let older = prompt("user-1", None, "2026-12-20T10:00:00.000Z");
+    connector.claude_record(older.as_object().unwrap(), "user", 50);
+    assert_eq!(connector.state().background_work, running(2, &["shell"]));
+
+    // The turn the command's finish starts ends in a Stop that lists the rest.
+    let stop = serde_json::json!({
+        "hook_event_name": "Stop",
+        "timestamp": "2026-12-20T10:00:40.000Z",
+        "background_tasks": [],
+    });
+    connector.claude_record(stop.as_object().unwrap(), "hook", 3);
+    assert_eq!(connector.state().background_work, None);
+}

@@ -499,7 +499,7 @@ impl JsonlConnector {
         }
         let screen = self.current_screen(remaining()?)?;
         if action.id == ACTION_SEND_MESSAGE {
-            if !screen.lines().any(|line| is_empty_composer(self.id, line)) {
+            if !has_empty_composer(self.id, &screen) {
                 return Ok(ApplyResult::Refused {
                     reason: format!("the {} composer is no longer empty", self.id),
                 });

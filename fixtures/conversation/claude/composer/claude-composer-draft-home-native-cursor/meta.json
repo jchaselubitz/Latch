@@ -1,0 +1,23 @@
+{
+  "name": "claude-composer-draft-home-native-cursor",
+  "description": "The same where the terminal shows the cursor.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "default"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 1540,
+    "agent_version": "2.1.353"
+  }
+}

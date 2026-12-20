@@ -1,0 +1,23 @@
+{
+  "name": "claude-composer-draft-home",
+  "description": "The words of a suggestion, typed, with the cursor moved to the start.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "default"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 3342,
+    "agent_version": "2.1.353"
+  }
+}

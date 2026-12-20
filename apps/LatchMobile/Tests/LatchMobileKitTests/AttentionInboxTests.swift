@@ -283,6 +283,59 @@ final class AttentionInboxTests: XCTestCase {
         XCTAssertNil(model.pendingAttentionOpen)
     }
 
+    // MARK: - The chat card
+
+    func testAScreenOnlyIncidentIsACardUntilItResolves() async throws {
+        let model = await linkedModel(.control)
+        let session = try XCTUnwrap(model.sessions.first)
+
+        let card = try XCTUnwrap(model.attentionChatCard(for: session, hubRequestPending: false))
+        XCTAssertEqual(card.incidentID, Self.incidentID)
+        XCTAssertEqual(card.title, "Waiting for directory trust")
+        XCTAssertNil(card.note)
+        XCTAssertEqual(card.action, .takeTerminal(enabled: true))
+
+        StubProtocol.stub(path: "/v2/attention", body: Self.emptyList)
+        await model.refreshAttention()
+        XCTAssertNil(model.attentionChatCard(for: session, hubRequestPending: false))
+    }
+
+    func testAHubRequestOrAnUnreadConversationGetsNoSecondCard() async throws {
+        let model = await linkedModel(.control)
+        let session = try XCTUnwrap(model.sessions.first)
+
+        XCTAssertNil(model.attentionChatCard(for: session, hubRequestPending: true))
+        XCTAssertNil(model.attentionChatCard(for: session, hubRequestPending: nil))
+    }
+
+    func testAGrantWithoutControlIsSentToTheMac() async throws {
+        for permission in [DevicePermission.observe, .interact] {
+            let model = await linkedModel(permission)
+            let session = try XCTUnwrap(model.sessions.first)
+            XCTAssertEqual(
+                model.attentionChatCard(for: session, hubRequestPending: false)?.action, .useMac,
+                "\(permission)"
+            )
+            model.unlink()
+        }
+    }
+
+    func testAnOldIncidentSaysSoAndAnEndedSessionTakesNothing() async throws {
+        let model = await linkedModel(.control)
+        let listed = try Self.fixture("remote-session-list")
+            .replacingOccurrences(of: #""state":\s*"running""#, with: #""state":"exited""#, options: .regularExpression)
+        StubProtocol.stub(path: "/v2/sessions", body: listed)
+        let ended = try await model.reloadSessions()
+        let session = try XCTUnwrap(ended.first)
+        XCTAssertFalse(session.isRunning)
+
+        model.suspendAttention()
+
+        let card = try XCTUnwrap(model.attentionChatCard(for: session, hubRequestPending: false))
+        XCTAssertEqual(card.note, "From before the connection dropped.")
+        XCTAssertEqual(card.action, .viewTerminal(enabled: true))
+    }
+
     // MARK: - Grants
 
     func testEachGrantGetsOnlyItsControls() async throws {

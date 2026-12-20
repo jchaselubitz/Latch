@@ -30,6 +30,8 @@ const POLL_MS = 500
 /** How long a submitted prompt may take to enter before it is reported queued. */
 const SUBMIT_SETTLE_MS = 2000
 const RUN_TIMEOUT_MS = 5000
+/** How long ending a left command may take before it is reported running. */
+const END_COMMAND_MS = 5000
 const MAX_COMMANDS = 200
 const MAX_DESCRIPTION = 160
 const MAX_QUESTION_TEXT = 1000
@@ -114,6 +116,8 @@ const TERMINAL_DIALOG_DELAY_MS = 1500
 /** A re-run of a call the person allowed, waiting on its own permission check. */
 type Approval = { tool: string; until: number }
 type Answers = Record<string, string>
+/** A command a stopped turn left running, as the engine's background task. */
+type LeftCommand = { taskId: string; turnId: string }
 /** A question the model asked that is still open at the terminal. */
 type OpenQuestion = { asked: readonly string[]; answer: (answers: Answers) => void }
 type Entry = { outcome: 'accepted' | 'refused' | 'uncertain'; detail?: string }
@@ -131,6 +135,10 @@ type Bridge = {
   closingTurn: string | undefined
   /** The turn Latch was asked to stop, and by whom: the engine knows only that a plugin did. */
   stopping: { turnId: string; requester: string } | undefined
+  /** The last turn Latch stopped. */
+  stoppedTurn: string | undefined
+  /** Commands that turn left running, until the poller ends them. */
+  left: LeftCommand[]
   awaitingInputAfterStop: boolean
   handingOff: boolean
   ending: boolean
@@ -353,6 +361,7 @@ async function abortTurn($: Host, bridge: Bridge, command: Command): Promise<Out
   }
 
   // The turn may complete before the abort returns.
+  bridge.stoppedTurn = turnId
   if (typeof command.requester === 'string') {
     bridge.stopping = { turnId, requester: command.requester }
   }
@@ -360,10 +369,59 @@ async function abortTurn($: Host, bridge: Bridge, command: Command): Promise<Out
     await $.turn.abort({ turnId })
   } catch (error) {
     if (bridge.stopping?.turnId === turnId) bridge.stopping = undefined
+    if (bridge.stoppedTurn === turnId) bridge.stoppedTurn = undefined
     throw error
   }
 
   return { outcome: 'accepted' }
+}
+
+/**
+ * Notes a command the engine moved to the background because Latch stopped the
+ * turn. Left alone it would start a new turn when it finished. One the model or
+ * the person put in the background, or another plugin's stop did, is not noted.
+ */
+function noteLeftCommand(bridge: Bridge, turnId: string | undefined, result: unknown): void {
+  if (turnId === undefined || turnId !== bridge.stoppedTurn || typeof result !== 'object' || result === null) {
+    return
+  }
+
+  const { backgroundedByTurnAbort, backgroundTaskId } = result as Record<string, unknown>
+  if (backgroundedByTurnAbort === true && typeof backgroundTaskId === 'string') {
+    bridge.left.push({ taskId: backgroundTaskId, turnId })
+  }
+}
+
+/** Ends one left command, or tells the Hub it is still running. */
+async function endLeftCommand($: Host, bridge: Bridge, command: LeftCommand): Promise<void> {
+  const ended = await Promise.race([
+    $.tool.call({ tool: 'TaskStop', task_id: command.taskId }).then(
+      answer => answer.deny === undefined && answer.isError !== true,
+      () => false,
+    ),
+    $.clock.sleep(END_COMMAND_MS).then(() => false),
+  ])
+
+  if (!ended) {
+    await report($, bridge, 'command.left_running', {
+      task_id: command.taskId,
+      turn_id: command.turnId,
+    })
+  }
+}
+
+/**
+ * Only the poller ends left commands: the engine refuses every tool call made
+ * from a hook of the stopped turn.
+ */
+function endLeftCommands($: Host, bridge: Bridge): void {
+  if (bridge.ending) return
+
+  const ready = bridge.left.filter(command => command.turnId !== bridge.runningTurn)
+  bridge.left = bridge.left.filter(command => command.turnId === bridge.runningTurn)
+  for (const command of ready) {
+    void endLeftCommand($, bridge, command)
+  }
 }
 
 type Asked = {
@@ -825,6 +883,7 @@ async function open($: Host, bridge: Bridge): Promise<void> {
       bridge.inbox = path
       if (!firstGreeting) return
       $.clock.every(POLL_MS, () => {
+        endLeftCommands($, bridge)
         void drain($, bridge)
       })
     }
@@ -840,6 +899,8 @@ export const register: Register = on => {
     isDraining: false,
     closingTurn: undefined,
     stopping: undefined,
+    stoppedTurn: undefined,
+    left: [],
     awaitingInputAfterStop: false,
     handingOff: false,
     ending: false,
@@ -946,6 +1007,7 @@ export const register: Register = on => {
       }
     }
 
+    const turnId = bridge.runningTurn
     const fromLatch = new Promise<Decision>(resolve => {
       bridge.permissions.set(id, {
         tool: e.tool,
@@ -973,6 +1035,7 @@ export const register: Register = on => {
         const given = bridge.permissions.get(id)?.latch
         answeredBy = given === undefined ? 'terminal' : 'latch'
         decision = given
+        noteLeftCommand(bridge, turnId, first.result.result)
 
         return first.result
       }
@@ -986,7 +1049,12 @@ export const register: Register = on => {
         return { deny: DENIED }
       }
 
-      return rerun($, bridge, e.tool, toolArguments(e as Record<string, unknown>))
+      // Not awaited here: the dialog closes now, not when the command ends.
+      return rerun($, bridge, e.tool, toolArguments(e as Record<string, unknown>)).then(again => {
+        if ('result' in again) noteLeftCommand(bridge, turnId, again.result)
+
+        return again
+      })
     } finally {
       const open = bridge.permissions.get(id)
       bridge.permissions.delete(id)

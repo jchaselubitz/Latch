@@ -219,6 +219,52 @@ struct AttentionSettingsSection: View {
     }
 }
 
+/// In a chat: the session is stopped on something only its terminal shows.
+/// The card only leads there; nothing is answered from it.
+struct AttentionChatCardView: View {
+    let card: AttentionChatCard
+    let openTerminal: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                Text(card.title).font(.subheadline.weight(.semibold))
+            } icon: {
+                Image(systemName: "exclamationmark.bubble").foregroundStyle(.orange)
+            }
+            if let note = card.note {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+            }
+            switch card.action {
+            case .takeTerminal(let enabled):
+                button(AttentionChatCard.takeTerminalTitle, enabled: enabled)
+                    .accessibilityHint(AttentionChatCard.takeTerminalWarning)
+                Text(AttentionChatCard.takeTerminalWarning)
+                    .font(.footnote).foregroundStyle(.secondary)
+            case .viewTerminal(let enabled):
+                button(AttentionChatCard.viewTerminalTitle, enabled: enabled)
+            case .useMac:
+                Text(AttentionChatCard.useMacText)
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("conversation.attention")
+    }
+
+    private func button(_ title: String, enabled: Bool) -> some View {
+        Button(title, systemImage: "terminal", action: openTerminal)
+            .buttonStyle(.borderedProminent)
+            .disabled(!enabled)
+            .accessibilityIdentifier("conversation.attention.terminal")
+    }
+}
+
 /// A short note over the screen an alert opened: that it cleared, could not
 /// be checked, or is waiting for the Mac.
 struct AttentionNoticeBanner: View {

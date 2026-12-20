@@ -44,6 +44,22 @@ detail, and use `--keep` to inspect the journals before judging the version.
 `--self-test` feeds wrong event orders to the judgements and needs no Codex; CI
 runs it.
 
+## Check client message IDs separately
+
+Only the hosted 0.179.0 pair has the additional correlation check. Queue
+qualification alone leaves 0.177.3 and 0.178.0 on their existing receipt rules.
+The qualification script substitutes a listed version, so check the real
+binary's version before extending the correlation gate.
+
+Use the same text for an idle Hub Send, a held Queue message and a second
+held message steered into the running turn. Reconnect the Hub before the
+turn ends. On the private app-server, check three completed user items with
+distinct `clientId` values. Send retains the TUI's ID and its normal operation
+receipt. Steer shares Send's turn and needs a unique matching source by turn
+completion. Queue needs the acknowledged fresh turn and its matching user
+item. Compare each delivered journal receipt with the actual source item ID.
+An echo alone cannot replace a lost acknowledgement or authorize a retry.
+
 ## Check launch settings on a qualified release
 
 ```sh

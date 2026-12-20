@@ -51,6 +51,12 @@ Claude Code 2.1.353 on 2026-12-20 against a local stand-in API; the rows' times
 and the `session`, `permission_denied` and `rewind` variants follow its documented
 input and were not seen live.
 
+`claude/composer/` holds raw terminal recordings of Claude Code 2.1.353's prompt
+before the first turn: its `Try "…"` suggestion, and typed drafts that look like
+it. `scripts/capture-vt.py claude-composer-<case>` records them against a local
+stand-in API, with the suggestion switched on by
+`CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1`. `composer_tests.rs` replays them.
+
 ## Presentation fixtures
 
 These are Hub/client scenarios that Claude's transcript does not record. They

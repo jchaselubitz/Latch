@@ -3956,3 +3956,82 @@ fn terminal_only_notifications_show_with_a_kind_and_a_reason_and_close_with_the_
     )
     .is_empty());
 }
+
+#[test]
+fn split_image_prompt_and_following_turn_survive_live_append() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("claude.jsonl");
+    let row = serde_json::json!({"type":"user","uuid":"big","parentUuid":null,
+        "message":{"content":[{"type":"image","source":{"type":"base64",
+        "media_type":"image/png","data":"A".repeat(2*1024*1024)}},
+        {"type":"text","text":"describe"}]}})
+    .to_string();
+    let split = row.len() - 12;
+    fs::write(&source, &row[..split]).unwrap();
+    let mut connector = JsonlConnector::fixture("claude", source.clone());
+    let budget = PollBudget {
+        max_records: 1,
+        max_bytes: crate::conversation::MAX_CONVERSATION_BATCH_BYTES,
+        deadline: Duration::from_secs(1),
+    };
+    let mut messages = Vec::new();
+    for step in 0..8 {
+        if step == 2 {
+            let mut file = fs::OpenOptions::new().append(true).open(&source).unwrap();
+            writeln!(file, "{}", &row[split..]).unwrap();
+            writeln!(file, "{}", serde_json::json!({"type":"user","uuid":"next","parentUuid":"big","message":{"content":"again"}})).unwrap();
+        }
+        for mutation in connector.poll(budget.clone()).unwrap().mutations {
+            if let ConnectorMutation::Upsert(ObservedItem {
+                kind: ConversationItemKind::Message { text, .. },
+                ..
+            }) = mutation
+            {
+                messages.push(text);
+            }
+        }
+    }
+    assert_eq!(
+        messages,
+        ["describe\n\nAttached file: image (PNG)", "again"]
+    );
+}
+
+#[test]
+fn oversized_history_rejects_malformed_and_non_image_rows_and_keeps_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("claude.jsonl");
+    let data = "A".repeat(MAX_RECORD_BYTES + 32);
+    let image = serde_json::json!({"type":"user","uuid":"photo","parentUuid":null,
+        "message":{"content":[{"type":"image","source":{"type":"base64",
+        "media_type":"image/jpeg","data":data}},{"type":"text","text":"read"}]}});
+    let text = serde_json::json!({"type":"user","uuid":"text","message":{"content":data}});
+    fs::write(&source, format!("{image}broken\n{text}\n{image}\n")).unwrap();
+    let mut connector = JsonlConnector::fixture("claude", source.clone());
+    let mut messages = Vec::new();
+    for _ in 0..5 {
+        let result = connector
+            .poll(PollBudget {
+                max_records: 10,
+                max_bytes: crate::conversation::MAX_CONVERSATION_BATCH_BYTES,
+                deadline: Duration::from_secs(1),
+            })
+            .unwrap();
+        for mutation in result.mutations {
+            if let ConnectorMutation::Upsert(ObservedItem {
+                kind: ConversationItemKind::Message { text, .. },
+                ..
+            }) = mutation
+            {
+                messages.push(text);
+            }
+        }
+        if !result.has_more_source_work {
+            break;
+        }
+    }
+    assert_eq!(messages, ["read\n\nAttached file: image (JPEG)"]);
+    assert_eq!(connector.malformed_records, 2);
+    assert_eq!(connector.offset, fs::metadata(source).unwrap().len());
+}

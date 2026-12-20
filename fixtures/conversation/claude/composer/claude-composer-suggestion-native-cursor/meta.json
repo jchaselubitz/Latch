@@ -1,0 +1,23 @@
+{
+  "name": "claude-composer-suggestion-native-cursor",
+  "description": "The suggestion where the terminal shows the cursor: all dim.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "default"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 2023,
+    "agent_version": "2.1.353"
+  }
+}

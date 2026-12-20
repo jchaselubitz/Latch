@@ -147,6 +147,62 @@ public extension AttentionSessionSummary {
     }
 }
 
+/// The card a chat shows for a prompt it cannot show: an open incident on a
+/// session whose conversation holds no Hub request. A terminal dialog, a
+/// sign-in screen or a crash is only visible in the terminal.
+public struct AttentionChatCard: Equatable, Sendable {
+    /// What this device can do about it.
+    public enum Action: Equatable, Sendable {
+        /// Attaching takes the running session's terminal from the Mac.
+        case takeTerminal(enabled: Bool)
+        /// Nothing is running, so opening the terminal detaches nothing.
+        case viewTerminal(enabled: Bool)
+        /// This device may not open a terminal, or the Mac offers none.
+        case useMac
+    }
+
+    public let incidentID: String
+    public let title: String
+    /// What is known about how current the incident is. Nil when it is live.
+    public let note: String?
+    public let action: Action
+
+    public static let takeTerminalTitle = "Take terminal"
+    public static let takeTerminalWarning = "Detaches it from your Mac."
+    public static let viewTerminalTitle = "View terminal"
+    public static let useMacText = "Use the terminal on your Mac"
+}
+
+public extension AppModel {
+    /// The one card for a session's chat, or nil. `hubRequestPending` is nil
+    /// until the conversation has reported its state: showing a card before
+    /// then could repeat a request the chat is about to draw.
+    func attentionChatCard(for session: SessionSummary, hubRequestPending: Bool?) -> AttentionChatCard? {
+        guard advertisesAttention, hubRequestPending == false,
+              let incident = incident(forSession: session.id)
+        else { return nil }
+        // The routing surface keeps what the Mac last offered while the link
+        // recovers, so a control device is not sent to the Mac over a blip.
+        let action: AttentionChatCard.Action = if !routingSurface.terminal {
+            .useMac
+        } else if session.isRunning {
+            .takeTerminal(enabled: linkState.isUsable)
+        } else {
+            .viewTerminal(enabled: linkState.isUsable)
+        }
+        let note: String? = if attentionStale {
+            "From before the connection dropped."
+        } else if incident.observation == .unknown {
+            "Status unknown"
+        } else {
+            nil
+        }
+        return AttentionChatCard(
+            incidentID: incident.incidentId, title: incident.reasonText, note: note, action: action
+        )
+    }
+}
+
 /// What the app says after an alert or inbox row was opened and the fresh
 /// state did not simply match it.
 public struct AttentionNotice: Equatable, Identifiable, Sendable {

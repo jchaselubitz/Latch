@@ -373,9 +373,14 @@ mod tests {
             .unwrap();
 
         // Simulate a different request even if the app-server reused an RPC id.
-        first["params"]["approvalId"] = json!("another-callback");
+        first["params"]["approvalId"] = json!("outside-sandbox-retry");
+        first["params"]["reason"] = json!("Retry outside the sandbox");
+        first["params"]["availableDecisions"] = json!(["accept", "cancel"]);
         requests.open(&mut relay, &first, true).unwrap();
-        let next = requests.pending[&json!(1)].request.view.id.clone();
+        let retry = &requests.pending[&json!(1)].request;
+        assert!(answer(retry, "allow_always").is_none());
+        assert!(answer(retry, "allow_conversation").is_none());
+        let next = retry.view.id.clone();
 
         let (client, server) = UnixStream::pair().unwrap();
         server

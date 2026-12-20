@@ -147,15 +147,32 @@ impl JsonlConnector {
             });
         }
         if length > self.offset {
-            let file = File::open(&source)
+            let mut file = File::open(&source)
                 .with_context(|| format!("open authoritative {} source", self.id))?;
-            let bytes = read_bounded(file, self.offset)?;
+            let mut bytes = read_bounded(&mut file, self.offset)?;
+            // Only extend the first incomplete Claude record. A short tail
+            // stays uncommitted until its newline arrives.
+            let extended =
+                self.id == "claude" && bytes.len() == MAX_READ_BYTES && !bytes.contains(&b'\n');
+            if extended {
+                use std::io::{BufRead, BufReader};
+                BufReader::new(file.take((MAX_IMAGE_ROW - MAX_READ_BYTES) as u64))
+                    .read_until(b'\n', &mut bytes)?;
+                budget.has_more |= bytes.len() as u64 + self.offset < length;
+            }
             #[cfg(test)]
             {
                 self.last_read_bytes += bytes.len();
             }
             let complete = complete_lines_len(&bytes);
-            if complete == 0 && bytes.len() == MAX_READ_BYTES {
+            if complete == 0
+                && bytes.len()
+                    == (if extended {
+                        MAX_IMAGE_ROW
+                    } else {
+                        MAX_READ_BYTES
+                    })
+            {
                 // A source line can never consume the worker indefinitely.
                 // Skip this bounded malformed fragment and let the next poll
                 // continue after it instead of wedging the conversation.
@@ -174,11 +191,20 @@ impl JsonlConnector {
                     break;
                 }
                 consumed += line.len();
-                if line.len() > MAX_RECORD_BYTES {
+                let compact;
+                let input = if line.len() <= MAX_RECORD_BYTES {
+                    line
+                } else if let Some(row) = (self.id == "claude")
+                    .then(|| compact_image_prompt(line))
+                    .flatten()
+                {
+                    compact = row;
+                    &compact
+                } else {
                     self.malformed_records += 1;
                     continue;
-                }
-                match serde_json::from_slice::<Value>(line) {
+                };
+                match serde_json::from_slice::<Value>(input) {
                     Ok(value) => {
                         let before = self.active_chain.len();
                         let before_tail = self.active_chain.last().cloned();
@@ -229,7 +255,7 @@ impl JsonlConnector {
 }
 
 /// At most `MAX_READ_BYTES` of `file` from `from`.
-pub(super) fn read_bounded(mut file: File, from: u64) -> std::io::Result<Vec<u8>> {
+pub(super) fn read_bounded(mut file: impl Read + Seek, from: u64) -> std::io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(from))?;
     let mut bytes = Vec::new();
     file.take(MAX_READ_BYTES as u64).read_to_end(&mut bytes)?;
@@ -243,4 +269,70 @@ fn complete_lines_len(bytes: &[u8]) -> usize {
         .rposition(|byte| *byte == b'\n')
         .map(|index| index + 1)
         .unwrap_or(0)
+}
+
+// Bound exceptional reads separately from the normal polling window.
+const MAX_IMAGE_ROW: usize = 16 * 1024 * 1024;
+
+/// Borrow inline data from the original JSON and omit only those byte ranges.
+/// Preserve the entire envelope, including chain IDs and tool results.
+fn compact_image_prompt(line: &[u8]) -> Option<Vec<u8>> {
+    #[derive(Deserialize)]
+    struct Prompt<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        #[serde(borrow)]
+        message: Message<'a>,
+    }
+    #[derive(Deserialize)]
+    struct Message<'a> {
+        #[serde(borrow)]
+        content: Vec<Block<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Block<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        #[serde(borrow)]
+        source: Option<Source<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Source<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        #[serde(borrow)]
+        data: Option<&'a str>,
+    }
+    // Bound the block vector before deserializing untrusted oversized rows.
+    if line.iter().filter(|&&b| b == b'{').nth(4096).is_some() {
+        return None;
+    }
+    let prompt: Prompt = serde_json::from_slice(line).ok()?;
+    if prompt.kind != "user" {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for block in prompt.message.content {
+        if block.kind != "image" {
+            continue;
+        }
+        let source = block.source?;
+        if source.kind != "base64" {
+            continue;
+        }
+        let data = source.data?;
+        let start = (data.as_ptr() as usize).checked_sub(line.as_ptr() as usize)?;
+        let part = line.get(pos..start)?;
+        if out.len() + part.len() > MAX_RECORD_BYTES {
+            return None;
+        }
+        out.extend_from_slice(part);
+        pos = start + data.len();
+    }
+    if out.len() + line.len() - pos > MAX_RECORD_BYTES {
+        return None;
+    }
+    out.extend_from_slice(&line[pos..]);
+    Some(out)
 }

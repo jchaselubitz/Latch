@@ -20,6 +20,16 @@ struct Pty {
 
 impl Pty {
     fn spawn(paint: &str, read_choice: bool, launch_size: Option<(u16, u16)>) -> Self {
+        Self::spawn_parked(paint, "", read_choice, launch_size)
+    }
+
+    /// `park` is written after the paint, to leave the cursor inside it.
+    fn spawn_parked(
+        paint: &str,
+        park: &str,
+        read_choice: bool,
+        launch_size: Option<(u16, u16)>,
+    ) -> Self {
         let dir = tempfile::Builder::new()
             .prefix("geometry-")
             .tempdir_in("/tmp")
@@ -40,9 +50,9 @@ impl Pty {
                     .join("latchd")
             });
         let receive = if read_choice {
-            "stty -icanon min 1 time 0; printf 'PAINTED\\r\\n'; answer=$(dd bs=1 count=1 2>/dev/null)"
+            format!("stty -icanon min 1 time 0; printf 'PAINTED\\r\\n%s' '{park}'; answer=$(dd bs=1 count=1 2>/dev/null)")
         } else {
-            "printf 'PAINTED\\r\\n'; IFS= read -r answer"
+            format!("printf 'PAINTED\\r\\n%s' '{park}'; IFS= read -r answer")
         };
         // Only test-owned literals enter this shell script. Waiting for start
         // makes the child paint at the attached size, not the launch size. The
@@ -174,6 +184,61 @@ fn send_and_resolve_at_desktop_phone_and_never_attached_geometry() {
             }
             let after = client::stat(&pty.socket).unwrap();
             assert_eq!((after.cols, after.rows, after.attached), (cols, rows, surface.is_some()));
+        }
+    }
+}
+
+/// A new Claude session: the same words are a suggestion when Claude dims them
+/// and a draft when the user typed them, with the cursor in the same place.
+#[test]
+fn a_slash_command_is_sent_over_a_suggestion_but_not_over_the_same_draft() {
+    let rule = "─".repeat(40);
+    for (name, composer, accepted) in [
+        (
+            "suggestion",
+            "\x1b[7mT\x1b[27m\x1b[2mry \"fix lint errors\"\x1b[22m",
+            true,
+        ),
+        (
+            "suggestion, terminal cursor",
+            "\x1b[2mTry \"fix lint errors\"\x1b[22m",
+            true,
+        ),
+        ("draft", "\x1b[7mT\x1b[27mry \"fix lint errors\"", false),
+        ("draft, terminal cursor", "Try \"fix lint errors\"", false),
+    ] {
+        // Row 1 is the SIZE line, so the composer is on row 3.
+        let paint = format!("{rule}\r\n❯\u{a0}{composer}\r\n{rule}");
+        let pty = Pty::spawn_parked(&paint, "\x1b[3;3H", false, None);
+        pty.start();
+        let mut connector = JsonlConnector::fixture("claude", PathBuf::from("unused-source.jsonl"));
+        connector.home = pty.home.clone();
+        let screen = connector.current_screen(Duration::from_secs(5)).unwrap();
+        connector.observe_screen(&screen);
+        assert_eq!(connector.state().send_message.enabled, accepted, "{name}");
+
+        let action = ConnectorAction {
+            id: ACTION_SEND_MESSAGE.into(),
+            payload: serde_json::json!({"text":"/status"}),
+        };
+        let result = connector.apply(action, Duration::from_secs(5)).unwrap();
+        if accepted {
+            assert!(
+                matches!(result, ApplyResult::Accepted { .. }),
+                "{name}: {result:?}"
+            );
+            pty.wait_text("RECEIVED:/status");
+        } else {
+            assert!(
+                matches!(result, ApplyResult::Refused { .. }),
+                "{name}: {result:?}"
+            );
+            // Nothing was typed: the sentinel is the first input to arrive.
+            let sentinel = Request::Submit {
+                text: "sentinel".into(),
+            };
+            client::call(&pty.socket, &sentinel).unwrap();
+            pty.wait_text("RECEIVED:sentinel");
         }
     }
 }

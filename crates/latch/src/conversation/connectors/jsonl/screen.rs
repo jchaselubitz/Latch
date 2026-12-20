@@ -1,10 +1,14 @@
 //! Reading the agent's terminal screen: which dialog is painted, its
 //! numbered decisions, and whether the composer is empty.
 use super::*;
+use crate::engine::ConversationScreen;
 
 impl JsonlConnector {
     pub(super) fn current_screen(&mut self, deadline: Duration) -> Result<String> {
-        let snapshot = self.control()?.snapshot(deadline)?;
+        let mut snapshot = self.control()?.snapshot(deadline)?;
+        if self.id == "claude" {
+            clear_claude_suggestion(&mut snapshot);
+        }
         if self.id == "cursor" {
             // An old empty composer in scrollback is not an input target.
             return Ok(snapshot.lines.join("\n"));
@@ -27,7 +31,7 @@ impl JsonlConnector {
             self.screen_can_send = Some(
                 self.pending_request.is_none()
                     && !self.tool_running
-                    && screen.lines().any(|line| is_empty_composer(self.id, line)),
+                    && has_empty_composer(self.id, screen),
             );
             return Vec::new();
         }
@@ -57,7 +61,7 @@ impl JsonlConnector {
         self.screen_can_send = Some(
             self.pending_request.is_none()
                 && !self.tool_running
-                && screen.lines().any(|line| is_empty_composer(self.id, line)),
+                && has_empty_composer(self.id, screen),
         );
         mutations
     }
@@ -151,6 +155,83 @@ pub(crate) fn is_empty_composer(connector: &str, line: &str) -> bool {
                 || (connector == "claude" && CLAUDE_COMPOSER_HINTS.contains(&rest))
         })
     })
+}
+
+/// Whether the composer on `screen` is empty, so text can be typed into it.
+///
+/// Claude's composer is the last row with its pointer: a sent prompt above it
+/// looks the same. A draft can start with blank lines, which leaves that row
+/// bare, so nothing may follow it inside the composer's frame either.
+pub(super) fn has_empty_composer(connector: &str, screen: &str) -> bool {
+    if connector != "claude" {
+        return screen
+            .lines()
+            .any(|line| is_empty_composer(connector, line));
+    }
+    let lines: Vec<&str> = screen.lines().collect();
+    let Some(composer) = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with('❯'))
+    else {
+        return false;
+    };
+    let below = &lines[composer + 1..];
+    let frame_end = below.iter().position(|line| is_frame_border(line));
+    is_empty_composer(connector, lines[composer])
+        && below[..frame_end.unwrap_or(0)]
+            .iter()
+            .all(|line| line.trim().is_empty())
+}
+
+/// The rule Claude draws above and below its composer. It can carry a label,
+/// and starts at the first column, where a draft's later rows never do.
+fn is_frame_border(line: &str) -> bool {
+    line.starts_with("──")
+}
+
+/// Removes the suggestion (`Try "fix lint errors"`) Claude shows in an empty
+/// composer, leaving the bare row of an empty one.
+///
+/// Its words prove nothing, because a user can type them. Two facts together
+/// do: Claude dims the suggestion but never a draft, and the cursor is still
+/// at the start. Where Claude draws the cursor itself, the first character is
+/// in reverse video instead of dim, as it is in a draft with the cursor moved
+/// home, so dim text must follow it. A suggestion is always one row. Anything
+/// else is left alone and reads as a draft.
+pub(super) fn clear_claude_suggestion(screen: &mut ConversationScreen) {
+    let Some((row, column)) = screen.cursor else {
+        return;
+    };
+    let Some(cells) = screen.cells.get(row) else {
+        return;
+    };
+    let is_blank = |text: &str| text.trim().is_empty();
+    let starts_at_cursor = column > 0
+        && cells.first().is_some_and(|cell| cell.text == "❯")
+        && cells
+            .get(1..column)
+            .is_some_and(|gap| gap.iter().all(|cell| is_blank(&cell.text)));
+    let is_framed = row > 0
+        && [row - 1, row + 1].iter().all(|&border| {
+            screen
+                .lines
+                .get(border)
+                .is_some_and(|line| is_frame_border(line))
+        });
+    if !starts_at_cursor || !is_framed {
+        return;
+    }
+    let Some((first, rest)) = cells.get(column..).and_then(<[_]>::split_first) else {
+        return;
+    };
+    let mut rest = rest.iter().filter(|cell| !is_blank(&cell.text)).peekable();
+    if !is_blank(&first.text)
+        && (first.dim || first.reverse)
+        && rest.peek().is_some()
+        && rest.all(|cell| cell.dim)
+    {
+        screen.lines[row] = "❯".to_owned();
+    }
 }
 
 /// Of several waiting requests, the one whose dialog Claude is painting: the

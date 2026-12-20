@@ -233,6 +233,48 @@ pub struct ConversationScreen {
     pub history: Vec<String>,
     pub alternate_screen: bool,
     pub title: Option<String>,
+    /// The styled cells behind `lines`, one per column.
+    pub cells: Vec<Vec<ConversationCell>>,
+    /// Row and column of the cursor, whether or not it is shown.
+    pub cursor: Option<(usize, usize)>,
+}
+/// One screen cell, with the styles that tell an agent's hints from typed text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConversationCell {
+    pub text: String,
+    pub dim: bool,
+    pub reverse: bool,
+}
+impl ConversationScreen {
+    /// The visible screen in a kernel's structured snapshot; no history.
+    pub(crate) fn from_kernel(screen: &serde_json::Value) -> Result<Self> {
+        let lines = screen["lines"]
+            .as_array()
+            .ok_or_else(|| anyhow!("kernel returned an invalid structured screen"))?
+            .iter()
+            .filter_map(|line| line.as_str().map(str::to_owned))
+            .collect();
+        let cell = |cell: &serde_json::Value| ConversationCell {
+            text: cell["t"].as_str().unwrap_or_default().to_owned(),
+            dim: cell["a"]["dim"] == true,
+            reverse: cell["a"]["reverse"] == true,
+        };
+        let cells = screen["cells"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| row.as_array().into_iter().flatten().map(cell).collect())
+            .collect();
+        let position = |axis: &str| usize::try_from(screen["cursor"][axis].as_u64()?).ok();
+        Ok(Self {
+            lines,
+            history: Vec::new(),
+            alternate_screen: screen["alternate_screen"].as_bool().unwrap_or(false),
+            title: screen["title"].as_str().map(str::to_owned),
+            cells,
+            cursor: position("row").zip(position("col")),
+        })
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationWake {
@@ -333,27 +375,14 @@ impl ConversationControl {
                 self.id
             )
         })?;
-        let lines = screen["lines"]
-            .as_array()
-            .ok_or_else(|| anyhow!("kernel returned an invalid structured screen"))?
-            .iter()
-            .filter_map(|line| line.as_str().map(str::to_owned))
-            .collect();
-        let alternate_screen = screen["alternate_screen"].as_bool().unwrap_or(false);
-        let title = screen["title"].as_str().map(str::to_owned);
-        let history = if alternate_screen {
-            Vec::new()
-        } else {
-            self.query(&latchd::protocol::Request::History { max: 200 }, timeout)?
+        let mut screen = ConversationScreen::from_kernel(&screen)?;
+        if !screen.alternate_screen {
+            screen.history = self
+                .query(&latchd::protocol::Request::History { max: 200 }, timeout)?
                 .lines
-                .unwrap_or_default()
-        };
-        Ok(ConversationScreen {
-            lines,
-            history,
-            alternate_screen,
-            title,
-        })
+                .unwrap_or_default();
+        }
+        Ok(screen)
     }
     pub fn submit(&mut self, text: &str, timeout: Duration) -> Result<()> {
         self.action(

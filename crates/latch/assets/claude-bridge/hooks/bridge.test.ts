@@ -323,6 +323,106 @@ test('a turn Latch stopped says who asked, and the next stop does not', async ($
   expect(closes().at(-1)?.stopped_by).toEqual(undefined)
 })
 
+/**
+ * A running turn whose Bash call ends as the engine ends one it moved to the
+ * background, with the tasks `TaskStop` was asked to end.
+ */
+async function leftCommand($: any, on: On, stop: () => any) {
+  let started: (finish: (flags: Record<string, unknown>) => void) => void
+  const running = new Promise<(flags: Record<string, unknown>) => void>(resolve => {
+    started = resolve
+  })
+  const stopped: unknown[] = []
+  on('turn.abort', () => ({ value: undefined }))
+  on('tool.call', { tool: 'Bash' }, () =>
+    new Promise<any>(resolve => {
+      started(flags => resolve({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1', ...flags } }))
+    }))
+  on('tool.call', { tool: 'TaskStop' }, (_$, e) => {
+    stopped.push(e.task_id)
+
+    return stop()
+  })
+  const session = await busySession($, on)
+  const call = $.tool.call({ tool: 'Bash', command: 'sleep 30', tool_use_id: 'toolu_1' })
+  const left = () => session.latch.events().filter(event => event?.bridge_event === 'command.left_running')
+
+  const finish = async (flags: Record<string, unknown>) => {
+    const end = await running
+    end(flags)
+    await call
+  }
+
+  return { ...session, stopped, left, finish }
+}
+
+const TASK_STOPPED = { result: { message: 'stopped', task_id: 'b1', task_type: 'local_bash' } }
+const ABORTED = { ...DONE, turnId: 't1', reason: 'aborted', isAborted: true } as const
+
+test('a command a Latch stop moved to the background is ended once the turn closes', async ($, on) => {
+  const { clock, command, stopped, left, finish } = await leftCommand($, on, () => TASK_STOPPED)
+
+  await command({ kind: 'abort_turn', requester: 'phone' })
+  await finish({ backgroundedByTurnAbort: true })
+  // The engine refuses a tool call while the stopped turn is still closing.
+  await clock.advance(500)
+  expect(stopped).toEqual([])
+
+  await $.turn.complete(ABORTED)
+  await clock.advance(500)
+  expect(stopped).toEqual(['b1'])
+
+  await clock.advance(6000)
+  expect(stopped).toEqual(['b1'])
+  expect(left()).toEqual([])
+})
+
+test('a left command that cannot be ended is reported running', async ($, on) => {
+  const { clock, command, left, finish } = await leftCommand($, on, () => ({ deny: 'not allowed' }))
+
+  await command({ kind: 'abort_turn' })
+  await finish({ backgroundedByTurnAbort: true })
+  await $.turn.complete(ABORTED)
+  await clock.advance(500)
+
+  expect(left()).toEqual([expect.objectContaining({ task_id: 'b1', turn_id: 't1' })])
+})
+
+test('a left command whose ending never answers is reported running', async ($, on) => {
+  const { clock, command, left, finish } = await leftCommand($, on, () => new Promise(() => undefined))
+
+  await command({ kind: 'abort_turn' })
+  await finish({ backgroundedByTurnAbort: true })
+  await $.turn.complete(ABORTED)
+  await clock.advance(500)
+  expect(left()).toEqual([])
+  await clock.advance(5000)
+
+  expect(left().length).toEqual(1)
+})
+
+test('a command the person put in the background outlives a Latch stop', async ($, on) => {
+  const { clock, command, stopped, left, finish } = await leftCommand($, on, () => TASK_STOPPED)
+
+  await finish({ backgroundedByUser: true })
+  await command({ kind: 'abort_turn' })
+  await $.turn.complete(ABORTED)
+  await clock.advance(1000)
+
+  expect(stopped).toEqual([])
+  expect(left()).toEqual([])
+})
+
+test('a command another plugin stopped is not Latch\'s to end', async ($, on) => {
+  const { clock, stopped, finish } = await leftCommand($, on, () => TASK_STOPPED)
+
+  await finish({ backgroundedByTurnAbort: true })
+  await $.turn.complete(ABORTED)
+  await clock.advance(1000)
+
+  expect(stopped).toEqual([])
+})
+
 const QUESTION = {
   question: 'Which color?',
   header: 'Color',

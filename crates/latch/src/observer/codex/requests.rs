@@ -29,6 +29,12 @@ pub(super) struct Request {
 
 impl Request {
     pub fn new(event: &Value, id: String) -> Option<Self> {
+        // No hosted version has passed the linked-provider lifetime probe yet.
+        // Queue qualification is independent of conversation grants.
+        Self::with_conversation_grants(event, id, false)
+    }
+
+    fn with_conversation_grants(event: &Value, id: String, qualified: bool) -> Option<Self> {
         let rpc_id = event["id"].clone();
         if !rpc_id.is_i64() && !rpc_id.is_u64() && !rpc_id.as_str().is_some_and(|s| s.len() <= 128)
         {
@@ -147,7 +153,7 @@ impl Request {
                 request.questions(&p["questions"]);
                 ("question", "Codex has a question")
             }
-            "mcpServer/elicitation/request" => request.elicitation(p),
+            "mcpServer/elicitation/request" => request.elicitation(p, qualified),
             "item/tool/call" => {
                 request.detail("tool", p["tool"].as_str(), 128);
                 ("mcp_tool", "Codex requested a dynamic tool")
@@ -382,7 +388,7 @@ impl Request {
         }
     }
 
-    fn elicitation(&mut self, params: &Value) -> (&'static str, &'static str) {
+    fn elicitation(&mut self, params: &Value, qualified: bool) -> (&'static str, &'static str) {
         let meta = &params["_meta"];
         let connector = meta["connector_id"].as_str();
         let tool = meta["tool_name"].as_str();
@@ -393,12 +399,17 @@ impl Request {
             return ("elicitation_form", "Codex requested device verification");
         }
         if meta["codex_approval_kind"] == "mcp_tool_call" {
+            // The same session reply can persist across cold resume. Never
+            // present that decision under the narrower warm-session label.
+            let grant = meta.get("codex_conversation_grant");
+            let warm = grant.is_none_or(|value| value == false);
             let persist = |scope: &str| {
                 meta["persist"] == scope
                     || meta["persist"]
                         .as_array()
                         .is_some_and(|values| values.iter().any(|v| v == scope))
             };
+            let session = warm && persist("session");
             let approval = || json!({"action":"accept","content":{}});
             let (kind, title, target) = match connector {
                 Some("computer-use") => {
@@ -430,7 +441,7 @@ impl Request {
                     self.detail("action", meta["tool_title"].as_str().or(tool), 140);
                     self.detail(
                         "scope",
-                        Some(match (persist("session"), persist("always")) {
+                        Some(match (session, persist("always")) {
                             (true, true) => "This request, this session, or always",
                             (true, false) => "This request or this session",
                             (false, true) => "This request or always",
@@ -451,14 +462,27 @@ impl Request {
                 && params["requestedSchema"]["properties"]
                     .as_object()
                     .is_some_and(Map::is_empty)
-                && params["requestedSchema"]["required"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty)
+                && params["requestedSchema"]
+                    .get("required")
+                    .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
             {
                 if kind != "app_access" {
                     self.option("allow_once", "Allow this request", approval());
                 }
-                if persist("session") {
+                if qualified
+                    && kind == "mcp_tool"
+                    && persist("session")
+                    && grant.is_some_and(|value| value == true)
+                    && params["serverName"] == "codex_apps"
+                    && connector.is_some_and(|id| !id.trim().is_empty())
+                    && tool.is_some_and(|name| !name.trim().is_empty() && name.len() <= 120)
+                {
+                    self.option(
+                        "allow_conversation",
+                        "Allow for this conversation",
+                        json!({"action":"accept","content":{},"_meta":{"persist":"session"}}),
+                    );
+                } else if session {
                     self.option(
                         "allow_session",
                         "Allow for this session",
@@ -710,4 +734,70 @@ fn display(input: &str, limit: usize) -> String {
 
 pub(crate) fn decode_presentation(value: &Value) -> Option<Presentation> {
     serde_json::from_value(value.clone()).ok()
+}
+
+#[cfg(test)]
+mod conversation_grants {
+    use super::*;
+
+    #[test]
+    fn only_a_qualified_explicit_grant_accepts_the_conversation_choice() {
+        let mut event = json!({"id":9,"method":"mcpServer/elicitation/request","params":{
+            "threadId":"root","serverName":"codex_apps","mode":"form",
+            "requestedSchema":{"type":"object","properties":{}},
+            "_meta":{"codex_approval_kind":"mcp_tool_call","connector_id":"notes",
+                "tool_name":"write_page","persist":["session"],"codex_conversation_grant":true}
+        }});
+        let answer = |r: &Request, id: &str, option: &str| {
+            r.answer(&json!({"requestId":id,"optionId":option}))
+                .map(|(_, value)| value)
+        };
+        let gated = Request::new(&event, "old".into()).unwrap();
+        assert_eq!(
+            answer(&gated, "old", "allow_once"),
+            Some(json!({"action":"accept","content":{}}))
+        );
+        assert!(answer(&gated, "old", "allow_session").is_none());
+        assert!(answer(&gated, "old", "allow_conversation").is_none());
+        let build = |e: &Value| Request::with_conversation_grants(e, "new".into(), true).unwrap();
+        let card = build(&event);
+        assert!(answer(&card, "old", "allow_conversation").is_none());
+        assert!(answer(&card, "new", "allow_session").is_none());
+        assert_eq!(
+            answer(&card, "new", "allow_conversation"),
+            Some(json!({"action":"accept","content":{},"_meta":{"persist":"session"}}))
+        );
+        // A provider that asks again always needs a new selection, even
+        // when it reuses the same RPC id after a resume or identity change.
+        for (id, thread, connector) in [
+            ("resume", "root", "notes"),
+            ("fork", "child", "notes"),
+            ("relinked", "root", "other"),
+        ] {
+            let mut next = event.clone();
+            next["params"]["threadId"] = json!(thread);
+            next["params"]["_meta"]["connector_id"] = json!(connector);
+            let fresh = Request::with_conversation_grants(&next, id.into(), true).unwrap();
+            assert!(answer(&fresh, "new", "allow_conversation").is_none());
+            assert!(answer(&fresh, id, "allow_conversation").is_some());
+        }
+        for (path, value) in [
+            ("/params/_meta/codex_conversation_grant", json!("true")),
+            ("/params/_meta/codex_conversation_grant", json!(false)),
+            ("/params/_meta/codex_approval_kind", json!("other")),
+            ("/params/_meta/persist", json!("always")),
+            ("/params/serverName", json!("external")),
+            ("/params/_meta/connector_id", json!("browser-use")),
+            (
+                "/params/requestedSchema/properties",
+                json!({"input":{"type":"string"}}),
+            ),
+        ] {
+            let mut changed = event.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(answer(&build(&changed), "new", "allow_conversation").is_none());
+        }
+        event["params"]["_meta"]["codex_conversation_grant"] = json!(false);
+        assert!(answer(&build(&event), "new", "allow_session").is_some());
+    }
 }

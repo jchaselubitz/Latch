@@ -1,0 +1,23 @@
+{
+  "name": "claude-composer-suggestion-narrow",
+  "description": "The suggestion at phone width: still one row.",
+  "size": {
+    "cols": 30,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "default"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 1446,
+    "agent_version": "2.1.353"
+  }
+}

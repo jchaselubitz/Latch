@@ -146,6 +146,22 @@ impl JsonlConnector {
                 }
             }
             Some("session.usage") => self.bridge_usage(object),
+            // A command a Latch stop could not end. No `Stop` follows a stopped
+            // turn, so this is the only word that it still runs. The turn its
+            // finish starts ends in a `Stop` that lists what is left.
+            Some("command.left_running") => {
+                let work =
+                    self.background_work
+                        .get_or_insert(crate::conversation::BackgroundWork {
+                            count: 0,
+                            kinds: Vec::new(),
+                        });
+                work.count = work.count.saturating_add(1);
+                if !work.kinds.iter().any(|kind| kind == "shell") {
+                    work.kinds.push("shell".to_owned());
+                }
+                self.background_work_at = string(object, "timestamp");
+            }
             Some("turn.start") => {
                 self.turn_open = true;
                 self.turn_outcome = None;

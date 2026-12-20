@@ -174,6 +174,15 @@ struct ChatView: View {
                     perform(intent, on: store, offeredSubmitMode: offeredSubmitMode)
                 }
             )
+            // Above the transcript, so it shows wherever the reader is.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let card = appModel.attentionChatCard(
+                    for: currentSession,
+                    hubRequestPending: store.state.map { $0.pendingRequest != nil }
+                ) {
+                    AttentionChatCardView(card: card) { takingTerminal = true }
+                }
+            }
         }
     }
 

@@ -60,7 +60,7 @@ const CLAUDE_BRIDGE_PLUGIN_NAME: &str = "latch-conversation-bridge";
 /// ends, so `withdraw_prompt` can take it back and `steer_prompt` can send it
 /// into the running turn. Version 8 takes who asked for a stop with
 /// `abort_turn` and reports it as `stopped_by` on that turn's `turn.complete`.
-pub const CLAUDE_BRIDGE_VERSION: u32 = 8;
+pub const CLAUDE_BRIDGE_VERSION: u32 = 9;
 /// Set to `0` to launch Claude with the observer alone.
 const CLAUDE_BRIDGE_ENV: &str = "LATCH_CLAUDE_BRIDGE";
 /// `hook_event_name` of every record the bridge module writes.

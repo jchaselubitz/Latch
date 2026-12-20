@@ -34,7 +34,7 @@ and passes each to Claude with `--plugin-dir`:
 | Plugin | Kind | Role |
 | --- | --- | --- |
 | `latch-conversation-observer-v6` | command hooks | Source binding, permission requests, `Stop`, `Interrupt`, prompt attachments. |
-| `latch-conversation-bridge-v8` | function hooks | Everything below. |
+| `latch-conversation-bridge-v9` | function hooks | Everything below. |
 
 Claude Code before 2.1.335 does not know the `Interrupt` event, and 2.1.331 is
 documented to open a dialog at start over an unknown event in a settings file.
@@ -86,6 +86,7 @@ is not retried.
 | `question.closed` | `tool_use_id`, `answered_by` (`latch`, `terminal`, `nobody`) | Dismisses it. |
 | `permission.open` | `tool_use_id`, `tool`, `input` (the call's named scalar arguments, each bounded to 1000 characters) | Announces an open permission dialog under the call's real id. |
 | `permission.closed` | `tool_use_id`, `answered_by` (`latch`, `terminal`, `nobody`) | Dismisses it. |
+| `command.left_running` | `task_id`, `turn_id` | A command Latch's stop could not end. Counted as a `shell` in `state.backgroundWork`. |
 | `command.result` | `command_id`, `outcome` (`accepted`, `queued`, `refused`), `detail` | Answers one command. |
 | `session.end` | `reason` | Retires the bridge, except on `/clear`, which keeps the process. |
 
@@ -221,9 +222,15 @@ as the original call's, so the transcript shows one call with one result.
 - **Stopping.** `cancel_turn` calls `abort_turn` only with a live bridge and an
   open turn. It requires the interact grant and uses the same deduplicated
   operation receipts as sending. The acknowledgement does not close the turn;
-  `turn.complete` does. Checked on 2.1.353: a foreground Bash command running at
-  that moment is moved to the background rather than killed, and starts a new
-  turn when it finishes.
+  `turn.complete` does. Claude does not kill a foreground Bash command
+  running at that moment: it moves it to the background, and its finish would
+  start a new turn. Its result carries `backgroundedByTurnAbort` and
+  `backgroundTaskId`, so after a stop made through Latch the module ends exactly
+  those tasks with `TaskStop`. It does so from its poller, because the engine
+  refuses a tool call made from a hook of the stopped turn. Commands the model
+  or the person put in the background are left alone. If `TaskStop` is refused,
+  fails, or takes more than five seconds, `command.left_running` makes
+  `state.backgroundWork` count the command. Checked on 2.1.353 with `sleep`.
 - **Questions.** The pending request is the real question, with its call id.
   The v2 request carries optional `questions` with each question's exact text,
   header, options with descriptions, and `multiSelect`. Mobile shows one form
