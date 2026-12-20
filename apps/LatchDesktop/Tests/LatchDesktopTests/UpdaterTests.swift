@@ -309,7 +309,11 @@ final class UpdateControllerTests: XCTestCase {
         }
     }
 
-    private func controller(installed: String?, tag: String) -> UpdateController {
+    private func controller(
+        installed: String?,
+        tag: String,
+        minimumSystem: String = "14.0"
+    ) -> UpdateController {
         let document = """
         {"tag_name":"\(tag)","html_url":"https://example.invalid/tag","assets":[
           {"name":"Latch-1.0.0-macos.zip","browser_download_url":"https://example.invalid/app.zip"}]}
@@ -318,10 +322,31 @@ final class UpdateControllerTests: XCTestCase {
             feed: StubFeed(document: document),
             bundleURL: URL(fileURLWithPath: "/Applications/Latch.app"),
             installedVersion: installed,
-            download: { _ in
-                FileManager.default.temporaryDirectory.appendingPathComponent("latch-test-\(UUID()).zip")
-            }
+            download: { [unowned self] _ in try self.releaseArchive(minimumSystem: minimumSystem) }
         )
+    }
+
+    /// A zipped Latch.app, because a check opens the download to read the
+    /// macOS version it needs before offering it.
+    private func releaseArchive(minimumSystem: String) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("latch-test-\(UUID())", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let bundle = directory.appendingPathComponent("Latch.app", isDirectory: true)
+        let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info = ["CFBundleIdentifier": UpdateInstaller.bundleIdentifier, "LSMinimumSystemVersion": minimumSystem]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+
+        let archive = directory.appendingPathComponent("Latch.zip")
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        zip.arguments = ["-c", "-k", "--keepParent", bundle.path, archive.path]
+        try zip.run()
+        zip.waitUntilExit()
+        XCTAssertEqual(zip.terminationStatus, 0)
+        return archive
     }
 
     func testAUserInitiatedCheckReportsThatThereIsNothingNewer() async {
@@ -345,6 +370,16 @@ final class UpdateControllerTests: XCTestCase {
         }
         XCTAssertEqual(pending.version, ReleaseVersion("0.2608101202.0"))
         XCTAssertEqual(available.phase, .available(pending))
+    }
+
+    func testADownloadThatNeedsANewerSystemIsNotOffered() async {
+        let updates = controller(
+            installed: "0.2608100841.0",
+            tag: "v0.2608101202.0",
+            minimumSystem: "999.0"
+        )
+        await updates.check(userInitiated: false)
+        XCTAssertNil(updates.pendingUpdate)
     }
 
     func testABuildWithNoVersionSaysSoRatherThanOfferingAnUpdate() async {
