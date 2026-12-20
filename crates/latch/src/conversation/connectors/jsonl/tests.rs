@@ -913,6 +913,15 @@ fn codex_startup_placeholder_is_an_empty_composer() {
 }
 
 #[test]
+fn claude_hints_after_a_failed_turn_are_an_empty_composer() {
+    for hint in ["Once fixed, send a message", "Send a message to try again"] {
+        assert!(is_empty_composer("claude", &format!("❯ {hint}")));
+        assert!(!is_empty_composer("claude", &format!("❯ {hint} please")));
+        assert!(!is_empty_composer("codex", &format!("› {hint}")));
+    }
+}
+
+#[test]
 fn codex_first_send_waits_for_a_confirmed_empty_composer() {
     let mut connector = JsonlConnector::fixture("codex", PathBuf::from("unused"));
     connector.source = None;
@@ -1978,7 +1987,7 @@ fn the_bridge_survives_a_clear_and_leaves_with_the_process() {
     assert_eq!(restored.bridge_version, Some(1));
 }
 
-fn bridged_connector(home: &std::path::Path) -> JsonlConnector {
+pub(super) fn bridged_connector(home: &std::path::Path) -> JsonlConnector {
     let home = LatchHome::new(home);
     let session = SessionId::generate();
     let paths = home.session(&session);
@@ -1994,7 +2003,7 @@ fn bridged_connector(home: &std::path::Path) -> JsonlConnector {
 }
 
 /// Plays the bridge module: takes the queued command and answers it.
-fn answer_next_bridge_command(
+pub(super) fn answer_next_bridge_command(
     connector: &JsonlConnector,
     outcome: &'static str,
 ) -> std::thread::JoinHandle<Value> {
@@ -2972,6 +2981,44 @@ fn surfaced(mutations: &[ConnectorMutation]) -> Vec<(String, RequestStatus)> {
             _ => None,
         })
         .collect()
+}
+
+/// Claude 2.1.339 and later holds a dialog back while the terminal's composer
+/// has an unsent message: a key would be typed into that message and leave the
+/// dialog open, so the key path refuses, and the bridge still answers.
+#[test]
+fn a_dialog_held_by_an_unsent_message_takes_no_key_but_the_bridge_answers_it() {
+    const RULE: &str = "────────────────────────────────";
+    let temp = tempfile::tempdir().unwrap();
+    let mut batch = Batch::new(temp.path());
+    batch.hook(permission_open("toolu_a", "a", "2026-09-22T09:00:01.001Z"));
+    let always = "Yes, and don't ask again for touch commands in this project";
+    let live = permission_dialog("Earlier output", "a");
+    batch.screen(&live);
+    assert_eq!(batch.key_for(&live, always), Ok("2".to_owned()));
+
+    let composer = format!("{RULE}\n❯ my unsent draft\n{RULE}\n  ⏸ manual mode on");
+    let held = format!(
+        "{}\n\n Send or clear your message to answer · ctrl+s to stash\n\n{composer}",
+        live.replace('❯', " ")
+    );
+    batch.screen(&held);
+    let refusal = batch.key_for(&held, always).unwrap_err();
+    assert!(refusal.contains("unsent message"), "{refusal}");
+
+    // A plan approval is not painted at all; only a notice says it waits.
+    let unpainted = format!(
+        "{}\nClaude has a question for you. It shows once you send or clear what you're typing.\n\n{composer}",
+        live.replace('❯', " ")
+    );
+    assert!(batch.key_for(&unpainted, always).is_err());
+
+    let module = answer_next_bridge_command(&batch.actor, "accepted");
+    assert_eq!(
+        batch.act(resolve("toolu_a", "Yes")),
+        ApplyResult::Accepted { correlation: None }
+    );
+    assert_eq!(module.join().unwrap()["decision"], "allow");
 }
 
 /// A parallel batch raises every dialog at once. The Hub shows one at a

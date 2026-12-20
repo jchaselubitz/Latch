@@ -1,0 +1,12 @@
+{
+  "description": "The notice row after the last retry, and a hint in the otherwise empty composer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "∷ API Error: Connection refused",
+    "Send a message to try again"
+  ]
+}

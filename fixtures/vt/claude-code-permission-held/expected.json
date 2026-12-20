@@ -1,0 +1,15 @@
+{
+  "description": "The same dialog above a composer that holds a draft: no pointer on any option and a different footer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "Do you want to proceed?",
+    "  1. Yes",
+    "4. No",
+    "Send or clear your message to answer · ctrl+s to stash",
+    "my unsent draft"
+  ]
+}

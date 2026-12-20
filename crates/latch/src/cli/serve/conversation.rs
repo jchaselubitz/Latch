@@ -23,7 +23,8 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 
 use super::contract::{
-    ConversationClientMessage, ConversationServerMessage, OperationResultStatus,
+    CancelTurnRequester, ConversationClientMessage, ConversationServerMessage,
+    OperationResultStatus,
 };
 use super::routes::Grant;
 use crate::conversation::{
@@ -259,6 +260,7 @@ pub async fn run(mut socket: WebSocket, connect: ConversationConnect) {
                     &hub,
                     &id,
                     subscriber,
+                    device.as_deref(),
                     parsed,
                     &mut socket,
                     &results,
@@ -330,6 +332,7 @@ async fn handle(
     hub: &ConversationHub,
     id: &ConversationId,
     subscriber: u64,
+    device: Option<&str>,
     message: ConversationClientMessage,
     socket: &mut WebSocket,
     results: &mpsc::Sender<ConversationServerMessage>,
@@ -338,7 +341,15 @@ async fn handle(
         ConversationClientMessage::CancelTurn {
             operation_epoch,
             operation_id,
+            requester,
         } => {
+            // A paired device is known by its proof, so only a client on this
+            // Mac is taken at its word.
+            let requester = match (device, requester) {
+                (Some(_), _) => "phone",
+                (None, Some(CancelTurnRequester::Overlord)) => "overlord",
+                (None, None) => "local",
+            };
             if operation_id.is_empty() || operation_id.len() > MAX_ID {
                 return send(
                     socket,
@@ -355,7 +366,7 @@ async fn handle(
                 operation_id,
                 ConnectorAction {
                     id: crate::conversation::ACTION_CANCEL_TURN.to_owned(),
-                    payload: serde_json::json!({}),
+                    payload: serde_json::json!({ "requester": requester }),
                 },
                 results,
             );

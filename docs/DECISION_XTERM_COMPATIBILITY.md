@@ -103,6 +103,27 @@ Ranked by what actually breaks:
    requirement by any fixture. Documented, not closed, same standard
    `DECISION_EMULATOR.md` already applied to blink/conceal/strikethrough.
 
+## Claude Code's display options (2.1.353)
+
+**Decided 20 December 2026.** A hosted launch sets one of the three variables,
+unless the creator's environment already has it (`engine.rs`,
+`materialize_environment`):
+
+| Variable | Hosted launch | Why |
+| --- | --- | --- |
+| `CLAUDE_CODE_IMAGE_THUMBNAILS` | `0` | Claude draws thumbnails with kitty graphics (`ESC _G`) and fills the area with `U+10EEEE` placeholder cells. The live path carries both, but the screen model keeps only the cells, so a reattach or a second surface without kitty graphics shows placeholder glyphs instead of the image. |
+| `CLAUDE_CODE_SHOW_HIDDEN_CHARACTERS` | not set | Drawing zero-width characters as `<U+200B>` helps the person who approves a command. With the option off Claude drops them from the output. No rule or connector text depends on either form. |
+| `CLAUDE_CODE_DIM_BEHIND_DIALOGS` | not set | It changes style only; the watchdog and the connector read text. |
+
+Hosted sessions always get `TERM=xterm-256color`. `TERM_PROGRAM`,
+`KITTY_WINDOW_ID` and the like are inherited from the creator's terminal, but
+they do not decide this. Claude asks the terminal at startup (`CSI > 0 q` and a
+kitty graphics query) and draws images only if it answers. In a probe, a
+terminal that answered got them with no `TERM_PROGRAM` set, and one that stayed
+silent got none with `TERM_PROGRAM=ghostty`. So a session created from Ghostty
+or kitty could receive them, and filtering variables would not have prevented
+it.
+
 ## Should Latch be fully xterm compatible?
 
 Not by making `latch-term` an xterm implementation. That was already weighed

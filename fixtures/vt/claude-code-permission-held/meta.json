@@ -1,0 +1,38 @@
+{
+  "name": "claude-code-permission-held",
+  "description": "The permission dialog raised while an unsent message is in the prompt: painted without a pointer, and no key answers it until the message is sent or cleared.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "default"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 6096,
+    "agent_version": "2.1.353"
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.353",
+    "synthetic": false,
+    "rule": "claude.permission",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.permission",
+      "rule_version": 2,
+      "category": "needs_input",
+      "kind": "permission"
+    },
+    "signature": true,
+    "version_note": "Captured on macOS from Claude Code 2.1.353 against the recorder's stand-in API."
+  }
+}

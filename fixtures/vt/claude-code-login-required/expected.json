@@ -1,0 +1,12 @@
+{
+  "description": "The refused turn's notice row, and a hint in the otherwise empty composer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "∷ Please run /login · API Error: 401 Invalid bearer token",
+    "Once fixed, send a message"
+  ]
+}

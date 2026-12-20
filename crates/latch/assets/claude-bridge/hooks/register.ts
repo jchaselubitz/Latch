@@ -62,6 +62,8 @@ type Command = {
   prompt_id?: unknown
   turn_id?: unknown
   queue_lifecycle?: unknown
+  /** Who asked Latch for a stop. */
+  requester?: unknown
 }
 /** A message waiting for the running turn to end. */
 type HeldPrompt = { id: string | undefined; text: string; owned: boolean }
@@ -127,6 +129,8 @@ type Bridge = {
   runningTurn: string | undefined
   isDraining: boolean
   closingTurn: string | undefined
+  /** The turn Latch was asked to stop, and by whom: the engine knows only that a plugin did. */
+  stopping: { turnId: string; requester: string } | undefined
   awaitingInputAfterStop: boolean
   handingOff: boolean
   ending: boolean
@@ -342,12 +346,22 @@ async function steerPrompt($: Host, bridge: Bridge, command: Command): Promise<O
   return result ?? { outcome: 'accepted' }
 }
 
-async function abortTurn($: Host, bridge: Bridge): Promise<Outcome> {
-  if (bridge.runningTurn === undefined) {
+async function abortTurn($: Host, bridge: Bridge, command: Command): Promise<Outcome> {
+  const turnId = bridge.runningTurn
+  if (turnId === undefined) {
     return { outcome: 'refused', detail: 'no turn is running' }
   }
 
-  await $.turn.abort({ turnId: bridge.runningTurn })
+  // The turn may complete before the abort returns.
+  if (typeof command.requester === 'string') {
+    bridge.stopping = { turnId, requester: command.requester }
+  }
+  try {
+    await $.turn.abort({ turnId })
+  } catch (error) {
+    if (bridge.stopping?.turnId === turnId) bridge.stopping = undefined
+    throw error
+  }
 
   return { outcome: 'accepted' }
 }
@@ -670,7 +684,7 @@ async function carryOut($: Host, bridge: Bridge, command: Command): Promise<Outc
   }
 
   if (command.kind === 'abort_turn') {
-    return abortTurn($, bridge)
+    return abortTurn($, bridge, command)
   }
 
   if (command.kind === 'answer_question') {
@@ -825,6 +839,7 @@ export const register: Register = on => {
     runningTurn: undefined,
     isDraining: false,
     closingTurn: undefined,
+    stopping: undefined,
     awaitingInputAfterStop: false,
     handingOff: false,
     ending: false,
@@ -874,12 +889,16 @@ export const register: Register = on => {
         turn_id: e.turnId,
         reason: e.reason,
         duration_ms: e.durationMs,
+        ...(e.isAborted && bridge.stopping?.turnId === e.turnId
+          ? { stopped_by: bridge.stopping.requester }
+          : {}),
       })
       await reportUsage($, bridge)
       return await next(e)
     } finally {
       if (bridge.runningTurn === e.turnId) bridge.runningTurn = undefined
       if (bridge.closingTurn === e.turnId) bridge.closingTurn = undefined
+      if (bridge.stopping?.turnId === e.turnId) bridge.stopping = undefined
     }
   })
 

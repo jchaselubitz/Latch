@@ -20,7 +20,7 @@
     "variant": "positive",
     "expect": {
       "rule_id": "claude.api_retry",
-      "rule_version": 2,
+      "rule_version": 3,
       "category": "connection_problem",
       "kind": "retries_exhausted"
     },

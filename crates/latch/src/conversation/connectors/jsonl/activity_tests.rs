@@ -130,9 +130,15 @@ fn a_replayed_subagent_nests_its_tool_calls_under_the_agent_call() {
         "{summary}"
     );
     assert!(
-        summary.contains("a.txt"),
-        "the answer is in the summary: {summary}"
+        !summary.contains("a.txt"),
+        "the answer is the thread's last message, not the summary: {summary}"
     );
+    let ConversationItemKind::Message { text, .. } =
+        last_kind(&mutations, &format!("{}:report:0", subagent_item()))
+    else {
+        panic!("a nested report");
+    };
+    assert!(text.contains("a.txt"), "{text}");
 
     let children: Vec<_> = upserts(&mutations)
         .into_iter()
@@ -141,6 +147,7 @@ fn a_replayed_subagent_nests_its_tool_calls_under_the_agent_call() {
                 .as_ref()
                 .map(ConversationItemId::as_str)
                 == Some(subagent_item().as_str())
+                && matches!(item.kind, ConversationItemKind::Tool { .. })
         })
         .collect();
     assert!(!children.is_empty(), "the subagent's Bash call is nested");
@@ -426,7 +433,10 @@ fn a_subagent_transcript_is_read_in_bounded_steps() {
     assert!(polls > 3, "the backlog took several bounded polls");
     let nested = upserts(&mutations)
         .into_iter()
-        .filter(|item| item.parent_subagent_id.is_some())
+        .filter(|item| {
+            item.parent_subagent_id.is_some()
+                && matches!(item.kind, ConversationItemKind::Tool { .. })
+        })
         .map(|item| item.id.as_str())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(

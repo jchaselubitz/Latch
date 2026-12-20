@@ -1,0 +1,15 @@
+{
+  "description": "A single-select question with a description under each option.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "Ask · Colour",
+    "Which colour should the button be?",
+    "❯ 1. Red",
+    "5. Type something else",
+    "enter to select · esc to cancel"
+  ]
+}

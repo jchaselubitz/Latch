@@ -45,6 +45,12 @@ behavioural change under review.
 | `interruption` | Rejected tool use plus `[Request interrupted by user for tool use]` | Real Latch session `0e920c11…`, then the assistant's status summary. |
 | `long-transcript` | Scroll-measurement corpus | Same Latch session, full user+assistant chain, parents linearized onto one branch. `expected.json` is the ConversationStore published window: at most 300 items / 512 KiB, with `hasMoreBefore: true`. Do not assume 1,000 rows. |
 
+`claude/activity/interrupt` covers the `Interrupt` hook, a prompt with an image,
+and the row Claude writes after a stop. Field names and shapes were captured from
+Claude Code 2.1.353 on 2026-12-20 against a local stand-in API; the rows' times
+and the `session`, `permission_denied` and `rewind` variants follow its documented
+input and were not seen live.
+
 ## Presentation fixtures
 
 These are Hub/client scenarios that Claude's transcript does not record. They

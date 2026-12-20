@@ -1,5 +1,5 @@
 //! Generated from `schemas/remote-access/v2/*.schema.json`; do not edit by hand.
-//! Canonical schema set SHA-256: 569b1ab5af01b3050de57d821d49973df32f285dd99bcf4cafa80e19d05f39e0
+//! Canonical schema set SHA-256: d7e4b51287f89ee95430291eac44b28d032aac6459db25d897b3bec4d52c6917
 
 use serde::{Deserialize, Serialize};
 
@@ -1085,6 +1085,9 @@ pub struct ConversationState {
     /// Absent when the connector has no outcome to report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_outcome: Option<TurnOutcome>,
+    /// Who stopped the newest turn, only beside an `aborted` outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_interruption: Option<crate::conversation::TurnInterruption>,
     /// Slash commands the agent advertises while a live bridge reports them.
     /// Absent means unknown, not none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1185,6 +1188,13 @@ pub enum ConversationServerMessage {
     },
 }
 
+/// Who a client on the Mac stops a turn for, when that is not itself.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelTurnRequester {
+    Overlord,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ConversationClientMessage {
@@ -1229,6 +1239,8 @@ pub enum ConversationClientMessage {
         operation_epoch: String,
         #[serde(rename = "operationId")]
         operation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requester: Option<CancelTurnRequester>,
     },
     ResolveRequest {
         #[serde(rename = "operationEpoch")]

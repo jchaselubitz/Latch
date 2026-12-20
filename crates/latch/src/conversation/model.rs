@@ -396,6 +396,55 @@ pub enum TurnOutcome {
     Refusal,
     Error,
 }
+/// Who stopped a turn. A stop made through Latch names the side that asked for
+/// it: Claude itself sees every one of those as `System`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptRequester {
+    /// A person, at the session's own terminal.
+    Terminal,
+    /// A paired device, through Latch.
+    Phone,
+    /// Overlord's coordinator, through Latch, by its own declaration.
+    Overlord,
+    /// Another Latch client on this Mac.
+    Local,
+    /// A person, in an app or service connected to the agent.
+    Client,
+    /// A person, by a way the agent does not name.
+    User,
+    /// The agent of another session.
+    Session,
+    /// A hook, plugin, permission check or service.
+    System,
+}
+impl InterruptRequester {
+    /// The requesters a stop made through Latch can have.
+    pub fn from_latch(name: &str) -> Option<Self> {
+        match name {
+            "phone" => Some(Self::Phone),
+            "overlord" => Some(Self::Overlord),
+            "local" => Some(Self::Local),
+            _ => None,
+        }
+    }
+}
+/// What kind of interruption it was, in the agent's words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptReason {
+    Stop,
+    PermissionDenied,
+    Rewind,
+    Other,
+}
+/// Who stopped the newest turn, carried only beside `TurnOutcome::Aborted`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TurnInterruption {
+    pub requester: InterruptRequester,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<InterruptReason>,
+}
 /// A slash command the agent advertises, as its bridge reported it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AdvertisedCommand {
@@ -424,6 +473,8 @@ pub struct ConversationState {
     /// Absent until a bridged turn closes, and while a turn is open.
     #[serde(default)]
     pub turn_outcome: Option<TurnOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_interruption: Option<TurnInterruption>,
     /// The catalog a live bridge advertised; `None` means unknown, not empty.
     #[serde(default)]
     pub commands: Option<Vec<AdvertisedCommand>>,
@@ -457,6 +508,7 @@ impl ConversationState {
             pending_request: None,
             connector,
             turn_outcome: None,
+            turn_interruption: None,
             commands: None,
             background_work: None,
             model: None,
@@ -485,6 +537,7 @@ impl ConversationState {
             pending_request: None,
             connector,
             turn_outcome: None,
+            turn_interruption: None,
             commands: None,
             background_work: None,
             model: None,

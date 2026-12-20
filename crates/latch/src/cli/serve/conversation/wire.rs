@@ -326,6 +326,7 @@ pub(super) fn wire_state(
             domain::TurnOutcome::Refusal => wire::TurnOutcome::Refusal,
             domain::TurnOutcome::Error => wire::TurnOutcome::Error,
         }),
+        turn_interruption: state.turn_interruption,
         background_work: state.background_work.clone(),
         model: state.model.clone(),
         effort: state.effort.clone(),

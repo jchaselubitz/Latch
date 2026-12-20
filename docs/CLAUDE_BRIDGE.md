@@ -33,8 +33,14 @@ and passes each to Claude with `--plugin-dir`:
 
 | Plugin | Kind | Role |
 | --- | --- | --- |
-| `latch-conversation-observer-v5` | command hooks | Source binding, permission requests, `Stop`. Unchanged. |
-| `latch-conversation-bridge-v6` | function hooks | Everything below. |
+| `latch-conversation-observer-v6` | command hooks | Source binding, permission requests, `Stop`, `Interrupt`, prompt attachments. |
+| `latch-conversation-bridge-v8` | function hooks | Everything below. |
+
+Claude Code before 2.1.335 does not know the `Interrupt` event, and 2.1.331 is
+documented to open a dialog at start over an unknown event in a settings file.
+Latch asks the launched program for `--version` and gives an older one, or one
+that does not answer within two seconds, `latch-conversation-observer-v6-no-interrupt`:
+the same hooks without that event.
 
 They are separate on purpose. A Claude build that cannot load a hooks module
 skips the bridge and still runs the observer. Set `LATCH_CLAUDE_BRIDGE=0` in
@@ -95,7 +101,7 @@ reopening a closed turn.
 | `submit_prompt` | `text`, `prompt_id` | `$.prompt.submit({ text, asUser: true })`. The model reads it as the person's own words. While a turn runs the module holds the text itself and reports `queued`; see [Messages sent mid-turn](#messages-sent-mid-turn). |
 | `withdraw_prompt` | `prompt_id` | Drops a held message. Refused once it has been submitted. |
 | `steer_prompt` | `turn_id`, and `prompt_id` (a held message) or `text` | Requests non-interrupting submission with `wait: false` to the selected running turn. Exact consumption timing is not guaranteed; a stale turn is refused. Offered from Claude Code 2.1.333. |
-| `abort_turn` | none | `$.turn.abort` on the running turn. |
+| `abort_turn` | `requester` (optional) | `$.turn.abort` on the running turn. Its `turn.complete` then carries the requester as `stopped_by`. |
 | `answer_question` | `tool_use_id`, `answers` (question text to answer) | Settles the open `AskUserQuestion` call with that id. |
 | `answer_permission` | `tool_use_id`, `decision` (`allow` or `deny`) | Settles the open permission dialog for the call with that id. |
 
@@ -114,9 +120,15 @@ resubmission creates a new item at the tail.
 Held messages can leave without a phone connected. They live in bridge process
 memory and do not appear in the terminal until submitted. An abrupt bridge exit
 or reload can lose held text and leave a retained Hub row waiting or pending;
-restart recovery for that case has not been verified. The plugin manifest uses
-the bridge version, so a release does not rewrite the folder under a running
-session.
+restart recovery for that case has not been verified. Claude reloads the module
+when anything in the plugin folder changes, even only a file's change time. So
+the manifest carries the bridge version, not Latch's, and preparing the folder
+for another launch leaves unchanged files alone, their mode included. Until
+December 2026 every `latch create` re-applied the modes, which reloaded the
+bridge in all running sessions: messages held at that moment were lost, and
+Steer was refused for the rest of the turn. Replacing the folder's contents
+under a running session, for example by launching from a `latch` at another
+path, still reloads it.
 
 Automatic release is after the turn, not after the next tool batch: the tested
 batch hook missed the first eligible request, so that capability remains gated
@@ -166,6 +178,29 @@ as the original call's, so the transcript shows one call with one result.
   than guessed. The mobile status line reads "Stopped", "Agent declined the
   last request", or "Last turn failed" between turns; an ordinary answer shows
   nothing. The outcome survives a Hub checkpoint.
+- **Who stopped a turn.** Beside an `aborted` outcome, `state.turnInterruption`
+  is `{ requester, reason? }`. The agent's `Interrupt` hook gives `terminal`,
+  `client`, `user`, `session` or `system`. It reports every plugin stop as
+  `system`, so a stop made through Latch is named by Latch instead: `phone` for
+  a device the gateway proved, `overlord` for a client on the Mac that sent
+  `cancel_turn` with `"requester": "overlord"`, and `local` for any other. The
+  hook record and `turn.complete` arrive within milliseconds in either order,
+  and give the same result. A person who stopped the turn first is named before
+  Latch. An Esc typed through Latch's terminal view is a terminal stop. The key
+  is absent when nothing said who it was. Without a bridge the hook also closes
+  the turn.
+- **Context.** `state.usage` is the bridge's report. Without a bridge, the
+  window comes from the hooks' `context_window.context_window_size` and the fill
+  from the newest response's `usage` in the transcript.
+- **Prompt attachments.** A prompt's images and documents are named at the end
+  of its message by kind and format ("Attached file: image (PNG)"), never by
+  path. `UserPromptSubmit` runs in the background and its record holds nothing
+  else: not the prompt's words, and nothing at all for a prompt without files.
+  It also runs for wake alerts and other sessions' messages, so it never makes
+  a message. The transcript row's own blocks serve where it has not arrived.
+- **Subagent reports.** A finished subagent's thread ends in an assistant
+  message, `subagent:<id>:report:<n>`: the `SubagentHandback` message, or its
+  closing words when it handed nothing back. Its summary no longer repeats it.
 - **Command catalog.** The greeting's `commands` reach clients as
   `state.commands`, each `{ name, description, source }`, bounded to 200
   entries with names of at most 128 characters, descriptions of 512, and
@@ -186,7 +221,9 @@ as the original call's, so the transcript shows one call with one result.
 - **Stopping.** `cancel_turn` calls `abort_turn` only with a live bridge and an
   open turn. It requires the interact grant and uses the same deduplicated
   operation receipts as sending. The acknowledgement does not close the turn;
-  `turn.complete` does.
+  `turn.complete` does. Checked on 2.1.353: a foreground Bash command running at
+  that moment is moved to the background rather than killed, and starts a new
+  turn when it finishes.
 - **Questions.** The pending request is the real question, with its call id.
   The v2 request carries optional `questions` with each question's exact text,
   header, options with descriptions, and `multiSelect`. Mobile shows one form
@@ -301,6 +338,31 @@ result remain ambiguous and are never retried automatically.
 
 - **Existing sessions** keep the plugins they were launched with. Only sessions
   created by a `latch` that has the bridge gain it.
+
+## Unsent messages and held dialogs
+
+Claude Code 2.1.339 and later waits with a permission prompt, question or plan
+approval while the terminal's composer holds an unsent message. Checked live in
+Latch-hosted sessions on 2.1.353 (20 December 2026):
+
+- A permission or question is painted above the composer with no `❯` pointer
+  and the footer "Send or clear your message to answer · ctrl+s to stash". A
+  plan approval is not painted; one row says "Claude has a question for you. It
+  shows once you send or clear what you're typing." The `permission.open`
+  record and the `Notification` hook still arrive, so the phone shows it.
+- **An allow or deny from Latch works.** The bridge answers by call id and the
+  draft stays as it was.
+- **A key does not.** It is typed into the draft and the dialog stays open. The
+  key path (labels that also write a rule) therefore refuses while the dialog
+  is held and names the unsent message as the reason.
+- **Latch leaves no text in the composer itself.** Held messages live in the
+  module, `submit_prompt` and Steer go to the engine, and a terminal send
+  pastes and submits in one write. With a message queued, and after a Steer,
+  the next permission prompt was a normal one. Only text a person typed at the
+  terminal, or in an attached client, holds a dialog back.
+
+The watchdog reports held dialogs like any other
+([coverage](WATCHDOG_COVERAGE.md)).
 
 ## When the engine raises the permission hook
 

@@ -72,8 +72,9 @@ pub(crate) fn wrap_launch(paths: &SessionPaths, manifest: &mut LaunchManifest) -
     Ok(true)
 }
 
-/// The remote terminal receives the original argv. The server receives only
-/// configuration, since the terminal owns submission of the opening prompt.
+/// The TUI sends -m, -a and -s as thread/start choices. Don't turn them into
+/// deprecated server overrides. Only explicit legacy configuration is shared;
+/// the opening prompt belongs to the terminal alone.
 fn server_config_flags(args: &[String]) -> Result<Vec<String>, &'static str> {
     if let [command, thread] = args {
         if command == "resume" && crate::cli::create::is_request_id(thread) {
@@ -82,7 +83,7 @@ fn server_config_flags(args: &[String]) -> Result<Vec<String>, &'static str> {
     }
     let mut remaining = args;
     let mut config = Vec::new();
-    let (mut model, mut approval, mut sandbox) = (None, None, None);
+    let (mut model, mut approval, mut sandbox) = (false, false, false);
     while let [arg, tail @ ..] = remaining {
         match remaining {
             // Overlord sends its opening instructions as one positional
@@ -91,57 +92,80 @@ fn server_config_flags(args: &[String]) -> Result<Vec<String>, &'static str> {
             [separator, _prompt] if separator == "--" => break,
             _ => {}
         }
-        let (flag, value, rest) = if let Some((flag, value)) = arg.split_once('=') {
-            (flag, value, tail)
-        } else if let [value, rest @ ..] = tail {
-            (arg.as_str(), value.as_str(), rest)
-        } else {
-            return Err("unsupported Codex arguments or ambiguous prompt");
-        };
+        let (flag, value, rest) =
+            if let Some(attached) = arg.strip_prefix("-c").filter(|s| !s.is_empty()) {
+                ("-c", attached.strip_prefix('=').unwrap_or(attached), tail)
+            } else if let Some((flag, value)) = arg.split_once('=') {
+                (flag, value, tail)
+            } else if let [value, rest @ ..] = tail {
+                (arg.as_str(), value.as_str(), rest)
+            } else {
+                return Err("unsupported Codex arguments or ambiguous prompt");
+            };
         if value.is_empty() || value.starts_with('-') {
             return Err("invalid Codex option value");
         }
         match flag {
-            "-c" | "--config" if value.contains('=') => {
+            "-c" | "--config" => {
                 config.extend(["-c".to_owned(), value.to_owned()]);
             }
-            "-m" | "--model" if model.is_none() => model = Some(value),
-            "-a" | "--ask-for-approval"
-                if approval.is_none() && matches!(value, "on-request" | "never") =>
-            {
-                approval = Some(value);
+            "-m" | "--model" if !model => model = true,
+            "-a" | "--ask-for-approval" if !approval && matches!(value, "on-request" | "never") => {
+                approval = true;
             }
             "-s" | "--sandbox"
-                if sandbox.is_none()
+                if !sandbox
                     && matches!(
                         value,
                         "read-only" | "workspace-write" | "danger-full-access"
                     ) =>
             {
-                sandbox = Some(value);
+                sandbox = true;
             }
             _ => return Err("unsupported Codex option or subcommand"),
         }
         remaining = rest;
     }
-    // Dedicated options take precedence over generic -c overrides in Codex.
-    for (key, value) in [
-        ("model", model),
-        ("approval_policy", approval),
-        ("sandbox_mode", sandbox),
-    ] {
-        if let Some(value) = value {
-            let value = serde_json::to_string(value).map_err(|_| "invalid Codex option value")?;
-            config.extend(["-c".to_owned(), format!("{key}={value}")]);
-        }
-    }
     Ok(config)
+}
+
+/// Ask this exact Codex release to check its frozen field vocabulary, including
+/// nested TOML tables and dynamic map keys. The CLI validates overrides before
+/// dispatching `completion`, which needs no login, server or config file. Help
+/// exits before validation and --print-startup-config skips it on 0.177.3.
+fn validate_overrides(program: &str, config: &[String]) -> Result<()> {
+    if config.is_empty() {
+        return Ok(());
+    }
+    for entry in config.chunks_exact(2) {
+        anyhow::ensure!(
+            entry[1]
+                .split_once('=')
+                .is_some_and(|(key, _)| !key.trim().is_empty()),
+            "expected key=value for Codex -c/--config"
+        );
+    }
+    let status = Command::new(program)
+        .args(config)
+        .args(["completion", "bash"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // Leave Codex's field-specific diagnostic on the terminal.
+        .status()
+        .context("validate Codex -c/--config overrides")?;
+    anyhow::ensure!(
+        status.success(),
+        "Codex rejected -c/--config. Only legacy keys are supported. Use a dedicated flag or config.toml."
+    );
+    Ok(())
 }
 
 /// Runs the session's Codex terminal and supervises its private app-server.
 pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
     let (program, args) = argv.split_first().context("Codex command is missing")?;
     let config = server_config_flags(args).map_err(anyhow::Error::msg)?;
+    // Refused overrides must never fall back to an unhosted terminal.
+    validate_overrides(program, &config)?;
     let paths = SessionPaths::new(dir);
     let started = Instant::now();
     let socket = dir.join("codex.sock");
@@ -985,16 +1009,55 @@ mod tests {
         assert_eq!(manifest.launch.argv[4..], args);
         assert_eq!(
             server_config_flags(&args[1..]).unwrap(),
-            [
-                "-c",
-                "model_reasoning_effort=\"high\"",
-                "-c",
-                "model=\"gpt-fixture\""
-            ],
+            ["-c", "model_reasoning_effort=\"high\"",],
         );
         let mut fifo_contents = Vec::new();
         manifest::write(&mut fifo_contents, &manifest).unwrap();
         assert_eq!(manifest::read(&fifo_contents[..]).unwrap(), manifest);
+    }
+
+    #[test]
+    fn only_explicit_overrides_go_to_the_server_in_input_order() {
+        let args = [
+            "-m",
+            "fixture",
+            "-s=read-only",
+            "--ask-for-approval=never",
+            "--config=model=first",
+            "-cmodel=second",
+            "-c",
+            "developer_instructions=key=value",
+            "--",
+            "-c unknown=only-a-prompt",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            server_config_flags(&args).unwrap(),
+            [
+                "-c",
+                "model=first",
+                "-c",
+                "model=second",
+                "-c",
+                "developer_instructions=key=value",
+            ]
+        );
+        assert!(server_config_flags(&args[..4]).unwrap().is_empty());
+        assert!(validate_overrides("unused", &[]).is_ok());
+    }
+
+    #[test]
+    fn refused_overrides_do_not_retry_as_a_local_tui() {
+        for entry in ["missing", " =private", "unknown=private"] {
+            let error = run(
+                Path::new("."),
+                vec!["/usr/bin/false".into(), "-c".into(), entry.into()],
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("-c/--config"));
+            assert!(!error.contains("private"));
+        }
     }
 
     #[test]
@@ -1010,7 +1073,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_prompt_stays_in_terminal_argv_and_policies_reach_server() {
+    fn opening_prompt_and_dedicated_policy_flags_stay_on_the_terminal() {
         let args = [
             "codex",
             "--model=gpt-fixture",
@@ -1058,12 +1121,6 @@ mod tests {
                 "model_reasoning_effort=\"high\"",
                 "-c",
                 "sandbox_mode=\"workspace-write\"",
-                "-c",
-                "model=\"gpt-fixture\"",
-                "-c",
-                "approval_policy=\"on-request\"",
-                "-c",
-                "sandbox_mode=\"read-only\"",
             ]
         );
     }

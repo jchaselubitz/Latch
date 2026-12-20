@@ -24,9 +24,11 @@ const MAX_SUBAGENT_TOOLS: u32 = 60;
 const MAX_AGENT_CALLS: usize = 64;
 const MAX_TASKS: usize = 100;
 const MAX_TASK_TITLE_CHARS: usize = 200;
-const MAX_SUMMARY_BYTES: usize = 2 * 1024;
 const MAX_NOTICE_DETAIL_CHARS: usize = 300;
 const MAX_META_BYTES: u64 = 64 * 1024;
+const MAX_WAITING_PROMPT_FILES: usize = 8;
+/// The tool a subagent hands its report to its parent with.
+const HANDBACK_TOOL: &str = "SubagentHandback";
 
 /// A value and when its source said so. Hooks are read before the transcript,
 /// so a replayed older record must not overwrite a newer hook's value.
@@ -42,8 +44,20 @@ pub(super) struct SubagentTrack {
     agent_type: String,
     description: String,
     status: String,
-    /// The final answer or failure, once the subagent stopped.
+    /// The report it gave its parent, once it stopped: what `SubagentHandback`
+    /// carried, else its closing words.
     result: Option<String>,
+    /// `result` is the handback itself, read from the subagent's transcript.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    handed_back: bool,
+    /// `result` has been sent as the thread's last message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reported_at: Option<String>,
+    /// How often it was resumed. Each run ends in a message of its own.
+    #[serde(default)]
+    resumes: u32,
     /// Tool uses, tokens and duration from the Agent call's result.
     stats: Option<String>,
     /// The Agent call that started it, from the subagent's meta file.
@@ -107,6 +121,18 @@ pub(super) struct ClaudeActivity {
     permission_mode: Option<Stamped>,
     #[serde(default)]
     usage: Option<SessionUsage>,
+    /// The model's whole context window, which hooks name without any usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<u64>,
+    /// The prompt size of the newest main-loop response in the transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_tokens: Option<(u64, String)>,
+    /// When the bridge last reported `usage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage_at: Option<String>,
+    /// Files sent with prompts whose own rows have not been read yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    prompt_files: Vec<(String, Vec<String>)>,
     /// Code Mode scripts, for their progress and in-script calls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) scripts: Vec<super::code_mode::CodeScript>,
@@ -116,8 +142,10 @@ impl ClaudeActivity {
     /// The bound transcript changed: everything derived from it is replayed.
     pub(super) fn forget_source(&mut self) {
         let usage = self.usage.take();
+        let usage_at = self.usage_at.take();
         *self = Self::default();
         self.usage = usage;
+        self.usage_at = usage_at;
     }
 
     pub(super) fn model(&self) -> Option<String> {
@@ -134,8 +162,61 @@ impl ClaudeActivity {
             .map(|value| value.value.clone())
     }
 
-    pub(super) fn usage(&self) -> Option<SessionUsage> {
-        self.usage.clone()
+    /// The agent's own figures while a bridge reports them. Without one, a
+    /// response newer than those figures tells the context instead: its prompt
+    /// size against the window the hooks name. Limits and cost stay as last
+    /// reported.
+    pub(super) fn usage(&self, bridged: bool) -> Option<SessionUsage> {
+        let mut usage = self.usage.clone();
+        if usage.is_none() && self.window.is_none() && self.context_tokens.is_none() {
+            return None;
+        }
+        let known = usage.get_or_insert_with(SessionUsage::default);
+        let tokens = self.context_tokens.as_ref().map(|(tokens, _)| *tokens);
+        let is_newer = match (&self.context_tokens, &self.usage_at) {
+            (Some((_, read)), Some(reported)) => read > reported,
+            (read, _) => read.is_some(),
+        };
+        if !bridged && is_newer {
+            known.context_tokens = tokens;
+            known.context_window = self.window.or(known.context_window);
+            known.context_percent = None;
+        }
+        known.context_window = known.context_window.or(self.window);
+        known.context_tokens = known.context_tokens.or(tokens);
+        if known.context_percent.is_none() {
+            known.context_percent = known
+                .context_tokens
+                .zip(known.context_window.filter(|window| *window > 0))
+                .map(|(tokens, window)| {
+                    (tokens as f64 * 100.0 / window as f64)
+                        .round()
+                        .clamp(0.0, 100.0) as u8
+                });
+        }
+        usage
+    }
+
+    /// A `UserPromptSubmit` record: the files sent with one prompt. It adds to
+    /// that prompt's own row and never makes a message itself.
+    pub(super) fn note_prompt_attachments(&mut self, object: &serde_json::Map<String, Value>) {
+        let files = super::claude::attachment_kinds(object.get("attachments"));
+        let Some(prompt) = string(object, "prompt_id").filter(|_| !files.is_empty()) else {
+            return;
+        };
+        if self.prompt_files.len() >= MAX_WAITING_PROMPT_FILES {
+            self.prompt_files.remove(0);
+        }
+        self.prompt_files.push((prompt, files));
+    }
+
+    pub(super) fn take_prompt_attachments(
+        &mut self,
+        row: &serde_json::Map<String, Value>,
+    ) -> Option<Vec<String>> {
+        let prompt = string(row, "promptId")?;
+        let index = self.prompt_files.iter().position(|(id, _)| *id == prompt)?;
+        Some(self.prompt_files.remove(index).1)
     }
 
     pub(super) fn set_usage(&mut self, usage: SessionUsage) {
@@ -185,17 +266,6 @@ fn safe_agent_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-fn bounded_text(text: &str, max_bytes: usize) -> String {
-    let text = text.trim();
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    format!(
-        "{}…",
-        &text[..crate::util::floor_char_boundary(text, max_bytes)]
-    )
-}
-
 fn clamp_percent(value: Option<&Value>) -> Option<u8> {
     value
         .and_then(Value::as_f64)
@@ -240,6 +310,14 @@ impl JsonlConnector {
             if let Some(model) = object.get("model").and_then(Value::as_str) {
                 stamp(&mut self.activity.model, model, &at);
             }
+            if let Some(window) = object
+                .get("context_window")
+                .and_then(|window| window.get("context_window_size"))
+                .and_then(Value::as_u64)
+                .filter(|window| *window > 0)
+            {
+                self.activity.window = Some(window);
+            }
             return;
         }
         if object
@@ -263,6 +341,22 @@ impl JsonlConnector {
                     .filter(|model| !model.starts_with('<'))
                 {
                     stamp(&mut self.activity.model, model, &at);
+                    // What the request held, as the agent's own meter counts
+                    // it: the response joins the context with the next one.
+                    let usage = object
+                        .get("message")
+                        .and_then(|message| message.get("usage"));
+                    let tokens = [
+                        "input_tokens",
+                        "cache_read_input_tokens",
+                        "cache_creation_input_tokens",
+                    ]
+                    .into_iter()
+                    .filter_map(|key| usage?.get(key)?.as_u64())
+                    .fold(0, u64::saturating_add);
+                    if tokens > 0 {
+                        self.activity.context_tokens = Some((tokens, at));
+                    }
                 }
             }
             _ => {}
@@ -394,6 +488,7 @@ impl JsonlConnector {
                 })
             })
             .collect();
+        self.activity.usage_at = string(object, "timestamp");
         self.activity.usage = Some(SessionUsage {
             context_tokens: object.get("context_tokens").and_then(Value::as_u64),
             context_window: object.get("context_window").and_then(Value::as_u64),
@@ -607,6 +702,12 @@ impl JsonlConnector {
             .find(|track| track.agent_id == agent_id)
             .expect("tracked above");
         // A background subagent resumed by a message runs again.
+        if track.status != "running" {
+            track.resumes += 1;
+            track.result = None;
+            track.handed_back = false;
+            track.reported = false;
+        }
         track.status = "running".to_owned();
         track.drained = false;
         let mut mutations = self.link_subagents();
@@ -679,8 +780,13 @@ impl JsonlConnector {
         if track.status == "running" {
             track.status = "completed".to_owned();
         }
-        if let Some(message) = string(object, "last_assistant_message").filter(|m| !m.is_empty()) {
-            track.result = Some(bounded_text(&message, MAX_SUMMARY_BYTES));
+        track.reported_at = Some(at.to_owned());
+        // From 2.1.353 this is the report handed back. Earlier it was only
+        // the closing words, so a handback already read is kept.
+        if let Some(message) = string(object, "last_assistant_message")
+            .filter(|message| !message.trim().is_empty() && !track.handed_back)
+        {
+            track.result = Some(message);
         }
         // Not sent before its Agent call is: on a replay every hook is read
         // before the transcript. One whose call is never read is sent once
@@ -765,13 +871,7 @@ impl JsonlConnector {
         else {
             return Vec::new();
         };
-        let mut summary = match track.result.as_deref() {
-            Some(result) if !track.description.is_empty() => {
-                format!("{}\n\n{result}", track.description)
-            }
-            Some(result) => result.to_owned(),
-            None => track.description.clone(),
-        };
+        let mut summary = track.description.clone();
         if let Some(stats) = &track.stats {
             summary = format!("{summary}\n\n{stats}");
         }
@@ -843,6 +943,7 @@ impl JsonlConnector {
             if length <= track.offset {
                 if finished {
                     self.activity.subagents[index].drained = true;
+                    mutations.extend(self.subagent_report(index));
                 }
                 continue;
             }
@@ -880,8 +981,35 @@ impl JsonlConnector {
                 bytes.len(),
                 length - self.activity.subagents[index].offset,
             );
-            self.activity.subagents[index].offset += consumed as u64;
+            let track = &mut self.activity.subagents[index];
+            track.offset += consumed as u64;
+            if finished && track.offset >= length {
+                mutations.extend(self.subagent_report(index));
+            }
         }
+    }
+
+    /// The report a finished subagent gave its parent, as the last message of
+    /// its thread. Sent once the thread itself has been read, so that its tool
+    /// calls come before it.
+    fn subagent_report(&mut self, index: usize) -> Option<ConnectorMutation> {
+        let track = &mut self.activity.subagents[index];
+        let text = track.result.clone().filter(|_| !track.reported)?;
+        track.reported = true;
+        let parent = subagent_item_id(&track.agent_id);
+        Some(upsert_under(
+            &format!("{parent}:report:{}", track.resumes),
+            Some(&parent),
+            track
+                .reported_at
+                .clone()
+                .unwrap_or_else(|| track.created_at.clone()),
+            ConversationItemKind::Message {
+                role: MessageRole::Assistant,
+                text: bounded_message_text(text),
+                status: MessageStatus::Complete,
+            },
+        ))
     }
 
     /// One record of a subagent's own transcript: its tool calls and their
@@ -910,6 +1038,21 @@ impl JsonlConnector {
         let mut mutations = Vec::new();
         for (block_index, block) in blocks.iter().enumerate() {
             match (event.as_str(), string_value(block, "type").as_deref()) {
+                // Its report, shown as the thread's last message instead.
+                ("assistant", Some("tool_use"))
+                    if string_value(block, "name").as_deref() == Some(HANDBACK_TOOL) =>
+                {
+                    let report = block
+                        .get("input")
+                        .and_then(|input| string_value(input, "message"))
+                        .filter(|message| !message.trim().is_empty());
+                    if let Some(report) = report {
+                        let track = &mut self.activity.subagents[index];
+                        track.result = Some(report);
+                        track.handed_back = true;
+                        track.reported = false;
+                    }
+                }
                 ("assistant", Some("tool_use")) => {
                     let track = &mut self.activity.subagents[index];
                     if track.shown_tools >= MAX_SUBAGENT_TOOLS {

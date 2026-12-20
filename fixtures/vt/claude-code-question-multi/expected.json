@@ -1,0 +1,15 @@
+{
+  "description": "A multi-select question: checkboxes, then an unnumbered Submit row.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "Which sizes?",
+    "❯ 1. [ ] Small",
+    "4. [ ] Type something else",
+    "Submit",
+    "space to toggle · esc to cancel"
+  ]
+}

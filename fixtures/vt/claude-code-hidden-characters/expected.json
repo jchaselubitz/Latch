@@ -1,0 +1,11 @@
+{
+  "description": "A zero-width space and a byte-order mark in command output are drawn as their code points.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "zero<U+200B>width bom<U+FEFF>end"
+  ]
+}

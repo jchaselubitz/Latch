@@ -124,6 +124,10 @@ impl Connector for ScriptedConnector {
     }
     fn apply(&mut self, action: ConnectorAction, _deadline: Duration) -> Result<ApplyResult> {
         self.applies.fetch_add(1, Ordering::SeqCst);
+        if action.id == crate::conversation::ACTION_CANCEL_TURN {
+            *STOP_REQUESTER.lock().unwrap() =
+                action.payload["requester"].as_str().map(str::to_owned);
+        }
         // Scripted receipts: the message text picks the connector outcome.
         match action.payload["text"].as_str() {
             Some("queue me") => {
@@ -143,6 +147,10 @@ impl Connector for ScriptedConnector {
         Ok(Vec::new())
     }
 }
+
+/// Who the last stop was handed to the connector for. Only the stop test
+/// below sends one.
+static STOP_REQUESTER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn message(id: &str) -> ConnectorMutation {
     ConnectorMutation::Upsert(ObservedItem {
@@ -249,6 +257,9 @@ struct Client {
 }
 impl Client {
     fn open(harness: &Harness, query: &str, grant: &str) -> Self {
+        Self::open_as(harness, query, grant, None)
+    }
+    fn open_as(harness: &Harness, query: &str, grant: &str, device: Option<&str>) -> Self {
         let url = format!(
             "ws://{}/v2/sessions/{}/conversation{query}",
             harness.address, harness.session
@@ -262,6 +273,12 @@ impl Client {
             "x-latch-device-grant",
             HeaderValue::from_str(grant).expect("grant header"),
         );
+        if let Some(device) = device {
+            request.headers_mut().insert(
+                super::super::routes::DEVICE_ID_HEADER,
+                HeaderValue::from_str(device).expect("device header"),
+            );
+        }
         let stream = TcpStream::connect(harness.address).expect("connect");
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -578,6 +595,20 @@ async fn stop_uses_the_interact_grant_and_operation_receipt_without_a_message_ro
         interact.send(command);
         assert_eq!(interact.next_of("operation_result")["status"], "accepted");
         assert_eq!(harness.applies.load(Ordering::SeqCst), 1);
+        let requester = || STOP_REQUESTER.lock().unwrap().clone();
+        assert_eq!(requester().as_deref(), Some("local"));
+
+        let stop = |client: &mut Client, id: &str| {
+            client.send(json!({ "type": "cancel_turn", "operationEpoch": snapshot["operationEpoch"], "operationId": id, "requester": "overlord" }));
+            assert_eq!(client.next_of("operation_result")["status"], "accepted");
+        };
+        stop(&mut interact, "stop-overlord");
+        assert_eq!(requester().as_deref(), Some("overlord"));
+        // A paired device is what its proof says, not what it calls itself.
+        let mut phone = Client::open_as(&harness, "", "interact", Some("device-1"));
+        phone.next();
+        stop(&mut phone, "stop-phone");
+        assert_eq!(requester().as_deref(), Some("phone"));
     }).await.expect("client");
 }
 

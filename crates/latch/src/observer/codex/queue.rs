@@ -796,10 +796,12 @@ mod tests {
     fn only_explicitly_qualified_versions_enable_the_queue() {
         assert!(qualified_version("codex-cli 0.177.3\n"));
         assert!(qualified_version("codex-cli 0.178.0\n"));
+        assert!(qualified_version("codex-cli 0.179.0\n"));
         for version in [
             "codex-cli 0.177.2",
             "codex-cli 0.178.1",
-            "codex-cli 0.179.0",
+            "codex-cli 0.179.1",
+            "codex-cli 0.179.0-dev",
             "codex-cli 0.178.0-dev",
             "0.178.0",
             "# Codex versions whose host queue passed scripts/qualify-codex-queue.py, one",

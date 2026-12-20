@@ -1,0 +1,29 @@
+{
+  "name": "wd-claude-remote-control-200x50",
+  "description": "claude.remote_control prompt, live, at 200x50.",
+  "size": {
+    "cols": 200,
+    "rows": 50
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 1138
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Heading wording from the 2.1.353 binary; option and footer layout not captured.",
+    "rule": "claude.remote_control",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.remote_control",
+      "rule_version": 1,
+      "category": "needs_input",
+      "kind": "confirmation"
+    },
+    "signature": true
+  }
+}

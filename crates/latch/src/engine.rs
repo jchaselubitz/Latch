@@ -514,18 +514,28 @@ pub fn exit_record(info: &SessionInfo) -> Option<ExitRecord> {
     })
 }
 
+const CLAUDE_IMAGE_THUMBNAILS_ENV: &str = "CLAUDE_CODE_IMAGE_THUMBNAILS";
+
 fn materialize_environment(manifest: &mut LaunchManifest) {
-    if !manifest.launch.inherit_env {
-        return;
+    if manifest.launch.inherit_env {
+        let explicit = std::mem::take(&mut manifest.launch.env);
+        manifest.launch.env = inheritable_environment(std::env::vars());
+        manifest.launch.env.extend(
+            explicit
+                .into_iter()
+                .filter(|(key, _)| key != SESSION_ID_ENV),
+        );
+        manifest.launch.inherit_env = false;
     }
-    let explicit = std::mem::take(&mut manifest.launch.env);
-    manifest.launch.env = inheritable_environment(std::env::vars());
-    manifest.launch.env.extend(
-        explicit
-            .into_iter()
-            .filter(|(key, _)| key != SESSION_ID_ENV),
-    );
-    manifest.launch.inherit_env = false;
+    // Claude Code draws image thumbnails with the kitty graphics protocol when
+    // the terminal attached at startup answers for it. The screen model keeps
+    // no images, so a reattach or a second surface would show the private-use
+    // placeholder cells instead. A value the creator set wins.
+    manifest
+        .launch
+        .env
+        .entry(CLAUDE_IMAGE_THUMBNAILS_ENV.to_owned())
+        .or_insert_with(|| "0".to_owned());
 }
 
 /// The creator's variables a new session may inherit.
@@ -628,6 +638,8 @@ pub fn format_rfc3339(time: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[test]
@@ -647,5 +659,27 @@ mod tests {
                 ("PATH".to_owned(), "/usr/bin".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_launch_turns_claude_image_thumbnails_off_unless_the_creator_chose() {
+        let launch = |env: &[(&str, &str)]| {
+            let env: BTreeMap<_, _> = env.iter().copied().collect();
+            let mut manifest: LaunchManifest = serde_json::from_value(serde_json::json!({
+                "format_version": 1,
+                "launch": {
+                    "argv": ["claude"],
+                    "cwd": "/tmp",
+                    "env": env,
+                    "inherit_env": false,
+                    "size": {"cols": 80, "rows": 24},
+                },
+            }))
+            .unwrap();
+            materialize_environment(&mut manifest);
+            manifest.launch.env[CLAUDE_IMAGE_THUMBNAILS_ENV].clone()
+        };
+        assert_eq!(launch(&[]), "0");
+        assert_eq!(launch(&[(CLAUDE_IMAGE_THUMBNAILS_ENV, "1")]), "1");
     }
 }

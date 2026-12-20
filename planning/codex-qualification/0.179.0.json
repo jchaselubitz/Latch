@@ -1,0 +1,49 @@
+{
+  "codexVersion": "codex-cli 0.179.0",
+  "result": "pass",
+  "latchRevision": "v0.2612190902.0",
+  "startedAt": "2026-12-20T08:36:39+00:00",
+  "platform": "darwin",
+  "cases": [
+    {
+      "case": "idle_send",
+      "result": "pass"
+    },
+    {
+      "case": "busy_fifo",
+      "result": "pass"
+    },
+    {
+      "case": "withdraw",
+      "result": "pass"
+    },
+    {
+      "case": "draft_preserved",
+      "result": "pass"
+    },
+    {
+      "case": "steer",
+      "result": "pass"
+    },
+    {
+      "case": "open_request",
+      "result": "pass"
+    },
+    {
+      "case": "terminal_input",
+      "result": "pass"
+    },
+    {
+      "case": "interrupted_turn",
+      "result": "pass"
+    },
+    {
+      "case": "owner_loss",
+      "result": "pass"
+    },
+    {
+      "case": "unqualified_control",
+      "result": "pass"
+    }
+  ]
+}

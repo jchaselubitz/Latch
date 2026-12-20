@@ -99,6 +99,11 @@ pub(super) struct RuntimeCheckpoint {
     /// checkpoints.
     #[serde(default)]
     pub(super) turn_outcome: Option<crate::conversation::TurnOutcome>,
+    /// Both absent in older checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) turn_interruption: Option<crate::conversation::TurnInterruption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) turn_opened_at: Option<String>,
     /// The catalog the bridge greeting carried. Absent in older checkpoints.
     #[serde(default)]
     pub(super) commands: Option<Vec<crate::conversation::AdvertisedCommand>>,
@@ -135,6 +140,8 @@ impl JsonlConnector {
             bridge_version: self.bridge_version,
             last_turn_close: self.last_turn_close.clone(),
             turn_outcome: self.turn_outcome,
+            turn_interruption: self.turn_interruption,
+            turn_opened_at: self.turn_opened_at.clone(),
             commands: self.commands.clone(),
             activity: self.activity.clone(),
             background_work: self.background_work.clone(),
@@ -167,6 +174,8 @@ impl JsonlConnector {
         self.bridge_version = runtime.bridge_version;
         self.last_turn_close = runtime.last_turn_close;
         self.turn_outcome = runtime.turn_outcome;
+        self.turn_interruption = runtime.turn_interruption;
+        self.turn_opened_at = runtime.turn_opened_at;
         self.commands = runtime.commands;
         self.activity = runtime.activity;
         self.background_work = runtime.background_work;

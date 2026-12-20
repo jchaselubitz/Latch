@@ -544,6 +544,10 @@
         },
         "operationId": {
           "$ref": "#/$defs/operationId"
+        },
+        "requester": {
+          "description": "Who a client on the Mac stops the turn for: Overlord's coordinator declares itself here. A stop from a paired device is always recorded as `phone`, whatever this says. An older gateway ignores it.",
+          "enum": ["overlord"]
         }
       },
       "additionalProperties": false

@@ -20,7 +20,7 @@
     "variant": "positive",
     "expect": {
       "rule_id": "claude.choice",
-      "rule_version": 1,
+      "rule_version": 2,
       "category": "needs_input",
       "kind": "choice"
     },

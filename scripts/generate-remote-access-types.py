@@ -1102,6 +1102,9 @@ pub struct ConversationState {
     /// Absent when the connector has no outcome to report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_outcome: Option<TurnOutcome>,
+    /// Who stopped the newest turn, only beside an `aborted` outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_interruption: Option<crate::conversation::TurnInterruption>,
     /// Slash commands the agent advertises while a live bridge reports them.
     /// Absent means unknown, not none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1180,6 +1183,11 @@ pub enum ConversationServerMessage {
     Error { code: String, message: String },
 }
 
+/// Who a client on the Mac stops a turn for, when that is not itself.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelTurnRequester { Overlord }
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ConversationClientMessage {
@@ -1224,6 +1232,8 @@ pub enum ConversationClientMessage {
         operation_epoch: String,
         #[serde(rename = "operationId")]
         operation_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requester: Option<CancelTurnRequester>,
     },
     ResolveRequest {
         #[serde(rename = "operationEpoch")]

@@ -1,0 +1,24 @@
+{
+  "name": "wd-claude-permission-held-quoted",
+  "description": "A held permission dialog quoted in assistant output above a composer with a draft.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 1361
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Held form from the captured claude-code-permission-held case (2.1.353).",
+    "rule": "claude.permission",
+    "variant": "quoted",
+    "expect": null,
+    "signature": false
+  }
+}
