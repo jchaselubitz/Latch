@@ -23,10 +23,19 @@ const CLAUDE_PLUGIN_NAME: &str = "latch-conversation-observer";
 /// hooks. Version 4 adds the activity hooks: `SubagentStart`, `SubagentStop`,
 /// `TaskCreated`, `TaskCompleted`, `PreCompact`, `PostCompact`, `StopFailure`
 /// and `PostModelSwitch`. Version 5 adds `SessionEnd`, so pending background
-/// work is cleared when the session exits. A running Claude keeps the hook set of the plugin
-/// directory it launched with, so the connector never relies on them for
-/// older launches.
-const OBSERVER_VERSION: u32 = 5;
+/// work is cleared when the session exits. Version 6 adds `Interrupt`, where
+/// Claude knows it, and `UserPromptSubmit` for the files sent with a prompt. A
+/// running Claude keeps the hook set of the plugin directory it launched with,
+/// so the connector never relies on them for older launches.
+const OBSERVER_VERSION: u32 = 6;
+/// The first Claude Code with the `Interrupt` hook event. An older one may
+/// open a dialog at start over a hook event it does not know, so it is given a
+/// plugin directory without that event.
+const INTERRUPT_HOOK_MIN_CLAUDE: (u32, u32, u32) = (2, 1, 335);
+/// How long a launch waits for `claude --version`.
+const CLAUDE_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Files of one prompt that its record names.
+const MAX_PROMPT_ATTACHMENTS: usize = 16;
 /// Free-text hook fields the connector shows at most a summary of. They are
 /// cut before the record reaches the sidecar, so one long subagent answer or
 /// compaction summary cannot crowd the hook source.
@@ -49,8 +58,9 @@ const CLAUDE_BRIDGE_PLUGIN_NAME: &str = "latch-conversation-bridge";
 /// `permission.open`), so a phone answer allows or refuses that call alone.
 /// Version 6 holds a message sent mid-turn inside the module until the turn
 /// ends, so `withdraw_prompt` can take it back and `steer_prompt` can send it
-/// into the running turn.
-pub const CLAUDE_BRIDGE_VERSION: u32 = 7;
+/// into the running turn. Version 8 takes who asked for a stop with
+/// `abort_turn` and reports it as `stopped_by` on that turn's `turn.complete`.
+pub const CLAUDE_BRIDGE_VERSION: u32 = 8;
 /// Set to `0` to launch Claude with the observer alone.
 const CLAUDE_BRIDGE_ENV: &str = "LATCH_CLAUDE_BRIDGE";
 /// `hook_event_name` of every record the bridge module writes.
@@ -82,7 +92,9 @@ pub fn prepare_claude_launch(
     if crate::session::meta::launch_harness(&manifest.launch) != Some("claude") {
         return Ok(());
     }
-    let mut plugins = vec![ensure_claude_plugin(home)?];
+    let interrupts = claude_version(&manifest.launch)
+        .is_some_and(|version| version >= INTERRUPT_HOOK_MIN_CLAUDE);
+    let mut plugins = vec![ensure_claude_plugin(home, interrupts)?];
     if std::env::var(CLAUDE_BRIDGE_ENV).as_deref() != Ok("0") {
         // A second, separate plugin: a Claude build that cannot load function
         // hooks skips it and still runs the observer's command hooks.
@@ -105,6 +117,75 @@ pub fn prepare_claude_launch(
         at += 2;
     }
     Ok(())
+}
+
+/// The version of the Claude this launch starts, or `None` when it cannot be
+/// told or does not answer in time.
+fn claude_version(launch: &crate::session::manifest::LaunchSpec) -> Option<(u32, u32, u32)> {
+    use std::process::{Command, Stdio};
+    let program = launch.argv.first()?;
+    let mut command = match &launch.login_shell {
+        // The shell's own PATH decides what a bare name means, so the shell is
+        // asked. Its prelude may act, and is left to the launch itself.
+        Some(shell) if !Path::new(program).is_absolute() => {
+            let mut command = Command::new(&shell.path);
+            command.args(["-ilc", "exec \"$@\"", "latch", program]);
+            command
+        }
+        _ => Command::new(program),
+    };
+    if !launch.inherit_env {
+        command.env_clear();
+    }
+    let mut child = command
+        .arg("--version")
+        .envs(&launch.env)
+        .current_dir(&launch.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + CLAUDE_VERSION_TIMEOUT;
+    // A short answer, so the pipe does not fill while the child is waited for;
+    // a login shell noisy enough to fill it runs into the deadline.
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut output = String::new();
+    child
+        .stdout
+        .take()?
+        .take(64 * 1024)
+        .read_to_string(&mut output)
+        .ok()?;
+    // Last, after anything a login shell's startup files print.
+    parse_claude_version(output.lines().rev().find(|line| !line.trim().is_empty())?)
+}
+
+/// `2.1.353 (Claude Code)` as numbers.
+fn parse_claude_version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.split_whitespace().next()?.splitn(3, '.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?;
+    let digits = patch
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or(patch, |end| &patch[..end]);
+    Some((major, minor, digits.parse().ok()?))
 }
 
 /// Answers one request from the bridge module, which reaches the host only by
@@ -355,10 +436,26 @@ pub fn capture_claude_hook(
     let latch_id = std::env::var(crate::session::paths::SESSION_ID_ENV)
         .context("conversation hook did not inherit LATCH_SESSION_ID")?;
     let id = SessionId::parse(&latch_id)?;
-    let is_elicitation =
-        record.get("hook_event_name").and_then(Value::as_str) == Some("Elicitation");
+    let event = record.get("hook_event_name").and_then(Value::as_str);
+    let is_elicitation = event == Some("Elicitation");
+    let is_interrupt = event == Some("Interrupt");
+    if event == Some("UserPromptSubmit") {
+        let Some(attachments) = prompt_attachments_record(&record) else {
+            return Ok(None);
+        };
+        record = attachments;
+    }
     if let Some(object) = record.as_object_mut() {
         bound_hook_fields(object);
+        if is_interrupt {
+            // The next prompt may be sent within the same second. Milliseconds
+            // keep this stop from closing the turn that prompt opens.
+            object.entry("timestamp").or_insert_with(|| {
+                Value::String(crate::time::rfc3339(
+                    (crate::util::unix_nanos() / 1_000_000) as u64,
+                ))
+            });
+        }
     }
     let mut waiting_on = None;
     if is_elicitation {
@@ -406,6 +503,34 @@ pub fn capture_claude_hook(
         Some(observer_version),
     )?;
     Ok(None)
+}
+
+/// What Latch keeps of a submitted prompt: which prompt it was and the kinds
+/// of the files sent with it, or nothing when there were none. The hook also
+/// runs for scheduled tasks, subagent reports and other sessions' messages, so
+/// the prompt's words are never recorded here; nor are the files' paths.
+fn prompt_attachments_record(record: &Value) -> Option<Value> {
+    let files: Vec<Value> = record
+        .get("attachments")?
+        .as_array()?
+        .iter()
+        .filter(|file| file.is_object())
+        .take(MAX_PROMPT_ATTACHMENTS)
+        .map(|file| serde_json::json!({"type": file["type"], "media_type": file["media_type"]}))
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    let mut kept = serde_json::json!({
+        "hook_event_name": "UserPromptSubmit",
+        "attachments": files,
+    });
+    for key in ["session_id", "transcript_path", "prompt_id"] {
+        if let Some(value) = record.get(key) {
+            kept[key] = value.clone();
+        }
+    }
+    Some(kept)
 }
 
 /// Cuts the free-text fields Latch only summarizes to `MAX_HOOK_FIELD_BYTES`,
@@ -612,11 +737,15 @@ pub(crate) fn binding_from_record(object: &serde_json::Map<String, Value>) -> Op
     .filter(|path| path.is_absolute())
 }
 
-fn ensure_claude_plugin(home: &LatchHome) -> anyhow::Result<PathBuf> {
+/// Writes the observer plugin. The directories with and without the
+/// `Interrupt` event are separate: rewriting one a running Claude has loaded
+/// would make it reload its plugins.
+fn ensure_claude_plugin(home: &LatchHome, interrupts: bool) -> anyhow::Result<PathBuf> {
+    let variant = if interrupts { "" } else { "-no-interrupt" };
     let root = home
         .root()
         .join("observers")
-        .join(format!("{CLAUDE_PLUGIN_NAME}-v{OBSERVER_VERSION}"));
+        .join(format!("{CLAUDE_PLUGIN_NAME}-v{OBSERVER_VERSION}{variant}"));
     let metadata_dir = root.join(".claude-plugin");
     let hooks_dir = root.join("hooks");
     for directory in [&root, &metadata_dir, &hooks_dir] {
@@ -649,9 +778,17 @@ fn ensure_claude_plugin(home: &LatchHome) -> anyhow::Result<PathBuf> {
         "command": command,
         "timeout": ELICITATION_HOOK_TIMEOUT_SECS,
     }]});
-    let hooks = serde_json::to_vec_pretty(&serde_json::json!({
+    // Claude holds a prompt until this event's hooks finish, unless they run in
+    // the background. The record is for display only, so nothing waits for it.
+    let background = serde_json::json!({"matcher": ".*", "hooks": [{
+        "type": "command",
+        "command": command,
+        "async": true,
+    }]});
+    let mut hooks = serde_json::json!({
         "hooks": {
             "SessionStart": [hook.clone()],
+            "UserPromptSubmit": [background],
             "PermissionRequest": [hook.clone()],
             "Notification": [hook.clone()],
             "Elicitation": [blocking],
@@ -665,9 +802,13 @@ fn ensure_claude_plugin(home: &LatchHome) -> anyhow::Result<PathBuf> {
             "StopFailure": [hook.clone()],
             "PostModelSwitch": [hook.clone()],
             "SessionEnd": [hook.clone()],
-            "Stop": [hook],
+            "Stop": [hook.clone()],
         }
-    }))?;
+    });
+    if interrupts {
+        hooks["hooks"]["Interrupt"] = serde_json::json!([hook]);
+    }
+    let hooks = serde_json::to_vec_pretty(&hooks)?;
     write_private(PrivateWrite {
         path: &metadata_dir.join("plugin.json"),
         contents: &plugin,
@@ -907,8 +1048,10 @@ mod tests {
             },
             display: DisplayMetadata::default(),
         };
+        let interrupts = claude_version(&manifest.launch)
+            .is_some_and(|version| version >= INTERRUPT_HOOK_MIN_CLAUDE);
         prepare_claude_launch(&home, &mut manifest).unwrap();
-        let plugin = ensure_claude_plugin(&home).unwrap();
+        let plugin = ensure_claude_plugin(&home, interrupts).unwrap();
         let bridge = ensure_claude_bridge(&home).unwrap();
         manifest.launch.apply_login_shell();
         assert_eq!(
@@ -971,7 +1114,7 @@ mod tests {
         let home = LatchHome::new(temp.path());
         let prepare = || {
             let mut seen = BTreeMap::new();
-            changed(&ensure_claude_plugin(&home).unwrap(), &mut seen);
+            changed(&ensure_claude_plugin(&home, true).unwrap(), &mut seen);
             changed(&ensure_claude_bridge(&home).unwrap(), &mut seen);
             seen
         };
@@ -998,7 +1141,7 @@ mod tests {
     fn claude_plugin_registers_a_versioned_stop_hook() {
         let temp = tempfile::tempdir().unwrap();
         let home = LatchHome::new(temp.path());
-        let plugin = ensure_claude_plugin(&home).unwrap();
+        let plugin = ensure_claude_plugin(&home, true).unwrap();
         assert!(
             plugin
                 .file_name()
@@ -1106,6 +1249,72 @@ mod tests {
         assert!(record_launch_source_binding(&paths, &manifest).is_err());
     }
 
+    /// Claude 2.1.334 and older do not know `Interrupt`, and 2.1.331 opens a
+    /// dialog at start over an event it does not know. Such a launch, and one
+    /// whose version cannot be told, never names the event.
+    #[test]
+    fn only_a_claude_that_knows_interrupt_is_given_its_hook() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = LatchHome::new(temp.path().join("home"));
+        for (answer, registers) in [
+            ("echo '2.1.331 (Claude Code)'", false),
+            ("echo '2.1.334 (Claude Code)'", false),
+            ("echo '2.1.335 (Claude Code)'", true),
+            ("echo '2.2.0-beta.1 (Claude Code)'", true),
+            ("echo 'who knows'", false),
+            ("exit 1", false),
+        ] {
+            let program = temp.path().join("claude");
+            fs::write(&program, format!("#!/bin/sh\n{answer}\n")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let mut manifest = LaunchManifest::new(crate::session::manifest::LaunchRequest {
+                argv: vec![program.display().to_string()],
+                cwd: temp.path().to_owned(),
+                size: TerminalSize::new(80, 24),
+            });
+            prepare_claude_launch(&home, &mut manifest).unwrap();
+            let plugin = PathBuf::from(&manifest.launch.argv[2]);
+            let hooks: Value =
+                serde_json::from_slice(&fs::read(plugin.join("hooks/hooks.json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                hooks["hooks"].get("Interrupt").is_some(),
+                registers,
+                "{answer}"
+            );
+            // Claude waits for a prompt's hooks unless they are asynchronous.
+            assert_eq!(
+                hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["async"],
+                true
+            );
+        }
+    }
+
+    /// Also run for wake alerts, scheduled tasks and other sessions' messages,
+    /// the prompt hook keeps no words and no paths, and nothing at all for a
+    /// prompt without files.
+    #[test]
+    fn a_prompt_record_keeps_only_the_kinds_of_its_files() {
+        let alert = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit", "prompt_id": "p1",
+            "prompt": "Overlord inbox alert: 1 message",
+        });
+        assert_eq!(prompt_attachments_record(&alert), None);
+        let mut with_files = alert;
+        with_files["attachments"] = serde_json::json!([]);
+        assert_eq!(prompt_attachments_record(&with_files), None);
+        with_files["attachments"] = serde_json::json!([
+            {"type": "image", "media_type": "image/png", "file_path": "/Users/someone/shot.png"},
+        ]);
+        assert_eq!(
+            prompt_attachments_record(&with_files).unwrap(),
+            serde_json::json!({
+                "hook_event_name": "UserPromptSubmit", "prompt_id": "p1",
+                "attachments": [{"type": "image", "media_type": "image/png"}],
+            })
+        );
+    }
+
     #[test]
     fn a_claude_launch_loads_the_observer_and_the_bridge_once() {
         let temp = tempfile::tempdir().unwrap();
@@ -1124,7 +1333,7 @@ mod tests {
         assert_eq!(argv[1], "--plugin-dir");
         assert_eq!(argv[3], "--plugin-dir");
         assert_eq!(&argv[5..], &["--model", "opus"]);
-        assert!(argv[2].ends_with(&format!("{CLAUDE_PLUGIN_NAME}-v{OBSERVER_VERSION}")));
+        assert!(argv[2].contains(&format!("{CLAUDE_PLUGIN_NAME}-v{OBSERVER_VERSION}")));
         let bridge = PathBuf::from(&argv[4]);
         assert!(bridge.ends_with(format!(
             "observers/{CLAUDE_BRIDGE_PLUGIN_NAME}-v{CLAUDE_BRIDGE_VERSION}"

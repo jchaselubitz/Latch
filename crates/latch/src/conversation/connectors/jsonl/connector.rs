@@ -305,7 +305,7 @@ impl JsonlConnector {
             return self.withdraw_message(&action.payload, deadline);
         }
         if action.id == crate::conversation::ACTION_CANCEL_TURN {
-            return self.cancel_turn(deadline);
+            return self.cancel_turn(&action.payload, deadline);
         }
         if action.id == ACTION_RESOLVE_REQUEST && self.id == "codex" {
             if !self.pending_request.as_ref().is_some_and(|pending| {

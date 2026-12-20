@@ -52,6 +52,8 @@ mod records;
 mod redaction;
 mod requests;
 mod screen;
+#[cfg(test)]
+mod signal_tests;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -174,6 +176,11 @@ pub struct JsonlConnector {
     /// Why the agent closed its newest turn, from the bridge. Cleared when
     /// any turn opens, so it only ever describes the turn that just ended.
     turn_outcome: Option<crate::conversation::TurnOutcome>,
+    /// Who stopped the newest turn; means nothing unless it was aborted.
+    turn_interruption: Option<crate::conversation::TurnInterruption>,
+    /// When the newest turn opened. A stop reported late, after the next
+    /// prompt, is told from a stop of that prompt's turn by this.
+    turn_opened_at: Option<String>,
     /// The slash commands the bridge greeting advertised. Dropped with the
     /// bridge: a catalog nobody can vouch for is unknown, not empty.
     commands: Option<Vec<crate::conversation::AdvertisedCommand>>,
@@ -235,6 +242,8 @@ impl JsonlConnector {
             bridge_version: None,
             last_turn_close: None,
             turn_outcome: None,
+            turn_interruption: None,
+            turn_opened_at: None,
             commands: None,
             activity: activity::ClaudeActivity::default(),
             background_work: None,
@@ -466,11 +475,15 @@ impl JsonlConnector {
             } else {
                 self.turn_outcome
             },
+            turn_interruption: self.turn_interruption.filter(|_| {
+                !self.turn_open
+                    && self.turn_outcome == Some(crate::conversation::TurnOutcome::Aborted)
+            }),
             background_work: self.background_work.clone(),
             model: self.activity.model(),
             effort: self.activity.effort(),
             permission_mode: self.activity.permission_mode(),
-            usage: self.activity.usage(),
+            usage: self.activity.usage(self.bridge_version.is_some()),
             commands: if self.bridge_version.is_some() {
                 self.commands.clone()
             } else {

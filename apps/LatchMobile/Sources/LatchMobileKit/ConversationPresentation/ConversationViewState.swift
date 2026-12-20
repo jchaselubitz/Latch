@@ -86,8 +86,12 @@ public enum ConversationViewState: String, CaseIterable, Equatable, Sendable {
     /// still the source of truth; a running tool simply makes "Working" more
     /// useful by naming the newest observed activity. Silence never becomes
     /// a claim that the agent is thinking or that the turn completed.
-    public func statusLine(in transcript: ConversationTranscriptPresentation, turnOutcome: String? = nil) -> String? {
-        if self == .ready || self == .empty, let outcome = Self.turnOutcomeLabel(turnOutcome) { return outcome }
+    public func statusLine(
+        in transcript: ConversationTranscriptPresentation, turnOutcome: String? = nil, stoppedBy: String? = nil
+    ) -> String? {
+        if self == .ready || self == .empty, let outcome = Self.turnOutcomeLabel(turnOutcome, stoppedBy: stoppedBy) {
+            return outcome
+        }
         guard self == .working else { return label }
         guard let tool = transcript.newestRunningTool else { return label }
         return "Working · Running \(tool.name)"
@@ -96,12 +100,27 @@ public enum ConversationViewState: String, CaseIterable, Equatable, Sendable {
     /// What the agent itself said about how its newest turn ended, as the Hub
     /// relays it in `turnOutcome`. An ordinary answer needs no label, and a
     /// value this app does not know is not guessed at.
-    public static func turnOutcomeLabel(_ outcome: String?) -> String? {
+    public static func turnOutcomeLabel(_ outcome: String?, stoppedBy: String? = nil) -> String? {
         switch outcome {
-        case "aborted": "Stopped"
+        case "aborted": stopLabel(stoppedBy)
         case "refusal": "Agent declined the last request"
         case "error": "Last turn failed"
         default: nil
+        }
+    }
+
+    /// Where a stop came from, when the host says and the place means
+    /// something to a person. An unknown place is only "Stopped".
+    static func stopLabel(_ requester: String?) -> String {
+        switch requester {
+        case "terminal": "Stopped from terminal"
+        case "phone": "Stopped from phone"
+        case "overlord": "Stopped by Overlord"
+        case "local": "Stopped from the Mac"
+        case "client": "Stopped from another app"
+        case "session": "Stopped by another session"
+        case "system": "Stopped by the system"
+        default: "Stopped"
         }
     }
 }

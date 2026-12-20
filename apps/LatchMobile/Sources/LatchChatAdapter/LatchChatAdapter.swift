@@ -92,7 +92,10 @@ public struct LatchChatAdapter {
         var snapshot = ChatSnapshot(
             conversationID: store.sessionID,
             phase: ChatPhase(viewState),
-            statusLine: viewState.statusLine(in: transcript, turnOutcome: store.turnOutcome),
+            statusLine: viewState.statusLine(
+                in: transcript, turnOutcome: store.turnOutcome,
+                stoppedBy: store.state?.turnInterruption?.requester
+            ),
             banners: banners,
             openingContext: host.openingContext,
             turns: transcript.turns.map(mapping.turn),

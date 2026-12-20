@@ -65,7 +65,10 @@
     "hostQueueTiming": {
       "description": "When this host offers to own a plain-text queue, independently of explicit steering. Absent means no explicit offer. A verified legacy Claude bridge can imply afterTurn. Unknown values do not offer host queueing.",
       "type": "string",
-      "examples": ["afterTurn", "nextEligibleBatch"]
+      "examples": [
+        "afterTurn",
+        "nextEligibleBatch"
+      ]
     },
     "turnOutcome": {
       "description": "Why the agent closed its newest turn, in its own vocabulary, carried only while no turn is open. Absent or null when the connector has no outcome to report.",
@@ -76,6 +79,36 @@
         "error",
         null
       ]
+    },
+    "turnInterruption": {
+      "description": "Who stopped the newest turn, carried only beside an `aborted` turnOutcome and absent when the connector was not told. A stop made through Latch names the side that asked for it: `phone` (a paired device, proved by the gateway), `overlord` (a client on the Mac that declared itself so), or `local` (any other client on the Mac). Otherwise it is the agent's own word: `terminal` (a person at the session's terminal), `client` (a person in an app or service connected to the agent), `user` (a person, by a way the agent does not name), `session` (the agent of another session), or `system` (a hook, plugin, permission check or service).",
+      "type": "object",
+      "required": [
+        "requester"
+      ],
+      "properties": {
+        "requester": {
+          "enum": [
+            "terminal",
+            "phone",
+            "overlord",
+            "local",
+            "client",
+            "user",
+            "session",
+            "system"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "stop",
+            "permission_denied",
+            "rewind",
+            "other"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "commands": {
       "description": "Slash commands the agent advertises for its composer, relayed from a live agent bridge. Absent means the Hub does not know them, not that there are none.",

@@ -2305,6 +2305,13 @@ public struct AdvertisedCommand: Codable, Equatable, Sendable {
     public let source: String?
 }
 
+/// Who stopped a turn (terminal, phone, overlord, local, client, user,
+/// session, system) and what kind of stop it was.
+public struct TurnInterruption: Codable, Equatable, Sendable {
+    public let requester: String
+    public var reason: String? = nil
+}
+
 public struct ConversationState: Codable, Equatable, Sendable {
     public let phase: String
     public let sendMessage: OperationAvailability
@@ -2319,6 +2326,8 @@ public struct ConversationState: Codable, Equatable, Sendable {
     /// Why the agent closed its newest turn (answer, aborted, refusal, error),
     /// carried only while no turn is open. Nil when the Hub has no outcome.
     public var turnOutcome: String? = nil
+    /// Who stopped the newest turn, carried only beside an `aborted` outcome.
+    public var turnInterruption: TurnInterruption? = nil
     /// Slash commands a live bridge advertises. Nil when the Hub does not
     /// know them, which is not the same as none.
     public var commands: [AdvertisedCommand]? = nil

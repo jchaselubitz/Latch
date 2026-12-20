@@ -302,6 +302,27 @@ test('stopping with no running turn is refused, and a running one is aborted', a
   ])
 })
 
+test('a turn Latch stopped says who asked, and the next stop does not', async ($, on) => {
+  on('turn.abort', () => ({ value: undefined }))
+  const { latch, command } = await busySession($, on)
+  const closes = () => latch.events().filter(event => event?.bridge_event === 'turn.complete')
+  const stopped = { ...DONE, reason: 'aborted', isAborted: true } as const
+
+  await command({ kind: 'abort_turn', requester: 'phone' })
+  await $.turn.complete({ ...stopped, turnId: 't1' })
+  expect(closes().at(-1)).toEqual(expect.objectContaining({ turn_id: 't1', stopped_by: 'phone' }))
+
+  await $.turn.start({ text: 'again', turnId: 't2' })
+  await $.turn.complete({ ...stopped, turnId: 't2' })
+  expect(closes().at(-1)?.stopped_by).toEqual(undefined)
+
+  // Finished on its own before the abort reached it: nobody stopped it.
+  await $.turn.start({ text: 'again', turnId: 't3' })
+  await command({ kind: 'abort_turn', requester: 'phone' })
+  await $.turn.complete({ ...DONE, turnId: 't3' })
+  expect(closes().at(-1)?.stopped_by).toEqual(undefined)
+})
+
 const QUESTION = {
   question: 'Which color?',
   header: 'Color',

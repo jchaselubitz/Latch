@@ -53,6 +53,11 @@ impl JsonlConnector {
             Some("ElicitationTimeout") => return self.claude_elicitation_timeout(object),
             Some("ElicitationResult") => return self.claude_elicitation_result(object),
             Some("Notification") => return self.claude_notification(object),
+            Some("Interrupt") => return self.claude_interrupt(object),
+            Some("UserPromptSubmit") => {
+                self.activity.note_prompt_attachments(object);
+                return Vec::new();
+            }
             Some(name) => {
                 if let Some(mutations) = self.claude_activity_hook(object, name, ordinal) {
                     return mutations;
@@ -179,11 +184,19 @@ impl JsonlConnector {
                 let injected = ["isMeta", "isCompactSummary"]
                     .into_iter()
                     .any(|key| object.get(key).and_then(Value::as_bool).unwrap_or(false));
-                let text = if injected {
+                let mut text = if injected {
                     String::new()
                 } else {
                     claude_text(content)
                 };
+                let is_stop_marker = is_stop_marker(object, &text);
+                if !injected && !carries_tool_result {
+                    let files = self
+                        .activity
+                        .take_prompt_attachments(object)
+                        .unwrap_or_else(|| attachment_kinds(content));
+                    append_attachments(&mut text, &files);
+                }
                 // The engine's word that a background task ended reads as a
                 // prompt in the transcript; it updates the task's item.
                 let notification = !text.is_empty() && Self::is_task_notification(object, &text);
@@ -196,6 +209,7 @@ impl JsonlConnector {
                     // known to emit one; otherwise this flag never turns on
                     // and the pre-existing tool/screen inference is unchanged.
                     if self.stop_hook_supported()
+                        && !is_stop_marker
                         && !self
                             .last_turn_close
                             .as_deref()
@@ -203,11 +217,17 @@ impl JsonlConnector {
                     {
                         self.turn_open = true;
                         self.turn_outcome = None;
+                        self.turn_interruption = None;
+                        if self.bridge_turn_id.is_none() {
+                            self.turn_opened_at = Some(at.clone());
+                        }
                     }
                     if notification {
                         mutations.extend(self.task_notification(&text));
                     } else {
-                        self.activity_turn_started();
+                        if !is_stop_marker {
+                            self.activity_turn_started();
+                        }
                         // A new prompt starts a turn whose own Stop reports
                         // background work afresh. Hooks are read before the
                         // transcript, so a replayed older prompt must not
@@ -471,6 +491,57 @@ impl JsonlConnector {
         mutations.push(request_mutation(&request, RequestStatus::Pending));
         mutations
     }
+}
+
+/// The row Claude itself files under the person when a turn is stopped. It
+/// ends a turn and never starts one.
+fn is_stop_marker(object: &serde_json::Map<String, Value>, text: &str) -> bool {
+    object.get("interruptedByCancel").and_then(Value::as_bool) == Some(true)
+        || matches!(
+            text.trim(),
+            "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+        )
+}
+
+/// The images and documents among a prompt's own blocks, as a person would
+/// name them: their kind and format, never their path or content.
+pub(super) fn attachment_kinds(blocks: Option<&Value>) -> Vec<String> {
+    blocks
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|block| {
+            let kind = string_value(block, "type")
+                .filter(|kind| matches!(kind.as_str(), "image" | "document"))?;
+            let format = string_value(block, "media_type")
+                .or_else(|| string_value(block.get("source")?, "media_type"))
+                .and_then(|media| Some(media.split_once('/')?.1.to_ascii_uppercase()))
+                .filter(|format| {
+                    (1..=8).contains(&format.len())
+                        && format.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                });
+            Some(match format {
+                Some(format) => format!("{kind} ({format})"),
+                None => kind,
+            })
+        })
+        .take(MAX_PROMPT_FILES)
+        .collect()
+}
+
+const MAX_PROMPT_FILES: usize = 16;
+
+/// Names a prompt's files the way a message with files sent from a phone does.
+fn append_attachments(text: &mut String, files: &[String]) {
+    let lines = match files {
+        [] => return,
+        [file] => format!("Attached file: {file}"),
+        files => format!("Attached files:\n- {}", files.join("\n- ")),
+    };
+    if !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    text.push_str(&lines);
 }
 
 /// The person's words delivered into a running turn. Notifications and other

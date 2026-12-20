@@ -113,6 +113,24 @@ final class ConversationViewStateTests: XCTestCase {
         XCTAssertEqual(ConversationViewState.awaitingInput.statusLine(in: transcript, turnOutcome: "aborted"), "Waiting for your answer")
     }
 
+    func testAStoppedTurnSaysWhereItWasStoppedFrom() throws {
+        let transcript = ConversationTranscriptPresentation.empty
+        func line(_ requester: String?) -> String? {
+            ConversationViewState.ready.statusLine(in: transcript, turnOutcome: "aborted", stoppedBy: requester)
+        }
+        XCTAssertEqual(line("terminal"), "Stopped from terminal")
+        XCTAssertEqual(line("phone"), "Stopped from phone")
+        XCTAssertEqual(line("overlord"), "Stopped by Overlord")
+        XCTAssertEqual(line("system"), "Stopped by the system")
+        XCTAssertEqual(line("user"), "Stopped")
+        XCTAssertEqual(line("something new"), "Stopped", "an unknown requester is not guessed at")
+        XCTAssertEqual(line(nil), "Stopped")
+
+        let json = #"{"phase":"idle","sendMessage":{"enabled":true},"resolveRequest":{"enabled":false},"pendingRequest":null,"connector":null,"turnOutcome":"aborted","turnInterruption":{"requester":"overlord","reason":"stop"}}"#
+        let decoded = try JSONDecoder().decode(ConversationState.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.turnInterruption, TurnInterruption(requester: "overlord", reason: "stop"))
+    }
+
     private func state(_ phase: String, pending: String? = nil) -> ConversationState {
         ConversationState(
             phase: phase,

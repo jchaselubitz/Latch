@@ -1987,7 +1987,7 @@ fn the_bridge_survives_a_clear_and_leaves_with_the_process() {
     assert_eq!(restored.bridge_version, Some(1));
 }
 
-fn bridged_connector(home: &std::path::Path) -> JsonlConnector {
+pub(super) fn bridged_connector(home: &std::path::Path) -> JsonlConnector {
     let home = LatchHome::new(home);
     let session = SessionId::generate();
     let paths = home.session(&session);
@@ -2003,7 +2003,7 @@ fn bridged_connector(home: &std::path::Path) -> JsonlConnector {
 }
 
 /// Plays the bridge module: takes the queued command and answers it.
-fn answer_next_bridge_command(
+pub(super) fn answer_next_bridge_command(
     connector: &JsonlConnector,
     outcome: &'static str,
 ) -> std::thread::JoinHandle<Value> {
