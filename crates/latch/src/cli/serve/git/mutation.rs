@@ -349,12 +349,24 @@ async fn settle(home: &LatchHome, stored: Stored) -> Result<GitMutationReceipt, 
         return Ok(with_progress(stored.receipt, &key));
     };
     let home = home.clone();
-    tokio::spawn(async move {
-        let _lock = lock;
-        reconcile_abandoned(&home, stored, &root).await
-    })
-    .await
-    .map_err(|_| MutationError::Storage)?
+    tokio::spawn(async move { reconcile_locked(&home, stored, &root, lock).await })
+        .await
+        .map_err(|_| MutationError::Storage)?
+}
+
+pub(super) async fn reconcile_locked(
+    home: &LatchHome,
+    stored: Stored,
+    root: &Path,
+    lock: File,
+) -> Result<GitMutationReceipt, MutationError> {
+    let result = reconcile_abandoned(home, stored, root).await;
+    // A concurrent fork can still hold a copy of this descriptor until exec.
+    // Reconciliation only reads Git, so release the lock on the shared open
+    // file description once the receipt is settled. Mutating Git deliberately
+    // retains its lock across exec and does not use this path.
+    crate::session::lifecycle::unlock(&lock);
+    result
 }
 
 async fn reconcile_abandoned(

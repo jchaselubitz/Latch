@@ -10,7 +10,7 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
 mod attention;
@@ -41,7 +41,7 @@ use crate::cli::json::{CapabilitiesReport, CreateReport, CreatedSession};
 use crate::cli::manage::{self, InspectOptions, ListOptions, StopRequest};
 use crate::cli::remote_access;
 use crate::conversation::{ConversationHub, ConversationId, ConversationPhase};
-use crate::session::paths::LatchHome;
+use crate::session::paths::{LatchHome, SessionId};
 #[cfg(test)]
 use authority::apply_cors;
 use authority::{add_cors, require_token};
@@ -275,6 +275,7 @@ fn register(router: Router<AppState>, spec: RouteSpec) -> Router<AppState> {
         RouteId::StopSession => router.route(spec.pattern, post(stop_session)),
         RouteId::Terminal => router.route(spec.pattern, get(terminal_ws)),
         RouteId::Conversation => router.route(spec.pattern, get(conversation_ws)),
+        RouteId::ConversationPreview => router.route(spec.pattern, get(conversation_preview)),
         RouteId::Attachments => router.route(spec.pattern, post(upload_attachment)),
         RouteId::AgentModels => router.route(spec.pattern, get(agent_models_catalog)),
         RouteId::NotificationKey => router.route(spec.pattern, put(set_notification_key)),
@@ -1178,6 +1179,62 @@ async fn conversation_ws(
         query,
     };
     upgrade.on_upgrade(move |socket| conversation::run(socket, connect))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConversationPreviewQuery {
+    item_id: String,
+}
+
+async fn conversation_preview(
+    Path(id): Path<String>,
+    Query(query): Query<ConversationPreviewQuery>,
+    State(state): State<AppState>,
+    Extension(device): Extension<DeviceContext>,
+) -> Result<Response, ApiError> {
+    static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let permit = READS.try_acquire().map_err(|_| {
+        ApiError::coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "preview_busy",
+            "try again shortly",
+        )
+    })?;
+    let value = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let denied = || {
+            ApiError::coded(
+                StatusCode::FORBIDDEN,
+                "preview_access_denied",
+                "an active paired device is required",
+            )
+        };
+        let unavailable = || {
+            ApiError::coded(
+                StatusCode::NOT_FOUND,
+                "preview_unavailable",
+                "saved content is unavailable",
+            )
+        };
+        let device = device.0.ok_or_else(denied)?;
+        let revision = || remote_access::grant_revision(&state.home, &device, Grant::Observe);
+        let before = revision().ok_or_else(denied)?;
+        let session = SessionId::parse(&id).map_err(|_| unavailable())?;
+        let value =
+            crate::observer::codex::preview::read(&state.home.session(&session), &query.item_id);
+        if revision() != Some(before) {
+            return Err(denied());
+        }
+        value.ok_or_else(unavailable)
+    })
+    .await
+    .map_err(|_| internal("read conversation preview"))??;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(value),
+    )
+        .into_response())
 }
 
 fn map_engine_error(error: anyhow::Error) -> ApiError {

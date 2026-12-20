@@ -116,6 +116,28 @@ final class LatchChatAdapterTests: XCTestCase {
 
     // MARK: - Agent events
 
+    /// The gateway sends a wake alert as a notice, so it never opens a turn
+    /// with a user bubble; the same words from the person still do.
+    func testAWakeAlertIsANoticeAndTheSameWordsFromThePersonAreTheirs() throws {
+        let items: [ConversationItem] = try decode("""
+        [{"id":"alert","ordinal":1,"createdAt":"now","kind":{"type":"notice","noticeKind":"wake_alert",
+          "text":"Overlord inbox alert. Check your Overlord inbox."}},
+         {"id":"mine","ordinal":2,"createdAt":"now","kind":{"type":"message","role":"user","status":"observed",
+          "text":"Overlord inbox alert. Check your Overlord inbox."}}]
+        """)
+        let state: ConversationState = try decode(
+            #"{"phase":"idle","sendMessage":{"enabled":true},"resolveRequest":{"enabled":false}}"#
+        )
+        let turns = LatchChatAdapter(store: try store(items, state: state), host: LatchChatHost(appName: "Example")).snapshot.turns
+        XCTAssertEqual(turns.map { $0.prompt?.id }, [nil, "mine"])
+        XCTAssertEqual(turns.first?.entries, [.event(ChatAgentEvent(
+            id: "alert",
+            content: .notice(ChatAgentNotice(
+                kind: .information, label: "Wake Alert", text: "Overlord inbox alert. Check your Overlord inbox."
+            ))
+        ))])
+    }
+
     func testActivitiesAreFlattenedAndNestWithAnUnknownSibling() throws {
         let items: [ConversationItem] = try decode("""
         [{"id":"agent","ordinal":1,"createdAt":"now","kind":{"type":"subagent","subagentId":"a",

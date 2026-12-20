@@ -7,21 +7,35 @@ The list is compiled into `latch`; a new line takes effect in the next build.
 Other versions keep the direct connection, and `latch doctor` warns
 `codex_queue_unqualified` for the `codex` on `PATH` and for running sessions.
 
-## Run the check by hand
+## Run the check
 
-You need a signed-in Codex, Python 3, and a Latch build.
+```sh
+just qualify codex 0.180.0
+```
+
+This is the normal way. It gets the release, builds Latch, runs the cases below
+and the launch settings check without an account, and prepares the change that
+lists the version. [AGENT_QUALIFICATION.md](AGENT_QUALIFICATION.md) explains the
+result and what to do with it.
+
+To run only the cases against a Codex binary:
 
 ```sh
 cargo build -p latch -p latchd
-scripts/qualify-codex-queue.py /path/to/codex --report report.json
+scripts/qualify-codex-queue.py /path/to/codex --stand-in --report report.json
 ```
 
-It takes a few minutes and makes real model requests on your account. Every
-scenario uses its own Latch home, Codex home and empty directory. It copies
-`auth.json` from your `CODEX_HOME` (or passes `OPENAI_API_KEY` through) and
-deletes the copy afterwards. A sign-in kept only in the system keychain is not
-copied. Exit status is 0 for pass, 1 for fail and 2 if Codex could not complete
-a first turn, which says nothing about the queue.
+`--stand-in` replaces the model with a local server that follows the typed
+instructions, gives Codex an empty home folder and refuses outside connections.
+Without it the check needs a signed-in Codex and makes real model requests on
+your account: it copies `auth.json` from your `CODEX_HOME` (or passes
+`OPENAI_API_KEY` through) and deletes the copy afterwards. A sign-in kept only in
+the system keychain is not copied.
+
+Every scenario uses its own Latch home, Codex home and empty directory. Exit
+status is 0 for pass, 1 for fail and 2 if a signed-in Codex could not complete a
+first turn, which says nothing about the queue. With `--stand-in` that counts as
+a failure. `--evidence <folder>` writes the event order of each scenario.
 
 While it runs, the candidate reports an already listed version to Latch through
 a wrapper in the scratch directory. Latch itself has no override.
@@ -39,8 +53,8 @@ a wrapper in the scratch directory. Latch itself has no override.
 | `owner_loss` | Stopping the session refuses the held message and keeps its text. |
 | `unqualified_control` | An unlisted version offers no queue and `latch doctor` says so. |
 
-A failure can also mean the model did not run the requested command. Read the
-detail, and use `--keep` to inspect the journals before judging the version.
+With a real model, a failure can also mean it did not run the requested command.
+Read the detail, and use `--keep` to inspect the journals before judging the version.
 `--self-test` feeds wrong event orders to the judgements and needs no Codex; CI
 runs it.
 
@@ -60,19 +74,23 @@ completion. Queue needs the acknowledged fresh turn and its matching user
 item. Compare each delivered journal receipt with the actual source item ID.
 An echo alone cannot replace a lost acknowledgement or authorize a retry.
 
-## Check launch settings on a qualified release
+## Check launch settings
 
 ```sh
-scripts/qualify-codex-queue.py /path/to/codex --launch-config gpt-6.1-sol
+scripts/qualify-codex-queue.py /path/to/codex --stand-in --launch-config gpt-6.1-sol
 ```
 
-Choose a model available to your account that supports low effort. This
-separate check uses one real turn and the actual version. It reads developer
+`just qualify codex` includes this check. Without `--stand-in` it needs a listed
+version, and a model available to your account that supports low effort. It uses
+one turn. It reads developer
 messages and the first turn context from the isolated rollout, checks the
 terminal and server stderr for deprecation warnings, and tries an invalid
 nested override. It does not generate a queue qualification report.
 
-## Automatic check for new releases
+## Optional background check with a real sign-in
+
+The scheduled routine in [AGENT_QUALIFICATION.md](AGENT_QUALIFICATION.md) does
+not need this job. Use one or the other.
 
 `scripts/watch-codex-releases.py` runs on a maintainer's Mac under launchd. It
 uses that Mac's existing Codex and `gh` sign-ins, so it needs no new secret,

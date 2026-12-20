@@ -430,6 +430,8 @@ mod tests {
         );
         let client = reqwest::Client::builder()
             .no_proxy()
+            // The final assertion needs a fresh connection to a closed listener.
+            .pool_max_idle_per_host(0)
             .default_headers(headers)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_millis(100))
@@ -460,6 +462,7 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
         assert!(matches!(
             send(client, &format!("{base}/draft"), "fixture").await,
             Err(Failure::ProviderError)

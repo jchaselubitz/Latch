@@ -1,0 +1,32 @@
+{
+  "name": "claude-code-trust-prompt-this-folder",
+  "description": "Claude Code startup in an untrusted directory: the 'Trust this folder?' dialog, first seen in 2.1.353.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 934,
+    "agent_version": "2.1.353"
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.353",
+    "synthetic": false,
+    "rule": "claude.workspace_trust",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.workspace_trust",
+      "rule_version": 3,
+      "category": "needs_input",
+      "kind": "workspace_trust"
+    },
+    "signature": true,
+    "version_note": "Captured on macOS from Claude Code 2.1.353 against the recorder's stand-in API."
+  }
+}

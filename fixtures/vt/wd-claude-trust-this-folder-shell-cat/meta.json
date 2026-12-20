@@ -1,0 +1,24 @@
+{
+  "name": "wd-claude-trust-this-folder-shell-cat",
+  "description": "The 2.1.353 trust dialog printed by cat in a shell, prompt below it.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 596
+  },
+  "watchdog": {
+    "agent": null,
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Wording and layout from the captured claude-code-trust-prompt-this-folder case (2.1.353).",
+    "rule": "claude.workspace_trust",
+    "variant": "shell-cat",
+    "expect": null,
+    "signature": false
+  }
+}

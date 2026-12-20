@@ -3,6 +3,7 @@
 use super::*;
 use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::SocketAddr;
 
 fn forward(mut client: UnixStream, upstream: &Path) -> Result<()> {
     // Darwin accepts sockets with the listener's nonblocking flag. The
@@ -24,6 +25,10 @@ fn forward(mut client: UnixStream, upstream: &Path) -> Result<()> {
 
 /// Run one private channel host until its server exits or the group stops.
 pub fn run(program: &str, path: &Path) -> Result<()> {
+    // Codex can shorten its upstream socket with a symlink. The client
+    // connects directly to the relay address, which must fit as supplied.
+    let address = SocketAddr::from_pathname(path)
+        .context("Invalid Codex host socket address. Use a shorter absolute socket path.")?;
     let dir = fs::symlink_metadata(path.parent().context("missing socket directory")?)?;
     anyhow::ensure!(
         dir.is_dir() && dir.uid() == unsafe { libc::geteuid() } && dir.mode() & 0o077 == 0,
@@ -51,7 +56,7 @@ pub fn run(program: &str, path: &Path) -> Result<()> {
         );
         thread::sleep(CHILD_POLL_INTERVAL);
     }
-    let listener = UnixListener::bind(path)?;
+    let listener = UnixListener::bind_addr(&address)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     while server.0.try_wait()?.is_none() {
@@ -74,9 +79,24 @@ mod tests {
     use super::*;
     use std::io::Read;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_rejects_an_overlong_relay_address_before_launching_codex() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x".repeat(104)).join("relay.sock");
+        fs::create_dir(path.parent().unwrap()).unwrap();
+
+        let error = run("unused-codex", &path).unwrap_err();
+        assert!(error.to_string().contains("shorter absolute socket path"));
+    }
+
     #[test]
     fn idle_client_can_exchange_one_answer_and_disconnect() {
-        let dir = tempfile::tempdir().unwrap();
+        // The socket needs a short address even when TMPDIR is a long path.
+        let dir = tempfile::Builder::new()
+            .prefix("latch-codex-host-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let path = dir.path().join("upstream");
         let listener = UnixListener::bind(&path).unwrap();
         let (mut client, stream) = UnixStream::pair().unwrap();

@@ -663,6 +663,75 @@ async fn interact_device_sends_and_receives_a_correlated_result() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_wake_alert_reaches_clients_as_a_notice_and_a_phones_claim_does_not() {
+    const ALERT: &str = "Overlord inbox alert. Check your Overlord inbox.";
+    let harness = harness(true).await;
+    let row = |id: &str| {
+        ConnectorMutation::Upsert(ObservedItem {
+            parent_subagent_id: None,
+            id: ConversationItemId::native(id),
+            created_at: crate::time::rfc3339(crate::util::unix_millis()),
+            kind: ConversationItemKind::Message {
+                role: MessageRole::User,
+                text: ALERT.into(),
+                status: MessageStatus::Observed,
+            },
+        })
+    };
+    tokio::task::spawn_blocking(move || {
+        let mut mac = Client::open(&harness, "", "control");
+        let epoch = mac.next()["operationEpoch"].as_str().unwrap().to_owned();
+        let send = |client: &mut Client, operation: &str| {
+            client.send(json!({
+                "type": "send_message",
+                "operationEpoch": epoch,
+                "operationId": operation,
+                "text": ALERT,
+                "origin": "wake_alert",
+            }));
+            assert_eq!(client.next_of("operation_result")["status"], "accepted");
+        };
+        let mut phone = Client::open_as(&harness, "", "interact", Some("phone"));
+        phone.next();
+        send(&mut phone, "from-phone");
+        harness.script.lock().unwrap().push_back(row("typed"));
+        let typed = &phone.next_of("items_upserted")["items"][0];
+        assert_eq!(typed["kind"]["type"], "message");
+        assert_eq!(typed["kind"]["role"], "user");
+        // Older than any receipt, so the text decides: the wire has no third
+        // role, and a client that predates alerts already draws a notice.
+        harness
+            .script
+            .lock()
+            .unwrap()
+            .push_back(ConnectorMutation::Upsert(ObservedItem {
+                created_at: "2026-08-20T00:00:00Z".into(),
+                ..match row("alert") {
+                    ConnectorMutation::Upsert(item) => item,
+                    _ => unreachable!(),
+                }
+            }));
+        let expected = json!({"type": "notice", "noticeKind": "wake_alert", "text": ALERT});
+        for client in [&mut phone, &mut mac] {
+            let item = loop {
+                let item = client.next_of("items_upserted")["items"][0].clone();
+                if item["id"] == "alert" {
+                    break item;
+                }
+            };
+            assert_eq!(item["kind"], expected);
+            assert!(item.get("queueDelivery").is_none());
+        }
+        let mut reopened = Client::open(&harness, "", "observe");
+        let items = reopened.next()["items"].clone();
+        assert_eq!(items[0]["kind"]["role"], "user");
+        assert_eq!(items[1]["kind"], expected);
+    })
+    .await
+    .expect("client");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unavailable_connector_refuses_an_authorized_send() {
     let harness = harness(false).await;
     tokio::task::spawn_blocking(move || {

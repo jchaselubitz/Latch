@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 
 use super::contract::{
     CancelTurnRequester, ConversationClientMessage, ConversationServerMessage,
-    OperationResultStatus,
+    OperationResultStatus, SendMessageOrigin,
 };
 use super::routes::Grant;
 use crate::conversation::{
@@ -450,6 +450,7 @@ async fn handle(
             operation_epoch,
             operation_id,
             text,
+            origin,
         } => {
             if text.is_empty() || text.len() > MAX_TEXT || operation_id.len() > MAX_ID {
                 return send(
@@ -459,6 +460,12 @@ async fn handle(
                 .await
                 .is_ok();
             }
+            // The Hub decides whether this client may claim an origin. The key
+            // is absent without one, so a repeated id still matches its digest.
+            let mut payload = serde_json::json!({ "text": text });
+            if let Some(SendMessageOrigin::WakeAlert) = origin {
+                payload["origin"] = crate::conversation::WAKE_ALERT.into();
+            }
             dispatch(
                 hub,
                 id,
@@ -467,7 +474,7 @@ async fn handle(
                 operation_id,
                 ConnectorAction {
                     id: ACTION_SEND_MESSAGE.to_owned(),
-                    payload: serde_json::json!({ "text": text }),
+                    payload,
                 },
                 results,
             );

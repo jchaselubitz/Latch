@@ -54,7 +54,7 @@ pub(super) static RULES: [&RuleMeta; 8] = [
 
 static WORKSPACE_TRUST: RuleMeta = RuleMeta {
     id: "claude.workspace_trust",
-    version: 2,
+    version: 3,
     agent: Agent::ClaudeCode,
     purpose: RulePurpose::Blocker {
         category: AttentionCategory::NeedsInput,
@@ -66,11 +66,12 @@ static WORKSPACE_TRUST: RuleMeta = RuleMeta {
                options with the ❯ pointer on one, option 1 \"Yes, I trust…\", option 2 \"No…\", \
                or (2.1.346 and later) exactly two adjacent unnumbered, aligned options \"No, exit\" \
                and \"Yes, I trust…\" in either order with the ❯ pointer on one, under an \
-               \"Accessing workspace:\" heading in the same dialog.",
+               \"Accessing workspace:\" or (@3, 2.1.353) \"Trust this folder?\" heading in the same \
+               dialog.",
     languages: EN,
     known_gaps: &[
         "Older trust dialogs (\"Do you trust the files in this folder?\" with \"Yes, proceed\") are not matched.",
-        "The first captured fixture did not record the Claude Code version; the unnumbered dialog is captured from 2.1.346.",
+        "The first captured fixture did not record the Claude Code version; the unnumbered dialog is captured from 2.1.346 and 2.1.353.",
     ],
 };
 
@@ -293,7 +294,8 @@ fn workspace_trust(screen: &Screen<'_>) -> Option<Finding> {
 
 /// The 2.1.346 dialog: `❯ No, exit` above `  Yes, I trust this folder` (or
 /// the other way round), no numbers, a lowercase "enter to confirm" footer,
-/// and an "Accessing workspace:" heading inside the dialog's top rule.
+/// and a heading inside the dialog's top rule: "Accessing workspace:", or
+/// "Trust this folder?" in 2.1.353.
 fn unnumbered_workspace_trust(screen: &Screen<'_>) -> Option<Finding> {
     let rows = screen.rows();
     let footer = screen.last_content()?;
@@ -314,8 +316,10 @@ fn unnumbered_workspace_trust(screen: &Screen<'_>) -> Option<Finding> {
         && starts_with_ignore_case(labels[1], "No"))
         || (starts_with_ignore_case(labels[0], "No")
             && starts_with_ignore_case(labels[1], "Yes, I trust"));
-    let headed = rows_above(rows, first, 12)
-        .any(|(_, row)| starts_with_ignore_case(row.trim(), "Accessing workspace:"));
+    let headed = rows_above(rows, first, 12).any(|(_, row)| {
+        starts_with_ignore_case(row.trim(), "Accessing workspace:")
+            || row.trim().eq_ignore_ascii_case("Trust this folder?")
+    });
     (aligned && one_pointer && yes_and_no && headed)
         .then(|| WORKSPACE_TRUST.finding(AttentionKind::WorkspaceTrust, first..footer + 1, None))
 }

@@ -1,8 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
 use super::*;
+
+/// Far more than a person types; a bound only so the cache stays bounded.
+const MAX_PERSONAL_ALERT_ROWS: usize = 256;
 
 enum Seed {
     Upserted(Ordinal),
@@ -65,6 +68,9 @@ pub struct ConversationSnapshot {
     pub items: Vec<ConversationItem>,
     pub state: ConversationState,
     pub has_more_before: bool,
+    /// Source rows that read exactly like a wake alert but are a person's own.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub personal_alert_rows: BTreeSet<ConversationItemId>,
 }
 
 /// Pure in-memory reducer; Hub lifecycle and persistence are deliberately absent.
@@ -78,6 +84,8 @@ pub struct Projection {
     next_ordinal: Ordinal,
     state: ConversationState,
     pending_ordinal: Option<Ordinal>,
+    /// Outlives a rebuild and the receipts that settled each row.
+    personal_alert_rows: BTreeSet<ConversationItemId>,
 }
 
 impl Projection {
@@ -90,6 +98,7 @@ impl Projection {
             ids: BTreeMap::new(),
             next_ordinal: Ordinal::first(),
             pending_ordinal: None,
+            personal_alert_rows: BTreeSet::new(),
             state,
         }
     }
@@ -217,7 +226,25 @@ impl Projection {
             Seed::Reset => MutationEffect::Reset(self.state.clone()),
         }
     }
+    pub(super) fn is_personal_alert_row(&self, id: &ConversationItemId) -> bool {
+        self.personal_alert_rows.contains(id)
+    }
+    pub(super) fn note_personal_alert_row(&mut self, id: ConversationItemId) {
+        if self.personal_alert_rows.len() < MAX_PERSONAL_ALERT_ROWS {
+            self.personal_alert_rows.insert(id);
+        }
+    }
     fn upsert(&mut self, observed: ObservedItem) -> Ordinal {
+        if let ConversationItemKind::Message {
+            role: MessageRole::User,
+            text,
+            status: MessageStatus::Observed,
+        } = &observed.kind
+        {
+            if observed.parent_subagent_id.is_none() && super::wake::is_alert_text(text) {
+                self.note_personal_alert_row(observed.id.clone());
+            }
+        }
         let ordinal = match self.ids.get(&observed.id).copied() {
             Some(ordinal) => ordinal,
             None => {
@@ -302,6 +329,7 @@ impl Projection {
             items,
             state: self.state.clone(),
             has_more_before,
+            personal_alert_rows: self.personal_alert_rows.clone(),
         }
     }
     /// Restores the compact, Hub-owned cache representation.  Cache loading is
@@ -329,6 +357,7 @@ impl Projection {
             next_ordinal: next,
             state: snapshot.state,
             pending_ordinal: None,
+            personal_alert_rows: snapshot.personal_alert_rows,
         };
         projection.derive_pending_request();
         projection

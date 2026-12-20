@@ -281,11 +281,17 @@ pub fn list_devices(home: &LatchHome) -> anyhow::Result<Vec<DeviceSummary>> {
 
 /// Recheck the stored authority for a scoped read at the loopback gateway.
 pub(crate) fn control_grant_revision(home: &LatchHome, device_id: &str) -> Option<u64> {
+    grant_revision(home, device_id, DevicePermission::Control)
+}
+
+pub(crate) fn grant_revision(
+    home: &LatchHome,
+    device_id: &str,
+    required: DevicePermission,
+) -> Option<u64> {
     ensure_enabled(&Paths::new(home)).ok()?;
     list_devices(home).ok()?.into_iter().find_map(|device| {
-        (device.device_id == device_id
-            && !device.revoked
-            && device.permission == DevicePermission::Control)
+        (device.device_id == device_id && !device.revoked && device.permission.permits(required))
             .then_some(device.grant_revision)
     })
 }

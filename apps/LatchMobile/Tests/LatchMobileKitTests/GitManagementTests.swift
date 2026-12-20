@@ -704,6 +704,26 @@ final class GitManagementTests: XCTestCase {
         throw ScopedGitReadError.transportUnavailable
     }
 
+    func testConversationSavedPreviewUsesSavedNoticeID() async throws {
+        let model = makeMacModel(authenticator: StubDeviceOwnerAuthenticator())
+        await model.connectPairedDevice(PairedDeviceRecord.test(permission: .observe))
+        let gateway = try XCTUnwrap(model.gateway)
+        let id = "derived-" + String(repeating: "a", count: 64)
+        let item = ConversationItem(
+            id: id, ordinal: 1, createdAt: "now",
+            kind: .notice(noticeKind: "historicalCommandOutput", text: "Saved command output")
+        )
+        XCTAssertEqual(ConversationSavedPreview.label(for: item), "Saved command output")
+        let route = "/v2/sessions/ses_fixture/conversation/preview"
+        StubProtocol.stub(path: route, body: #"{"kind":"commandOutput","text":"hello","truncated":true}"#)
+        let output = try await gateway.conversationSavedPreview(sessionID: "ses_fixture", itemID: id)
+        XCTAssertEqual(output, .commandOutput(text: "hello", truncated: true))
+        XCTAssertTrue(StubProtocol.requestQueries.last?.1?.contains("itemId=" + id) == true)
+        StubProtocol.stub(path: route, body: #"{"kind":"inlinePng","base64":"iVBORw0KGgo="}"#)
+        let image = try await gateway.conversationSavedPreview(sessionID: "ses_fixture", itemID: id)
+        XCTAssertEqual(image, .inlinePNG(Data([137, 80, 78, 71, 13, 10, 26, 10])))
+    }
+
     func testSharedFilesNegotiationPreviewOutcomesAndStaleCursor() async throws {
         let authenticator = StubDeviceOwnerAuthenticator()
         let model = makeMacModel(authenticator: authenticator)

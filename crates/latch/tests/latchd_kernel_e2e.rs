@@ -829,6 +829,10 @@ fn chat_drains_saved_backlog_while_the_real_terminal_is_idle() {
     use latch::session::{meta, paths};
 
     with_kernel("chat-idle-backlog", |h| {
+        // This case needs a cold Hub. A background watchdog can start reading
+        // the saved transcript before the first Chat subscription.
+        fs::create_dir_all(&h.home).unwrap();
+        fs::write(h.home.join("config.toml"), "attention.watchdog = \"off\"\n").unwrap();
         let id = h.create(
             "stty -echo; printf 'READY\n'; while read line; do printf '%s\n' \"$line\"; done",
         );

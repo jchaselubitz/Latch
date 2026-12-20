@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latch.cooperativ.dev/schemas/remote-access/v2/conversation-preview.schema.json",
+  "title": "Codex conversation preview",
+  "description": "Successful GET /v2/sessions/{id}/conversation/preview?itemId= with an active paired conversation grant. itemId is a Latch-derived historical notice ID in that session. Responses are no-store. Only saved inline PNGs and bounded redacted command output are eligible. Current filesystem reads use the separate Files contract.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["kind", "text", "truncated"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "commandOutput"},
+        "text": {"type": "string", "maxLength": 4096, "description": "At most 4096 UTF-8 bytes."},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    {
+      "type": "object",
+      "required": ["kind", "base64"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "inlinePng"},
+        "base64": {"type": "string", "maxLength": 491520, "contentEncoding": "base64", "contentMediaType": "image/png"}
+      }
+    }
+  ]
+}

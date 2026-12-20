@@ -1,5 +1,5 @@
 //! Generated from `schemas/remote-access/v2/*.schema.json`; do not edit by hand.
-//! Canonical schema set SHA-256: d7e4b51287f89ee95430291eac44b28d032aac6459db25d897b3bec4d52c6917
+//! Canonical schema set SHA-256: 9fe2cc0a56460a9f7104462308005bb1ef5f0cb4bc355a5ba206639d7a6fae94
 
 use serde::{Deserialize, Serialize};
 
@@ -1188,6 +1188,13 @@ pub enum ConversationServerMessage {
     },
 }
 
+/// What a client on the Mac sends a prompt as, when it is not a person's message.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMessageOrigin {
+    WakeAlert,
+}
+
 /// Who a client on the Mac stops a turn for, when that is not itself.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1210,6 +1217,8 @@ pub enum ConversationClientMessage {
         #[serde(rename = "operationId")]
         operation_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<SendMessageOrigin>,
     },
     SteerMessage {
         #[serde(rename = "operationEpoch")]

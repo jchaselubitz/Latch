@@ -45,6 +45,7 @@ pub(super) fn launch(program: &str, path: &Path, relay: &mut Relay) -> Option<Pr
     // have been verified. Other pairs keep their existing direct connection.
     let version = codex_version(program)?;
     relay.replay = version == "codex-cli 0.179.0";
+    relay.historical_previews = preview::qualified_version(&version);
     if !qualified_version(&version) {
         let marker = relay
             .home

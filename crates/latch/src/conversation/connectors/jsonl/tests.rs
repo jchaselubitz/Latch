@@ -473,6 +473,7 @@ fn wire_item(item: &super::super::super::ConversationItem) -> Value {
                 "role": match role {
                     MessageRole::User => "user",
                     MessageRole::Assistant => "assistant",
+                    MessageRole::Wake => unreachable!("only the Hub labels wake alerts"),
                 },
                 "text": text,
                 "status": wire_status_message(status),

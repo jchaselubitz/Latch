@@ -5,6 +5,7 @@ use crate::conversation::{
     ActivityStep, ConversationActivity as Activity, SessionUsage, TurnOutcome,
 };
 use crate::observer::codex::queue::{self, OwnerStatus};
+use crate::observer::codex::transcript::{is_image, is_user_message};
 
 const EPOCH: &str = "1970-01-01T00:00:00Z";
 const MAX_DIFF_FILES: usize = 16;
@@ -115,19 +116,22 @@ impl JsonlConnector {
                 self.settle_request(id, Some(source), data["decision"].as_str())
             }
             Some("item/started" | "item/completed") => {
-                let item = &record["params"]["item"];
-                self.codex_item(
-                    item,
-                    record["method"] == "item/completed",
-                    at,
-                    parent,
-                    ordinal,
-                )
+                let params = &record["params"];
+                let completed = record["method"] == "item/completed";
+                let mut items = self.codex_item(&params["item"], completed, at, parent, ordinal);
+                if completed && parent.is_none() {
+                    items.extend(self.codex_preview_rows(params, at));
+                }
+                items
             }
             Some(method) => self.codex_event(method, &record["params"], at, parent, ordinal, true),
             None => match record["type"].as_str() {
                 Some("event_msg") if payload["type"] == "item_completed" => {
-                    self.codex_item(&payload["item"], true, at, parent, ordinal)
+                    let mut items = self.codex_item(&payload["item"], true, at, parent, ordinal);
+                    if parent.is_none() {
+                        items.extend(self.codex_preview_rows(payload, at));
+                    }
+                    items
                 }
                 Some("event_msg") => self.codex_event(
                     payload["type"].as_str().unwrap_or_default(),
@@ -169,9 +173,34 @@ impl JsonlConnector {
         items
     }
 
+    fn codex_preview_rows(&self, params: &Value, at: &str) -> Vec<ConnectorMutation> {
+        let turn = field(params, "turnId", "turn_id").and_then(Value::as_str);
+        if self.hosted_codex_turn(params, true, turn).is_none() {
+            return vec![];
+        }
+        crate::observer::codex::preview::register(
+            &self.home.session(&self.session),
+            self.session.as_str(),
+            params,
+        )
+        .into_iter()
+        .map(|(id, kind, text)| {
+            activity(
+                id.as_str().to_owned(),
+                at,
+                None,
+                Activity::Notice {
+                    notice_kind: kind.to_owned(),
+                    text,
+                },
+            )
+        })
+        .collect()
+    }
+
     fn hosted_codex_turn(&self, data: &Value, live: bool, turn_id: Option<&str>) -> Option<String> {
         let turn_id = turn_id.filter(|id| !id.is_empty() && id.len() <= 256)?;
-        let thread_id = data["threadId"].as_str()?;
+        let thread_id = field(data, "threadId", "thread_id")?.as_str()?;
         if !live || self.agent_session_id.as_deref() != Some(thread_id) {
             return None;
         }
@@ -411,21 +440,30 @@ impl JsonlConnector {
             "imageGeneration" | "ImageGeneration" => "generate_image".to_owned(),
             _ if !completed => return Vec::new(),
             "userMessage" | "UserMessage" | "agentMessage" | "AgentMessage" => {
-                let text = item["text"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                let mut text = item["text"].as_str().map(str::to_owned).unwrap_or_else(|| {
                     joined_text(&item["content"], |part| {
                         matches!(part["type"].as_str(), Some("text" | "Text"))
                             .then(|| part["text"].as_str())
                             .flatten()
                     })
                 });
-                if text.is_empty() {
-                    return Vec::new();
-                }
-                let role = if matches!(kind, "userMessage" | "UserMessage") {
+                let role = if is_user_message(kind) {
+                    let images = item["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|part| part["type"].as_str().is_some_and(is_image))
+                        .take(super::claude::MAX_PROMPT_FILES)
+                        .map(|_| "image".to_owned())
+                        .collect::<Vec<_>>();
+                    super::claude::append_attachments(&mut text, &images);
                     MessageRole::User
                 } else {
                     MessageRole::Assistant
                 };
+                if text.is_empty() {
+                    return Vec::new();
+                }
                 return vec![observed(
                     id,
                     at,
@@ -872,14 +910,24 @@ fn metadata_rows(
                     .unwrap_or("tool")
                     .to_owned()
             };
-            let card = match data["card"].as_str() {
-                Some(
-                    c @ ("page" | "drive" | "siteSchedule" | "site" | "browserTool"
-                    | "environmentReview" | "createdTask" | "automationView"
-                    | "automationDelete" | "environmentSetup"),
-                ) => c,
-                _ => "",
-            };
+            let card = data["card"]
+                .as_str()
+                .filter(|card| {
+                    matches!(
+                        *card,
+                        "page"
+                            | "drive"
+                            | "siteSchedule"
+                            | "site"
+                            | "browserTool"
+                            | "environmentReview"
+                            | "createdTask"
+                            | "automationView"
+                            | "automationDelete"
+                            | "environmentSetup"
+                    )
+                })
+                .unwrap_or_default();
             if kind == "toolCard" {
                 if card.is_empty() {
                     return vec![];

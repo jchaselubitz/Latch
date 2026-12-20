@@ -208,8 +208,165 @@ mod tests {
             rollout: None,
             rollout_offset: 0,
             rollout_prefix_done: true,
+            historical_previews: false,
             replay: true,
             completed: Default::default(),
+        }
+    }
+
+    #[test]
+    fn multi_agent_activity_discovers_child_for_live_and_rollout_recovery() {
+        for live in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut observer = relay(dir.path());
+            if live {
+                let subscribed = ["root".to_owned()].into_iter().collect();
+                observer.notification(
+                    json!({"method":"item/completed","params":{"threadId":"root","turnId":"parent-turn",
+                        "item":{"id":"spawn","type":"subAgentActivity","kind":"started","agentThreadId":"child"}}}),
+                    &subscribed,
+                ).unwrap();
+            } else {
+                let parent = dir.path().join("parent.jsonl");
+                std::fs::write(&parent, concat!(
+                    r#"{"type":"event_msg","payload":{"type":"item_completed","thread_id":"root","turn_id":"parent-turn","item":{"id":"spawn","type":"SubAgentActivity","kind":"started","agent_thread_id":"child"}}}"#,
+                    "\n",
+                    r#"{"type":"event_msg","payload":{"type":"item_completed","thread_id":"root","turn_id":"parent-turn","item":{"id":"done","type":"SubAgentActivity","kind":"completed","agent_thread_id":"child"}}}"#,
+                    "\n",
+                )).unwrap();
+                observer.rollout = Some(parent);
+                observer.catch_up_rollout().unwrap();
+            }
+            assert_eq!(observer.children["child"].parent, "root");
+            let child = dir.path().join("child.jsonl");
+            std::fs::write(&child, concat!(
+                r#"{"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"child-turn","item":{"type":"CommandExecution","id":"child-command"}}}"#,
+                "\n",
+            )).unwrap();
+            let metadata = json!({"path":child,"parentThreadId":"root"});
+            observer.bootstrap_child(&metadata, "child").unwrap();
+            observer.bootstrap_child(&metadata, "child").unwrap();
+            let journal = std::fs::read_to_string(observer.journal_path).unwrap();
+            assert_eq!(journal.matches("child-command").count(), 1);
+            assert!(journal.contains(r#""latchParentSubagentId":"child""#));
+            assert!(!journal.contains("thread/started"));
+        }
+    }
+
+    #[test]
+    fn oversized_codex_rows_survive_relay_history_and_live_admission() {
+        use super::super::{transcript::MAX_CODEX_ROW_BYTES, EarlyItems};
+        use crate::conversation::{MessageRole, ToolStatus};
+        use std::collections::HashSet;
+
+        for live in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut observer = relay(dir.path());
+            let row = |item: Value| {
+                if live {
+                    json!({"method":"item/completed","params":{"threadId":"root","turnId":"t","item":item}})
+                } else {
+                    json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"root",
+                        "turn_id":"t","item":item}})
+                }
+            };
+            let prompt = row(json!({"type":if live {"userMessage"} else {"UserMessage"},
+                "id":"prompt","content":[{"type":"image","url":"PRIVATE_IMAGE".repeat(220_000)},
+                {"type":"text","text":"describe"}]}));
+            let output = format!(
+                "TOKEN=discard-secret beginning {}{}",
+                "ok ".repeat(512),
+                "RAW_OUTPUT\n".repeat(250_000),
+            );
+            let mut item = json!({"type":if live {"commandExecution"} else {"CommandExecution"},
+                "id":"command","command":"echo hello","exitCode":0});
+            item[if live {
+                "aggregatedOutput"
+            } else {
+                "aggregated_output"
+            }] = json!(output);
+            let command = row(item);
+            let next = row(json!({"type":"agentMessage","id":"next","text":"following"}));
+            let input_bytes = [&prompt, &command, &next]
+                .iter()
+                .map(|row| row.to_string().len() + 1)
+                .sum::<usize>();
+
+            if live {
+                let mut early = EarlyItems::default();
+                early.push(prompt).unwrap();
+                early.push(command).unwrap();
+                assert!(early.bytes < 8 * 1024);
+                let subscribed = HashSet::from(["root".to_owned()]);
+                early.flush(&mut observer, "root", &subscribed).unwrap();
+                observer.notification(next, &subscribed).unwrap();
+            } else {
+                let path = dir.path().join("rollout.jsonl");
+                let mut file = File::create(&path).unwrap();
+                let prompt = prompt.to_string();
+                let split = prompt.len() - 7;
+                file.write_all(&prompt.as_bytes()[..split]).unwrap();
+                let mut offset = 0;
+                observer.read_rollout(&path, &mut offset, None).unwrap();
+                assert_eq!(offset, 0);
+                assert_eq!(observer.journal_path.metadata().unwrap().len(), 0);
+                writeln!(file, "{}", &prompt[split..]).unwrap();
+                writeln!(file, "{command}").unwrap();
+                let chunk = [b'X'; 8192];
+                for _ in 0..MAX_CODEX_ROW_BYTES / chunk.len() {
+                    file.write_all(&chunk).unwrap();
+                }
+                writeln!(file, "{prompt}\n{prompt}malformed\n{next}").unwrap();
+                observer.read_rollout(&path, &mut offset, None).unwrap();
+                assert_eq!(offset, file.metadata().unwrap().len());
+                observer.read_rollout(&path, &mut offset, None).unwrap();
+            }
+
+            let journal = std::fs::read_to_string(&observer.journal_path).unwrap();
+            assert_eq!(journal.lines().count(), 3);
+            assert!(journal.len() < 8 * 1024);
+            assert!(!journal.contains("PRIVATE_IMAGE"));
+            assert!(!journal.contains("RAW_OUTPUT"));
+            if live {
+                assert!(journal.contains("beginning"));
+            } else {
+                assert!(!journal.contains("discard-secret"));
+            }
+            eprintln!(
+                "live={live}: {input_bytes} supported input bytes to {} journal bytes",
+                journal.len()
+            );
+            let mut connector = JsonlConnector::fixture("codex", observer.journal_path);
+            let batch = connector
+                .poll(PollBudget {
+                    max_records: 10,
+                    max_bytes: crate::conversation::MAX_CONVERSATION_BATCH_BYTES,
+                    deadline: Duration::from_secs(1),
+                })
+                .unwrap();
+            let items = batch
+                .mutations
+                .iter()
+                .filter_map(|change| match change {
+                    ConnectorMutation::Upsert(item) => Some(item),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                items
+                    .iter()
+                    .map(|item| item.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["prompt", "command", "next"]
+            );
+            assert!(
+                matches!(&items[0].kind, ConversationItemKind::Message {role: MessageRole::User, text, ..}
+                if text == "describe\n\nAttached file: image")
+            );
+            assert!(
+                matches!(&items[1].kind, ConversationItemKind::Tool {status: ToolStatus::Succeeded, summary, ..}
+                if !summary.contains("discard-secret") && summary.contains("echo hello"))
+            );
         }
     }
 
@@ -295,7 +452,7 @@ mod tests {
             early.push(start("child", "done", "child")).unwrap();
             observer.catch_up_rollout().unwrap();
             observer.rollout_prefix_done = true;
-            observer.children.insert("child".into(), "root".into());
+            observer.remember_child("root", "child", false);
             let subscribed = ["root".to_owned(), "child".to_owned()]
                 .into_iter()
                 .collect();

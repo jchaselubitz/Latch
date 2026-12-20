@@ -70,6 +70,7 @@ pub(crate) enum RouteId {
     StopSession,
     Terminal,
     Conversation,
+    ConversationPreview,
     Attachments,
     AgentModels,
     NotificationKey,
@@ -264,6 +265,13 @@ pub(crate) const ROUTES: &[RouteSpec] = &[
     RouteSpec {
         id: RouteId::Conversation,
         pattern: "/v2/sessions/{id}/conversation",
+        method: "GET",
+        required_grant: Grant::Observe,
+        streamed_body_limit: None,
+    },
+    RouteSpec {
+        id: RouteId::ConversationPreview,
+        pattern: "/v2/sessions/{id}/conversation/preview",
         method: "GET",
         required_grant: Grant::Observe,
         streamed_body_limit: None,
@@ -618,6 +626,7 @@ mod tests {
                 Grant::Control,
             ),
             ("/v2/sessions/ses_1/conversation", Grant::Observe),
+            ("/v2/sessions/ses_1/conversation/preview", Grant::Observe),
             ("/v2/agents/claude/models", Grant::Control),
         ];
         let notification_key = ROUTES

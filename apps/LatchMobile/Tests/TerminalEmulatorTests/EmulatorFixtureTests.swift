@@ -20,7 +20,7 @@ import SwiftTerm
 final class EmulatorFixtureTests: XCTestCase {
     func testEveryFixtureReplaysCorrectly() throws {
         let fixtures = try Self.fixtureNames()
-        XCTAssertEqual(fixtures.count, 26, "the recorded suite is twenty-six cases")
+        XCTAssertEqual(fixtures.count, 27, "the recorded suite is twenty-seven cases")
 
         for name in fixtures {
             try replay(named: name)

@@ -636,10 +636,15 @@ pub(crate) fn preview(
     path: &str,
 ) -> Result<SharedFilePreview, Error> {
     let grant = grant(home, device, root_id)?;
-    let resolved;
-    let path = if let Some(id) = path.strip_prefix("codex:ses_") {
-        resolved = crate::observer::codex::metadata::resolve(home, &format!("ses_{id}"))
-            .ok_or(Error::EntryUnavailable)?;
+    let reference = path
+        .strip_prefix("codex:")
+        .filter(|id| id.starts_with("ses_"));
+    let resolved = reference
+        .map(|id| {
+            crate::observer::codex::metadata::resolve(home, id).ok_or(Error::EntryUnavailable)
+        })
+        .transpose()?;
+    let path = if let Some(resolved) = resolved.as_ref() {
         resolved
             .strip_prefix(&grant.path)
             .ok()
@@ -673,6 +678,9 @@ pub(crate) fn preview(
             .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\r' | '\n'))
     });
     validate_grant(home, device, &grant)?;
+    if reference.is_some_and(|id| crate::observer::codex::metadata::resolve(home, id) != resolved) {
+        return Err(Error::EntryUnavailable);
+    }
     Ok(match (text, truncated) {
         (Some(text), false) => SharedFilePreview::Text {
             text: text.to_owned(),

@@ -95,6 +95,11 @@ device grant for every action. Its canonical schema is
 [`schemas/remote-access/v2/`](../schemas/remote-access/v2/), not a published
 TypeScript package API.
 
+A program on the Mac that wakes an agent by itself sends `send_message` with
+`"origin": "wake_alert"`. The prompt then appears as a `notice` item with
+`noticeKind` `wake_alert`, not as the user's message. A paired device cannot
+claim this. See [`DECISION_WAKE_ALERTS.md`](DECISION_WAKE_ALERTS.md).
+
 When conversation state includes `steerTurnId`, a client with the interact
 grant can send `steer_message` with `operationId`, `operationEpoch`,
 `expectedTurnId`, and `text`. Use the turn ID displayed when the person chose

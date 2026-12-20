@@ -13,8 +13,13 @@ fn snapshot(bytes: &[u8], cols: u16, rows: u16) -> ConversationScreen {
 }
 
 fn recorded(case: &str) -> ConversationScreen {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/conversation/claude/composer")
+    // scripts/qualify-agent.py points this at a new release's recordings.
+    let root = std::env::var_os("LATCH_FIXTURE_ROOT").map_or_else(
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        std::path::PathBuf::from,
+    );
+    let dir = root
+        .join("fixtures/conversation/claude/composer")
         .join(case);
     let meta: Value = serde_json::from_slice(&fs::read(dir.join("meta.json")).unwrap()).unwrap();
     let size = |axis: &str| u16::try_from(meta["size"][axis].as_u64().unwrap()).unwrap();

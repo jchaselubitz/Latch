@@ -91,7 +91,30 @@ pub enum Acquire {
 
 /// Holds the lease lock for one pass. Dropping it releases the lock.
 pub struct PassGuard {
-    _file: File,
+    file: File,
+}
+
+impl Drop for PassGuard {
+    fn drop(&mut self) {
+        // A concurrent fork can keep a descriptor alive until exec. Only the
+        // forwarder owns this critical section, so end it at the guard boundary.
+        crate::session::lifecycle::unlock(&self.file);
+    }
+}
+
+#[test]
+fn a_descriptor_inherited_by_a_child_does_not_extend_a_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lease");
+    let file = File::create(&path).unwrap();
+    assert!(try_lock(&file));
+    let inherited = file.try_clone().unwrap();
+    let guard = PassGuard { file };
+    let next = File::open(path).unwrap();
+    assert!(!try_lock(&next));
+    drop(guard);
+    assert!(try_lock(&next));
+    drop(inherited);
 }
 
 fn dir(home: &LatchHome) -> PathBuf {
@@ -152,6 +175,7 @@ pub fn acquire_headless(home: &LatchHome, pid: u32, now: u64) -> Acquire {
     if !try_lock(&file) {
         return Acquire::Busy;
     }
+    let guard = PassGuard { file };
     if let Some(record) = read(home) {
         if record.pid != pid && record.live(now) {
             return Acquire::HeldBy(record);
@@ -165,7 +189,7 @@ pub fn acquire_headless(home: &LatchHome, pid: u32, now: u64) -> Acquire {
     if write(home, &record).is_err() {
         return Acquire::Busy;
     }
-    Acquire::Granted(PassGuard { _file: file })
+    Acquire::Granted(guard)
 }
 
 /// Desktop's claim, made on every poll. Waits up to `wait` for a running
@@ -183,6 +207,7 @@ pub fn claim_desktop(home: &LatchHome, pid: u32, now: u64, wait: Duration) -> bo
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    let _guard = PassGuard { file };
     write(
         home,
         &LeaseRecord {

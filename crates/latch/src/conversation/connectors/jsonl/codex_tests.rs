@@ -184,3 +184,174 @@ fn rollout_recovers_completed_activity_and_turn_state_without_setup() {
         Some(20)
     );
 }
+
+#[test]
+fn oversized_codex_rows_keep_items_in_order_across_split_writes() {
+    use serde_json::json;
+    use std::io::Write;
+
+    for hosted in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("codex.jsonl");
+        let row = |item: Value| {
+            if hosted {
+                json!({"method":"item/completed","params":{"threadId":"fixture","turnId":"turn","item":item}})
+            } else {
+                json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":item}})
+            }
+        };
+        let prompt = row(json!({"type":if hosted {"userMessage"} else {"UserMessage"},
+            "id":"prompt","content":[{"type":"text","text":"before"},
+            {"type":"image","url":format!("data:image/png;base64,{}", "INLINE_PRIVATE".repeat(220_000))},
+            {"type":"localImage","path":"/private/picture.png"},
+            {"type":"text","text":"after"}]})).to_string();
+        let command = row(
+            json!({"type":if hosted {"commandExecution"} else {"CommandExecution"},
+            "id":"command","command":"TOKEN=redact-me echo done","exit_code":0,
+            "aggregated_output":"RAW_OUTPUT\n".repeat(300_000)}),
+        );
+        let next = row(json!({"type":"agentMessage","id":"next","text":"following"}));
+        let mut writer = File::create(&source).unwrap();
+        writer
+            .write_all(&prompt.as_bytes()[..prompt.len() - 7])
+            .unwrap();
+        let mut connector = JsonlConnector::fixture("codex", source.clone());
+        let budget = PollBudget {
+            max_records: 1,
+            max_bytes: crate::conversation::MAX_CONVERSATION_BATCH_BYTES,
+            deadline: Duration::from_secs(1),
+        };
+        let pending = connector.poll(budget.clone()).unwrap();
+        assert_eq!(connector.offset, 0, "an incomplete supported row must wait");
+        assert!(!pending.has_more_source_work);
+        writeln!(writer, "{}", &prompt[prompt.len() - 7..]).unwrap();
+        let prompt_end = writer.stream_position().unwrap();
+        writeln!(writer, "{command}\n{next}").unwrap();
+        let mut items = Vec::new();
+        let mut offsets = Vec::new();
+        for _ in 0..5 {
+            let batch = connector.poll(budget.clone()).unwrap();
+            offsets.push(batch.checkpoint_delta.source_offsets[0].offset);
+            items.extend(
+                batch
+                    .mutations
+                    .into_iter()
+                    .filter_map(|change| match change {
+                        ConnectorMutation::Upsert(item) => Some(item),
+                        _ => None,
+                    }),
+            );
+            if !batch.has_more_source_work {
+                break;
+            }
+        }
+        assert_eq!(
+            offsets,
+            [
+                prompt_end,
+                prompt_end + command.to_string().len() as u64 + 1,
+                writer.stream_position().unwrap()
+            ]
+        );
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["prompt", "command", "next"]
+        );
+        assert!(
+            matches!(&items[0].kind, ConversationItemKind::Message {role: MessageRole::User, text, ..}
+            if text == "before\nafter\n\nAttached files:\n- image\n- image")
+        );
+        assert!(
+            matches!(&items[1].kind, ConversationItemKind::Tool {status: ToolStatus::Succeeded, summary, ..}
+            if summary.contains("TOKEN=[redacted]") && summary.contains("exit 0"))
+        );
+        let wire = serde_json::to_string(&items).unwrap();
+        for private in [
+            "INLINE_PRIVATE",
+            "/private/picture.png",
+            "RAW_OUTPUT",
+            "redact-me",
+        ] {
+            assert!(!wire.contains(private));
+        }
+        assert!(connector.poll(budget).unwrap().mutations.is_empty());
+    }
+}
+
+#[test]
+fn oversized_codex_history_recovers_after_malformed_rows_and_hard_cap() {
+    use crate::observer::codex::transcript::MAX_CODEX_ROW_BYTES;
+    use serde_json::json;
+    use std::io::Write;
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("codex.jsonl");
+    let row = |id, content| {
+        json!({"type":"event_msg","payload":{"type":"item_completed",
+        "item":{"type":"UserMessage","id":id,"content":content}}})
+    };
+    let image = row(
+        "image-only",
+        json!([{"type":"image","url":"A".repeat(MAX_RECORD_BYTES)}]),
+    );
+    let unsupported = row(
+        "oversized-text",
+        json!([{"type":"text","text":"T".repeat(MAX_RECORD_BYTES)}]),
+    );
+    let fake = row("fragment", json!([{"type":"text","text":"bogus"}]));
+    let following = row("following", json!([{"type":"text","text":"seen"}]));
+    let mut writer = File::create(&source).unwrap();
+    writeln!(writer, "{image}broken\n{unsupported}\n{image}").unwrap();
+    let image_end = writer.stream_position().unwrap();
+    let chunk = [b'X'; 8192];
+    for _ in 0..MAX_CODEX_ROW_BYTES / chunk.len() {
+        writer.write_all(&chunk).unwrap();
+    }
+    writeln!(writer, "{fake}\n{following}").unwrap();
+
+    let mut connector = JsonlConnector::fixture("codex", source.clone());
+    let budget = PollBudget {
+        max_records: 8,
+        max_bytes: crate::conversation::MAX_CONVERSATION_BATCH_BYTES,
+        deadline: Duration::from_secs(1),
+    };
+    let mut ids = Vec::new();
+    let mut reads = Vec::new();
+    for _ in 0..10 {
+        let batch = connector.poll(budget.clone()).unwrap();
+        reads.push(connector.last_read_bytes);
+        for change in batch.mutations {
+            if let ConnectorMutation::Upsert(item) = change {
+                if item.id.as_str() == "image-only" {
+                    assert!(
+                        matches!(&item.kind, ConversationItemKind::Message {text, ..}
+                        if text == "Attached file: image")
+                    );
+                }
+                ids.push(item.id);
+            }
+        }
+        if connector.offset == image_end + MAX_CODEX_ROW_BYTES as u64 {
+            let saved = connector.checkpoint_snapshot().unwrap();
+            connector = JsonlConnector::fixture("codex", source.clone());
+            connector.restore_checkpoint(&saved).unwrap();
+        }
+        if !batch.has_more_source_work {
+            break;
+        }
+    }
+    assert_eq!(
+        ids.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+        ["image-only", "following"]
+    );
+    assert_eq!(connector.malformed_records, 3);
+    assert_eq!(connector.offset, writer.stream_position().unwrap());
+    assert_eq!(reads.iter().copied().max(), Some(MAX_CODEX_ROW_BYTES));
+    eprintln!(
+        "connector max raw window = {} bytes; read windows = {reads:?}",
+        MAX_CODEX_ROW_BYTES
+    );
+}

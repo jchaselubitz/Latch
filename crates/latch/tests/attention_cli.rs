@@ -776,9 +776,10 @@ fn any_command_starts_an_owner_when_sessions_run_and_none_holds_the_lock() {
     let _serial = serial();
     let harness = Harness::new(true);
     harness.create();
+    // The owner holds its lock before it publishes the PID we need to stop it.
     wait_until(
-        || harness.owner_running(),
-        "create starts an owner",
+        || harness.owner_running() && harness.marker_pid().is_some(),
+        "create starts an owner and publishes its PID",
         Duration::from_secs(10),
     );
     let pid = harness.marker_pid().expect("marker");

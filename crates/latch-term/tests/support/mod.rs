@@ -48,9 +48,18 @@ pub struct Case {
     pub expected: Option<Value>,
 }
 
+/// The directory holding `fixtures/`: the repository, or the copy that
+/// `scripts/qualify-agent.py` records a new agent release into.
+pub fn repo_root() -> PathBuf {
+    std::env::var_os("LATCH_FIXTURE_ROOT").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        PathBuf::from,
+    )
+}
+
 fn fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/vt")
+    repo_root()
+        .join("fixtures/vt")
         .canonicalize()
         .expect("fixtures/vt must exist")
 }
@@ -74,7 +83,8 @@ pub fn case(name: &str) -> Case {
     load_case(&fixtures_dir().join(name))
 }
 
-fn load_case(dir: &Path) -> Case {
+/// Loads the case in `dir`.
+pub fn load_case(dir: &Path) -> Case {
     let name = dir
         .file_name()
         .expect("case dir has a name")

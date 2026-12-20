@@ -155,11 +155,21 @@ pub(super) fn wire_item(
     use super::super::contract as wire;
     use crate::conversation as domain;
     let kind = match &item.kind {
+        // Not a message: nobody wrote it. Every client already shows notices.
+        domain::ConversationItemKind::Message {
+            role: domain::MessageRole::Wake,
+            text,
+            ..
+        } => wire::ConversationItemKind::Activity(domain::ConversationActivity::Notice {
+            notice_kind: domain::WAKE_ALERT.to_owned(),
+            text: text.clone(),
+        }),
         domain::ConversationItemKind::Message { role, text, status } => {
             wire::ConversationItemKind::Message {
                 role: match role {
                     domain::MessageRole::User => wire::MessageRole::User,
                     domain::MessageRole::Assistant => wire::MessageRole::Assistant,
+                    domain::MessageRole::Wake => unreachable!("mapped to a notice above"),
                 },
                 text: text.clone(),
                 status: match status {
@@ -245,9 +255,10 @@ pub(super) fn wire_item(
         kind,
         queue_delivery: match &item.kind {
             domain::ConversationItemKind::Message {
+                role,
                 status: domain::MessageStatus::HostQueue(delivery),
                 ..
-            } => {
+            } if *role != domain::MessageRole::Wake => {
                 let (phase, reason) = match delivery {
                     domain::QueueDelivery::Held => ("held", None),
                     domain::QueueDelivery::HandoffPending => ("handoffPending", None),

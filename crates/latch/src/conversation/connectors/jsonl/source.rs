@@ -2,6 +2,8 @@
 //! sidecar and the agent's transcript. Each keeps its own offset; a record
 //! is consumed only once its line is complete.
 use super::*;
+use crate::observer::codex::transcript as codex;
+use std::io::{BufRead, BufReader};
 
 /// Shared by both sources so hooks cannot spend the transcript's budget twice.
 pub(super) struct SourceBudget {
@@ -149,30 +151,65 @@ impl JsonlConnector {
         if length > self.offset {
             let mut file = File::open(&source)
                 .with_context(|| format!("open authoritative {} source", self.id))?;
+            // A checkpoint inside an over-cap Codex row resumes discarding
+            // through its newline, including after a connector restart.
+            let discarding = if self.id == "codex" && self.offset > 0 {
+                let mut previous = [0];
+                file.seek(SeekFrom::Start(self.offset - 1))?;
+                file.read_exact(&mut previous)?;
+                previous[0] != b'\n'
+            } else {
+                false
+            };
             let mut bytes = read_bounded(&mut file, self.offset)?;
-            // Only extend the first incomplete Claude record. A short tail
-            // stays uncommitted until its newline arrives.
-            let extended =
-                self.id == "claude" && bytes.len() == MAX_READ_BYTES && !bytes.contains(&b'\n');
+            let row_cap = match self.id {
+                "claude" => MAX_IMAGE_ROW,
+                "codex" => codex::MAX_CODEX_ROW_BYTES,
+                _ => MAX_READ_BYTES,
+            };
+            // Only extend the first incomplete row. A short tail stays
+            // uncommitted until its newline arrives.
+            let extended = !discarding
+                && row_cap > MAX_READ_BYTES
+                && bytes.len() == MAX_READ_BYTES
+                && !bytes.contains(&b'\n');
             if extended {
-                use std::io::{BufRead, BufReader};
-                BufReader::new(file.take((MAX_IMAGE_ROW - MAX_READ_BYTES) as u64))
-                    .read_until(b'\n', &mut bytes)?;
+                let mut extra = (row_cap - MAX_READ_BYTES) as u64;
+                if self.id == "codex" {
+                    // Bound allocation by the file snapshot as well as the cap.
+                    // A concurrently appended tail can wait for the next poll.
+                    extra = extra.min(length.saturating_sub(self.offset + bytes.len() as u64));
+                    bytes.reserve_exact(extra as usize);
+                }
+                BufReader::new(file.take(extra)).read_until(b'\n', &mut bytes)?;
                 budget.has_more |= bytes.len() as u64 + self.offset < length;
             }
             #[cfg(test)]
             {
                 self.last_read_bytes += bytes.len();
             }
-            let complete = complete_lines_len(&bytes);
-            if complete == 0
-                && bytes.len()
-                    == (if extended {
-                        MAX_IMAGE_ROW
-                    } else {
-                        MAX_READ_BYTES
-                    })
+            if self.id == "codex"
+                && (discarding || (bytes.len() == row_cap && !bytes.contains(&b'\n')))
             {
+                let consumed = bytes
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(bytes.len(), |index| index + 1);
+                if budget.take(consumed) {
+                    self.offset += consumed as u64;
+                    self.malformed_records += u64::from(!discarding);
+                }
+                budget.has_more |= self.offset < length;
+                delta
+                    .source_offsets
+                    .push(crate::conversation::SourceOffset {
+                        source: source.display().to_string(),
+                        offset: self.offset,
+                    });
+                return Ok(());
+            }
+            let complete = complete_lines_len(&bytes);
+            if complete == 0 && bytes.len() == if extended { row_cap } else { MAX_READ_BYTES } {
                 // A source line can never consume the worker indefinitely.
                 // Skip this bounded malformed fragment and let the next poll
                 // continue after it instead of wedging the conversation.
@@ -191,21 +228,17 @@ impl JsonlConnector {
                     break;
                 }
                 consumed += line.len();
-                let compact;
-                let input = if line.len() <= MAX_RECORD_BYTES {
-                    line
-                } else if let Some(row) = (self.id == "claude")
-                    .then(|| compact_image_prompt(line))
-                    .flatten()
-                {
-                    compact = row;
-                    &compact
+                let value = if self.id == "codex" {
+                    codex::parse_row(line)
+                } else if line.len() <= MAX_RECORD_BYTES {
+                    serde_json::from_slice(line).ok()
+                } else if self.id == "claude" {
+                    compact_image_prompt(line).and_then(|row| serde_json::from_slice(&row).ok())
                 } else {
-                    self.malformed_records += 1;
-                    continue;
+                    None
                 };
-                match serde_json::from_slice::<Value>(input) {
-                    Ok(value) => {
+                match value {
+                    Some(value) => {
                         let before = self.active_chain.len();
                         let before_tail = self.active_chain.last().cloned();
                         let record_mutations = self.record(value, self.offset + consumed as u64);
@@ -233,7 +266,7 @@ impl JsonlConnector {
                             }
                         }
                     }
-                    Err(_) => self.malformed_records += 1,
+                    None => self.malformed_records += 1,
                 }
             }
             budget.note_read(

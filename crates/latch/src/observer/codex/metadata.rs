@@ -144,19 +144,19 @@ pub(crate) fn source_key(source: &str) -> ConversationItemId {
 
 // Private fixed-size index survives Hub checkpoints and separate gateway processes.
 // A collision evicts an older locator. Check the entire id before use.
-fn slot(dir: &Path, id: &str) -> Option<PathBuf> {
+pub(super) fn slot(dir: &Path, prefix: &str, id: &str) -> Option<PathBuf> {
     let digest = id.strip_prefix("derived-")?;
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    Some(dir.join(format!("codex-preview-{}", &digest[..3])))
+    Some(dir.join(format!("{prefix}-{}", &digest[..3])))
 }
 
 pub(crate) fn register(dir: &Path, id: &str, path: &Path) {
     if !path.is_absolute() || path.as_os_str().len() > 4096 {
         return;
     }
-    if let Some(slot) = slot(dir, id) {
+    if let Some(slot) = slot(dir, "codex-preview", id) {
         let _ = write_private(PrivateWrite {
             path: &slot,
             contents: json!([id, path]).to_string().as_bytes(),
@@ -166,8 +166,14 @@ pub(crate) fn register(dir: &Path, id: &str, path: &Path) {
 }
 pub(crate) fn resolve(home: &LatchHome, reference: &str) -> Option<PathBuf> {
     let (session, id) = reference.split_once(':')?;
-    let paths = home.session(&SessionId::parse(session).ok()?);
-    let slot = slot(paths.dir(), id)?;
+    // Files access to the selected root was checked by the caller. A
+    // transcript locator also needs the same existing session as the Hub.
+    let id_session = SessionId::parse(session).ok()?;
+    let paths = home.session(&id_session);
+    if !paths.meta().is_file() {
+        return None;
+    }
+    let slot = slot(paths.dir(), "codex-preview", id)?;
     let (stored, path): (String, PathBuf) = serde_json::from_slice(&fs::read(slot).ok()?).ok()?;
     (stored == id).then_some(path)
 }

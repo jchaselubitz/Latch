@@ -529,10 +529,10 @@ pub(super) fn attachment_kinds(blocks: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-const MAX_PROMPT_FILES: usize = 16;
+pub(super) const MAX_PROMPT_FILES: usize = 16;
 
 /// Names a prompt's files the way a message with files sent from a phone does.
-fn append_attachments(text: &mut String, files: &[String]) {
+pub(super) fn append_attachments(text: &mut String, files: &[String]) {
     let lines = match files {
         [] => return,
         [file] => format!("Attached file: {file}"),

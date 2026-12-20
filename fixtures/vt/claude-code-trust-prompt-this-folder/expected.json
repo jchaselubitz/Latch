@@ -1,0 +1,18 @@
+{
+  "description": "The 2.1.353 trust dialog on the primary screen with the cursor hidden: a question as its heading, one line of warning, unnumbered options.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": false,
+  "cursor": {
+    "visible": false
+  },
+  "contains": [
+    "Trust this folder?",
+    "Files here can run code without asking.",
+    "❯ No, exit",
+    "Yes, I trust this folder",
+    "enter to confirm · esc to cancel"
+  ]
+}

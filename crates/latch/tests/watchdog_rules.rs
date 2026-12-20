@@ -26,7 +26,7 @@ mod support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use latch::watchdog::rules::{
@@ -65,7 +65,7 @@ impl Fixture {
 }
 
 fn vt_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/vt")
+    support::repo_root().join("fixtures/vt")
 }
 
 fn fixtures() -> Vec<Fixture> {
@@ -220,6 +220,41 @@ fn every_fixture_gets_the_observation_it_states() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Writes every screen as text, with what its own agent's rules say about it,
+/// to the file `LATCH_SCREEN_REPORT` names. `scripts/qualify-agent.py` compares
+/// two of these to show how a new agent release draws a prompt differently.
+#[test]
+fn screens_are_reported_on_request() {
+    let Some(path) = std::env::var_os("LATCH_SCREEN_REPORT") else {
+        return;
+    };
+    let mut report = serde_json::Map::new();
+    for fixture in fixtures() {
+        let rendered = render(&fixture.case, usize::MAX);
+        let own = verdicts(&rendered)
+            .into_iter()
+            .find(|verdict| fixture.agent == Some(verdict.agent));
+        let exit = fixture.of_exit_rule();
+        report.insert(
+            fixture.case.name.clone(),
+            serde_json::json!({
+                "rows": rendered.rows,
+                "expected": fixture.expect,
+                "observed": own.as_ref().map(|v| if exit { &v.exit } else { &v.live }),
+                "signature_expected": fixture.signature,
+                "signature_observed": own.as_ref().is_some_and(|v| v.signed),
+            }),
+        );
+    }
+    let composer = support::repo_root().join("fixtures/conversation/claude/composer");
+    for entry in fs::read_dir(composer).expect("composer fixtures") {
+        let case = support::load_case(&entry.expect("readable dir entry").path());
+        let rows = render(&case, usize::MAX).rows;
+        report.insert(case.name, serde_json::json!({ "rows": rows }));
+    }
+    fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).expect("write screen report");
 }
 
 #[test]
@@ -640,7 +675,7 @@ fn coverage_markdown(fixtures: &[Fixture]) -> String {
 
 #[test]
 fn the_coverage_document_is_current() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/WATCHDOG_COVERAGE.md");
+    let path = support::repo_root().join("docs/WATCHDOG_COVERAGE.md");
     let generated = coverage_markdown(&fixtures());
     if std::env::var_os("LATCH_UPDATE_WATCHDOG_COVERAGE").is_some() {
         fs::write(&path, &generated).expect("write coverage document");

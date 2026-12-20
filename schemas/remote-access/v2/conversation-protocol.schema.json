@@ -317,6 +317,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 16384
+        },
+        "origin": {
+          "description": "Set by an orchestrator on this Mac when the text is its own wake alert and not a person's message. The gateway then reports the prompt as a `notice` item of kind `wake_alert`, never as a user message. Ignored from a paired device, which always speaks for its user. An older gateway ignores it.",
+          "enum": ["wake_alert"]
         }
       },
       "additionalProperties": false

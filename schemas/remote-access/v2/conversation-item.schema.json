@@ -561,7 +561,7 @@
               "type": "string",
               "maxLength": 64,
               "minLength": 1,
-              "description": "Examples include compaction, rate_limit, billing_error, api_error, and model_switch."
+              "description": "Examples include compaction, rate_limit, billing_error, api_error, model_switch, and wake_alert (an orchestrator's prompt that woke the agent)."
             },
             "text": {
               "type": "string",

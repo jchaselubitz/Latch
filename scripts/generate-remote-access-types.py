@@ -25,6 +25,7 @@ SCHEMA_NAMES = (
     "saved-chat-resume.schema.json",
     "agent-model-catalog.schema.json",
     "conversation-item.schema.json",
+    "conversation-preview.schema.json",
     "conversation-state.schema.json",
     "conversation-protocol.schema.json",
     "directory-page.schema.json",
@@ -1183,6 +1184,11 @@ pub enum ConversationServerMessage {
     Error { code: String, message: String },
 }
 
+/// What a client on the Mac sends a prompt as, when it is not a person's message.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMessageOrigin { WakeAlert }
+
 /// Who a client on the Mac stops a turn for, when that is not itself.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1203,6 +1209,8 @@ pub enum ConversationClientMessage {
         #[serde(rename = "operationId")]
         operation_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<SendMessageOrigin>,
     },
     SteerMessage {
         #[serde(rename = "operationEpoch")]

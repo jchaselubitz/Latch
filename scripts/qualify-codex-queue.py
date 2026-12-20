@@ -3,16 +3,19 @@
 
 Each scenario runs a real Codex terminal and app-server through Latch's loopback
 conversation gateway, with its own Latch home, Codex home and empty directory,
-and judges the event order the queue depends on. It uses your Codex sign-in and
-makes real model requests. See docs/CODEX_QUEUE_QUALIFICATION.md.
+and judges the event order the queue depends on. With --stand-in the model is a
+local server: no account, no model requests and no outside connection. Without
+it the check uses your Codex sign-in. `just qualify codex <version>` installs a
+release and runs this. See docs/CODEX_QUEUE_QUALIFICATION.md.
 
-    scripts/qualify-codex-queue.py /path/to/codex [--report report.json]
+    scripts/qualify-codex-queue.py /path/to/codex --stand-in [--report report.json]
     scripts/qualify-codex-queue.py --self-test
 
 Exit status: 0 every case passed, 1 a case failed, 2 the check could not run.
 """
 import argparse
 import base64
+import concurrent.futures
 import datetime
 import fcntl
 import json
@@ -20,9 +23,11 @@ import os
 import pathlib
 import pty
 import secrets
+import re
 import select
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -33,10 +38,13 @@ import threading
 import time
 import urllib.request
 
+from agent_stand_ins import RefusingProxy, ResponsesApi
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 VERSIONS = REPO / "crates/latch/src/observer/codex/qualified-versions.txt"
 UNQUALIFIED = "codex-cli 0.0.0-unqualified"
 WAIT = 120
+LAUNCHES = 3
 
 
 class Failure(Exception):
@@ -57,6 +65,46 @@ def qualified_versions():
 # self-test can hand it an order that must fail. Two writers share the journal:
 # the queue owner and the app-server observer. Positions are compared only
 # between records from the same writer.
+
+
+TURN_ROWS = {"task_started": ("turn/started", "inProgress"),
+             "turn_started": ("turn/started", "inProgress"),
+             "task_complete": ("turn/completed", "completed"),
+             "turn_complete": ("turn/completed", "completed"),
+             "turn_aborted": ("turn/completed", "interrupted")}
+
+
+def one_form(records):
+    """The journal with every turn and item in the app-server's form, once.
+
+    What happened before Latch subscribed to a thread is recovered from Codex's
+    rollout file and keeps that file's form, and can then be reported live too."""
+    journal, seen = [], set()
+    for record in records:
+        payload = record.get("payload") if record.get("type") == "event_msg" else None
+        if isinstance(payload, dict):
+            kind, turn = payload.get("type"), payload.get("turn_id")
+            if kind in TURN_ROWS:
+                method, status = TURN_ROWS[kind]
+                record = {"method": method, "params": {"turn": {"id": turn, "status": status}}}
+            elif kind == "item_completed":
+                item = dict(payload.get("item") or {})
+                name = item.get("type") or ""
+                item["type"] = name[:1].lower() + name[1:]
+                if "text" not in item:
+                    item["text"] = "".join(part.get("text") or "" for part in
+                                           item.get("content") or [] if isinstance(part, dict))
+                record = {"method": "item/completed", "params": {"turnId": turn, "item": item}}
+        params = record.get("params") or {}
+        identity = (params.get("turn") or {}).get("id") or (params.get("item") or {}).get("id")
+        if identity and record.get("method") in ("turn/started", "turn/completed", "item/started",
+                                                 "item/completed"):
+            key = (record["method"], identity)
+            if key in seen:
+                continue
+            seen.add(key)
+        journal.append(record)
+    return journal
 
 
 def user_rows(journal):
@@ -161,6 +209,44 @@ def check_terminal_race(journal, running_turn, item, queued, typed):
     require(completed is not None and completed < mine[0][0],
             "queued message was recorded before the running turn completed")
     require(mine[0][0] < theirs[0][0], "terminal input overtook the queued message")
+
+
+def trace(journal):
+    """The event order as short lines, with ids renumbered so that two runs can
+    be compared. One list per writer, because their interleaving is not fixed."""
+    numbers, provider, queue = {}, [], []
+
+    def short(prefix, identifier):
+        if identifier is None:
+            return prefix + "?"
+        known = numbers.setdefault(prefix, {})
+        return prefix + str(known.setdefault(identifier, len(known) + 1))
+
+    for record in journal:
+        method, params = record.get("method"), record.get("params") or {}
+        item = params.get("item") or {}
+        kind, turn = item.get("type"), params.get("turnId")
+        if method in ("turn/started", "turn/completed"):
+            value = params.get("turn") or {}
+            status = f" {value.get('status')}" if method == "turn/completed" else ""
+            provider.append(f"{method} {short('turn', value.get('id'))}{status}")
+        elif method == "item/completed" and kind in ("userMessage", "agentMessage"):
+            marks = " ".join(re.findall(r"CHECK_\w+", json.dumps(item))) or "(other text)"
+            source = f" {short('source', item.get('id'))}" if kind == "userMessage" else ""
+            provider.append(f"{kind} {short('turn', turn)}{source} {marks}")
+        elif kind == "commandExecution":
+            provider.append(f"{method} command {short('turn', turn)}")
+        elif method == "latch/codex/queue":
+            names, source = deliveries([record], params.get("itemId"))
+            queue.append(f"{short('queued', params.get('itemId'))} {' '.join(map(str, names))}"
+                         + (f" {short('source', source)}" if source else ""))
+    return {"provider": provider, "queue": queue}
+
+
+def trace_text(journal):
+    parts = trace(journal)
+    return "".join(f"{name}:\n" + "".join(f"  {line}\n" for line in lines)
+                   for name, lines in parts.items())
 
 
 # Live host.
@@ -291,6 +377,28 @@ class Host:
         self.args = args
 
     def __enter__(self):
+        for attempt in range(LAUNCHES):
+            self.launch()
+            if self.hosted():
+                return self
+            self.__exit__()
+            print(f"note  {self.options.scenario}: Codex's private server was not ready in "
+                  f"time, launch {attempt + 1} of {LAUNCHES}", flush=True)
+        raise Failure("Latch ran Codex without its private server, which did not answer within "
+                      f"Latch's limit in {LAUNCHES} launches")
+
+    def hosted(self):
+        """Whether Latch connected to Codex's private app-server. It waits only a
+        few seconds, which a busy Mac can miss, and then runs a plain terminal:
+        no queue, and nothing recorded to judge."""
+        def outcome():
+            path = self.session / "launch-timings.jsonl"
+            rows = path.read_text().splitlines() if path.exists() else []
+            return next((row for row in rows if '"codex.hosting"' in row), None)
+
+        return '"hosted"' in self.until(outcome, "Latch to report how it runs Codex", 30)
+
+    def launch(self):
         self.ui = self.gateway = self.session = self.master = self.short = None
         self.output = bytearray()
         self.root = pathlib.Path(os.path.realpath(
@@ -300,7 +408,6 @@ class Host:
         except BaseException:
             self.__exit__()
             raise
-        return self
 
     def start(self):
         root = self.root
@@ -310,12 +417,15 @@ class Host:
         codex_home, self.cwd, shim_dir = root / "codex", root / "sandbox", root / "bin"
         for directory in (codex_home, self.cwd, shim_dir):
             directory.mkdir(mode=0o700)
-        source = pathlib.Path(os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex")
-        if (source / "auth.json").is_file():
-            shutil.copyfile(source / "auth.json", codex_home / "auth.json")
-            (codex_home / "auth.json").chmod(0o600)
+        stand_in = self.options.api
+        if stand_in is None:
+            source = pathlib.Path(os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex")
+            if (source / "auth.json").is_file():
+                shutil.copyfile(source / "auth.json", codex_home / "auth.json")
+                (codex_home / "auth.json").chmod(0o600)
         (codex_home / "config.toml").write_text(
             "check_for_update_on_startup = false\n" + self.config +
+            (stand_in.config if stand_in else "") +
             f'[projects."{self.cwd}"]\ntrust_level = "trusted"\n')
         # Latch queues only for listed versions, so the candidate reports a
         # listed one here. Everything else runs the candidate unchanged.
@@ -326,8 +436,15 @@ class Host:
             'if [ "$1" = app-server ]; then exec 2>"$CODEX_HOME/server.stderr"; fi\n'
             f'exec {shlex.quote(str(self.options.codex))} "$@"\n')
         shim.chmod(0o700)
-        keep = ("HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "OPENAI_API_KEY")
+        keep = ["USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR"]
+        if stand_in is None:
+            keep += ["HOME", "OPENAI_API_KEY"]
         self.env = {key: os.environ[key] for key in keep if key in os.environ}
+        if stand_in is not None:
+            # Nothing of the person running this reaches the candidate.
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            self.env.update(self.options.proxy.env, HOME=str(home))
         self.env.update(PATH=f"{shim_dir}:{os.environ['PATH']}", TERM="xterm-256color",
                         CODEX_HOME=str(codex_home), LATCH_HOME=str(self.short / "host"),
                         LATCHD_SOCKET_DIR=str(self.short / "sock"))
@@ -374,8 +491,10 @@ class Host:
                 return
             self.output.extend(data)
 
-    def __exit__(self, *_):
+    def __exit__(self, kind=None, *_):
         if self.session is not None:
+            if self.options.evidence:
+                self.save_evidence(failed=kind is not None)
             self.stop()
         for process in (self.ui, self.gateway):
             if process is not None and process.poll() is None:
@@ -391,6 +510,26 @@ class Host:
             print("kept " + str(self.root), file=sys.stderr)
         else:
             shutil.rmtree(self.root, ignore_errors=True)
+
+    def preview(self):
+        address, port = self.gateway_address
+        request = urllib.request.Request(
+            f"http://{address}:{port}/v2/sessions/{self.session.name}/preview",
+            headers={"Authorization": "Bearer " + self.token})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return response.read()
+
+    def save_evidence(self, failed):
+        """The event order of every scenario, and the screen of a failed one."""
+        directory = pathlib.Path(self.options.evidence)
+        directory.mkdir(parents=True, exist_ok=True)
+        name = self.options.scenario
+        (directory / f"{name}.trace.txt").write_text(trace_text(self.journal()))
+        if failed:
+            try:
+                (directory / f"{name}.screen.json").write_bytes(self.preview())
+            except (AttributeError, OSError):
+                pass  # it failed before there was a gateway to ask
 
     def stop(self):
         subprocess.run([str(self.options.latch), "stop", self.session.name], env=self.env,
@@ -422,7 +561,7 @@ class Host:
                     records.append(json.loads(line))
                 except ValueError:
                     pass  # still being written, or a non-record line
-        return [record for record in records if isinstance(record, dict)]
+        return one_form(record for record in records if isinstance(record, dict))
 
     def seen(self, kind, field="type"):
         return [record["params"] for record in self.journal()
@@ -526,12 +665,7 @@ def busy_queue(options, passed):
         check_absent(journal, "CHECK_WITHDRAWN")
         require(deliveries(journal, gone)[0] == ["Held", "Withdrawn"], "withdrawn item moved again")
         passed("withdraw")
-        host_address, port = host.gateway_address
-        request = urllib.request.Request(
-            f"http://{host_address}:{port}/v2/sessions/{host.session.name}/preview",
-            headers={"Authorization": "Bearer " + host.token})
-        with urllib.request.urlopen(request, timeout=15) as response:
-            require(b"CHECK_DRAFT" in response.read(), "unsent terminal draft was lost")
+        require(b"CHECK_DRAFT" in host.preview(), "unsent terminal draft was lost")
         passed("draft_preserved")
 
 
@@ -657,34 +791,42 @@ SCENARIOS = [
 ]
 
 
+def run_scenario(options, scenario, names):
+    """The recorded result of each of the scenario's cases."""
+    done, options = [], argparse.Namespace(**vars(options), scenario=scenario.__name__)
+
+    def passed(name):
+        done.append(name)
+        print("pass  " + name, flush=True)
+
+    detail = None
+    try:
+        scenario(options, passed)
+        require(done == names, f"cases not judged: {sorted(set(names) - set(done))}")
+    except Exception as error:  # every case must end with a recorded result
+        detail = str(error) if isinstance(error, Failure) else f"{type(error).__name__}: {error}"
+        detail = detail.replace(str(pathlib.Path.home()), "~")[:400]
+    cases = [{"case": name, "result": "pass"} for name in done]
+    for name in [name for name in names if name not in done]:
+        cases.append({"case": name, "result": "fail", "detail": detail,
+                      "scenario": scenario.__name__})
+        print(f"FAIL  {name}: {detail}", flush=True)
+    return cases
+
+
 def run_scenarios(options, scenarios):
-    cases, result = [], None
-    for index, (scenario, names) in enumerate(scenarios):
-        done = []
-
-        def passed(name, done=done):
-            done.append(name)
-            cases.append({"case": name, "result": "pass"})
-            print("pass  " + name, flush=True)
-
-        if result == "error":
-            cases.extend({"case": name, "result": "skip"} for name in names)
-            continue
-        try:
-            scenario(options, passed)
-            require(done == names, f"cases not judged: {sorted(set(names) - set(done))}")
-        except Exception as error:  # every case must end with a recorded result
-            detail = str(error) if isinstance(error, Failure) else f"{type(error).__name__}: {error}"
-            detail = detail.replace(str(pathlib.Path.home()), "~")[:400]
-            for name in [name for name in names if name not in done]:
-                cases.append({"case": name, "result": "fail", "detail": detail})
-                print(f"FAIL  {name}: {detail}", flush=True)
-            # Without one working round trip nothing says anything about the queue.
-            if index == 0:
-                result = "error"
-    if result is None:
-        result = "pass" if all(case["result"] == "pass" for case in cases) else "fail"
-    return result, cases
+    (first, names), *rest = scenarios
+    cases = run_scenario(options, first, names)
+    # Without one working round trip nothing says anything about the queue. With
+    # the stand-in there is no sign-in or service to blame, so that is a failure.
+    if any(case["result"] != "pass" for case in cases):
+        return "fail" if options.api else "error", cases + [{"case": name, "result": "skip"}
+                                 for _, names in rest for name in names]
+    # Scenarios share nothing, so they can run side by side.
+    with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
+        for found in pool.map(lambda one: run_scenario(options, *one), rest):
+            cases.extend(found)
+    return "pass" if all(case["result"] == "pass" for case in cases) else "fail", cases
 
 
 def exit_status(result):
@@ -731,7 +873,18 @@ def self_test():
             "Delivered:b,s2 completed:t2 HandoffPending:a started:t3 user:t3,s3,ONE Delivered:a,s3",
         "delivered twice": good + " started:t4 user:t4,s4,ONE",
     }
-    options = argparse.Namespace()
+    options = argparse.Namespace(jobs=1, api=None)
+    assert trace(synthetic(good))["queue"][2:4] == \
+        ["queued1 HandoffPending", "queued1 Delivered source1"], trace(synthetic(good))
+    recovered = [
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "turn_id": "t1", "item": {
+            "type": "UserMessage", "id": "s1", "content": [{"type": "text", "text": "ONE"}]}}},
+    ]
+    live = synthetic("started:t1 user:t1,s1,ONE user:t2,s2,ONE")
+    assert [row[1:3] for row in user_rows(one_form(recovered + live))] == \
+        [("t1", "s1"), ("t2", "s2")]
+    assert turn_position(one_form(recovered + live), "turn/started", "t1") == 0
     for name, order in broken.items():
         def scenario(_, passed, order=order):
             check_fresh_turns(synthetic(order), "t1", queued)
@@ -752,6 +905,8 @@ def self_test():
         options, [(unusable, ["idle_send"]), (unusable, ["busy_fifo"])])
     assert result == "error" and exit_status(result) == 2
     assert cases[1]["result"] == "skip"
+    options.api = "stand-in"
+    assert run_scenarios(options, [(unusable, ["idle_send"])])[0] == "fail"
     assert qualified_versions(), "the version list is empty"
     print("self-test passed")
 
@@ -764,8 +919,15 @@ def main():
     parser.add_argument("--report", help="write the JSON result here")
     parser.add_argument("--work-dir", help="where the isolated homes are created")
     parser.add_argument("--keep", action="store_true", help="keep the isolated homes")
+    parser.add_argument("--stand-in", action="store_true",
+                        help="use a local model server; no account and no outside connection")
+    parser.add_argument("--jobs", type=int,
+                        help="scenarios to run at once (default: 3 with --stand-in, else 1)")
+    parser.add_argument("--evidence", metavar="DIR",
+                        help="write each scenario's event order, and the screen of a failed one")
     parser.add_argument("--launch-config", metavar="MODEL",
-                        help="only check launch settings with a qualified release and low-effort model")
+                        help="only check launch settings, with a model that supports low effort; "
+                             "an unlisted release needs --stand-in")
     parser.add_argument("--self-test", action="store_true",
                         help="check that wrong event orders fail; no Codex needed")
     options = parser.parse_args()
@@ -782,17 +944,25 @@ def main():
         os.makedirs(options.work_dir, exist_ok=True)
     version = subprocess.run([str(options.codex), "--version"], capture_output=True,
                              text=True, timeout=30, check=True).stdout.strip()
+    options.api = ResponsesApi() if options.stand_in else None
+    options.proxy = RefusingProxy() if options.stand_in else None
+    # So that a time limit set by the caller still stops sessions and cleans up.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(2))
     if options.launch_config:
-        if version not in qualified_versions() or options.report:
-            parser.error("--launch-config needs a qualified version and produces no queue report")
+        listed = version in qualified_versions()
+        if not (listed or options.stand_in) or options.report:
+            parser.error("--launch-config needs a qualified version or --stand-in, "
+                         "and produces no queue report")
+        options.scenario = "launch_config"
         try:
-            launch_config(options, version)
+            launch_config(options, version if listed else qualified_versions()[-1])
         except Failure as error:
             print(f"FAIL  {version} launch config: {error}", file=sys.stderr)
             return 1
         print(f"PASS  {version} launch config")
         return 0
     options.claimed = qualified_versions()[-1]
+    options.jobs = options.jobs or (3 if options.stand_in else 1)
     started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     revision = subprocess.run(["git", "-C", str(REPO), "describe", "--always", "--dirty"],
                               capture_output=True, text=True).stdout.strip()
@@ -800,9 +970,12 @@ def main():
     result, cases = run_scenarios(options, SCENARIOS)
     print(f"{result.upper()}  {version}")
     if options.report:
-        pathlib.Path(options.report).write_text(json.dumps(
-            {"codexVersion": version, "result": result, "latchRevision": revision,
-             "startedAt": started, "platform": sys.platform, "cases": cases}, indent=2) + "\n")
+        report = {"codexVersion": version, "result": result, "latchRevision": revision,
+                  "startedAt": started, "platform": sys.platform,
+                  "model": "stand-in" if options.stand_in else "account", "cases": cases}
+        if options.stand_in:
+            report["refusedConnections"] = sorted(options.proxy.refused)
+        pathlib.Path(options.report).write_text(json.dumps(report, indent=2) + "\n")
     return exit_status(result)
 
 

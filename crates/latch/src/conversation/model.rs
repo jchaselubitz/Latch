@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -105,6 +106,9 @@ impl ConversationItemId {
 pub enum MessageRole {
     User,
     Assistant,
+    /// A prompt an orchestrator submitted to wake the agent. Nobody wrote it,
+    /// so the gateway reports it as a notice and never as a message.
+    Wake,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum MessageStatus {
@@ -585,6 +589,22 @@ pub struct OperationEpoch(String);
 impl OperationEpoch {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
+    }
+    /// An epoch nothing has used. It carries the time it began, which is also
+    /// how far back its receipts can reach.
+    pub(crate) fn fresh() -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nanos = crate::util::unix_nanos();
+        Self(format!(
+            "op-{:x}-{nanos:x}-{:x}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+    /// When a [`Self::fresh`] epoch began, in Unix milliseconds.
+    pub(crate) fn started_ms(&self) -> Option<u64> {
+        let nanos = self.0.strip_prefix("op-")?.split('-').nth(1)?;
+        u64::try_from(u128::from_str_radix(nanos, 16).ok()? / 1_000_000).ok()
     }
     pub fn as_str(&self) -> &str {
         &self.0

@@ -1,0 +1,125 @@
+# busy_queue
+provider:
+  turn/started turn1
+  userMessage turn1 source1 CHECK_FIRST CHECK_FIRST
+  item/started command turn1
+  item/completed command turn1
+  agentMessage turn1 CHECK_FIRST
+  turn/completed turn1 completed
+  turn/started turn2
+  userMessage turn2 source2 CHECK_DUP
+  agentMessage turn2 CHECK_DUP
+  turn/completed turn2 completed
+  turn/started turn3
+  userMessage turn3 source3 CHECK_DUP
+  agentMessage turn3 CHECK_DUP
+  turn/completed turn3 completed
+queue:
+  queued1 Held
+  queued2 Held
+  queued3 Held
+  queued3 Withdrawn
+  queued1 HandoffPending
+  queued1 Delivered source2
+  queued2 HandoffPending
+  queued2 Delivered source3
+
+# idle_send
+provider:
+  turn/started turn1
+  userMessage turn1 source1 CHECK_WARMUP CHECK_WARMUP
+  agentMessage turn1 CHECK_WARMUP CHECK_WARMUP
+  turn/completed turn1 completed
+  turn/started turn2
+  userMessage turn2 source2 CHECK_IDLE
+  agentMessage turn2 CHECK_IDLE
+queue:
+
+# interrupt_and_loss
+provider:
+  turn/started turn1
+  userMessage turn1 source1 CHECK_STOPPED CHECK_STOPPED
+  item/started command turn1
+  turn/completed turn1 interrupted
+  turn/started turn2
+  userMessage turn2 source2 CHECK_AFTER_STOP
+  agentMessage turn2 CHECK_AFTER_STOP
+  turn/completed turn2 completed
+  turn/started turn3
+  userMessage turn3 source3 CHECK_LAST
+  item/started command turn3
+queue:
+  queued1 Held
+  queued1 HandoffPending
+  queued1 Delivered source2
+  queued2 Held
+
+# launch_config
+provider:
+  turn/started turn1
+  userMessage turn1 source1 CHECK_LAUNCH CHECK_LAUNCH
+  agentMessage turn1 CHECK_LAUNCH
+  turn/completed turn1 completed
+queue:
+
+# open_request
+provider:
+  turn/started turn1
+  userMessage turn1 source1 CHECK_APPROVED CHECK_APPROVED
+  item/started command turn1
+  item/completed command turn1
+  item/started command turn1
+  item/completed command turn1
+  agentMessage turn1 CHECK_APPROVED
+  turn/completed turn1 completed
+  turn/started turn2
+  userMessage turn2 source2 CHECK_HELD
+queue:
+  queued1 Held
+  queued1 HandoffPending
+  queued1 Delivered source2
+
+# steer
+provider:
+  turn/started turn1
+  userMessage turn1 source1 CHECK_EARLIER
+  item/started command turn1
+  item/completed command turn1
+  agentMessage turn1 CHECK_EARLIER
+  turn/completed turn1 completed
+  turn/started turn2
+  userMessage turn2 source2 CHECK_ORIGINAL
+  item/started command turn2
+  item/completed command turn2
+  userMessage turn2 source3 CHECK_STEER
+  agentMessage turn2 CHECK_STEER
+  turn/completed turn2 completed
+queue:
+  queued1 Held
+  queued1 HandoffPending
+  queued1 Delivered source3
+
+# terminal_input
+provider:
+  turn/started turn1
+  userMessage turn1 source1 CHECK_INITIAL CHECK_INITIAL
+  item/started command turn1
+  item/completed command turn1
+  agentMessage turn1 CHECK_INITIAL
+  turn/completed turn1 completed
+  turn/started turn2
+  userMessage turn2 source2 CHECK_QUEUED
+  item/started command turn2
+  item/completed command turn2
+  userMessage turn2 source3 CHECK_TYPED
+queue:
+  queued1 Held
+  queued1 HandoffPending
+  queued1 Delivered source2
+
+# unqualified_control
+provider:
+  turn/started turn1
+  userMessage turn1 source1 CHECK_DIRECT CHECK_DIRECT
+  item/started command turn1
+queue:

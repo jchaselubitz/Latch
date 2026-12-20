@@ -82,3 +82,28 @@ The hosted 0.179.0 observer now requests experimental `thread/metadata/list` aft
 A client with an active Files interaction can call `currentFilePreview(rootID:sessionID:item:)` on a file change or attachment notice. The Files preview query uses the paired device's granted root ID and `path=codex:<session ID>:<derived item ID>`. The host checks the full locator in a private per-session index and opens the current file under the grant. An evicted slot, missing absolute path or wrong root fails closed. The file may have changed since the turn. This provides bounded text and a binary indicator. In LatchMobile, choose **Preview files** from the chat composer menu, select a shared folder and open a file. The menu requires a file-capable connector, a host advertising Files and a candidate in the loaded transcript. The preview does not fetch inline image bytes, deferred command output or historical file snapshots.
 
 A read-only local 0.179.0 app-server probe returned 1,328 bytes for one summary turn and 305,774 for the same full turn (JSON-RPC lines). The metadata list returned 110 bytes and no records on that thread. The synthetic continuation regression reduced a 49,294-byte steering entry to a 219-byte journal line. These measurements cover provider responses and the projection fixture. End-to-end phone traffic on a populated metadata thread remains unmeasured.
+
+## Saved previews and measured Hub traffic
+
+The Mac serves saved previews for hosted Codex CLI 0.179.0. **Preview saved content** uses the derived notice ID in `GET /v2/sessions/{id}/conversation/preview?itemId=`. A current paired Observe grant is checked before work and checked again before the response, using the same grant revision. The host resolves the whole ID against a private, bounded per-session index and checks the current thread binding both times. The request names only the Latch session and derived notice. A stale, evicted, missing or unsupported reference returns 404. Authorization failure returns 403.
+
+For eligible completed commands, the host first verifies the exact saved turn and item with `thread/items/read` and requests successful command output on demand. The response preserves line breaks, redacts recognizable credential strings, control-bearing lines and path-bearing tokens, and returns at most 4,096 UTF-8 bytes. For a saved inline PNG, the same deferred item read verifies the exact image index and yields the host-only reference for `thread/images/read`. The Mac only accepts inline PNG data with at most 360 KiB and 4,194,304 pixels, and strips ancillary metadata except transparency before returning it. Preview bodies use `Cache-Control: no-store`. The app holds them in view memory and clears them when the link, conversation generation or view is no longer current. Generated images, other image formats, file-backed historical reads and failed command output have no historical preview. There is no persistent preview body cache.
+
+**Preview current files** keeps the existing shared-text or binary indicator. A conversation locator also requires an existing Latch session. Each read revalidates the device's Control grant, shared root and file. The file opened is the version on disk at read time.
+
+### Same-thread measurement on macOS
+
+The live hosted Codex process ran 26 turns against a disposable loopback Responses fixture. The sample turn attached two identical 192 × 192 PNGs in distinct input positions and ran a real shell command with 63,065 bytes of saved output. Two loopback Hub gateways projected the same recorded journal prefix and completed-turn suffix into independent Hub stores. The baseline used the same build with historical notices disabled in its copied session binding. The enabled gateway followed the live journal. Counts are actual JSON payload bytes, excluding HTTP and WebSocket framing.
+
+| Hub payload | Baseline | Preview-enabled | Change |
+| --- | ---: | ---: | ---: |
+| Full snapshot after the sample turn | 42,025 | 42,708 | +683 |
+| All captured updates for the sample turn | 2,651 | 3,569 | +918 |
+| One inline PNG preview, on demand | — | 147,876 | |
+| Redacted command output preview, on demand | — | 4,275 | |
+
+Codex returned 364,386 bytes over three single-item pages with full payloads and 2,915 bytes with both deferrals, a reduction of 99.2%. Both passes returned the same three item IDs in the same order. A fresh private app-server connection hydrated both image positions and the command. Each native image response was 147,894 bytes. The native command response was 66,963 bytes. A wrong image source key was rejected and a missing item ID returned an empty list. The live Hub refused an unknown handle with 404 and the same valid handle after pairing revocation with 403. The two identical images became distinct notices. A Hub reconnect yielded all three saved-content IDs once each, and a state-only reconnect recovered the same IDs in two-item history pages. After stopping Latch and its app-server, an exact-thread cold resume projected all three saved previews again from the persisted root completions. Their new Latch session IDs resolved, and an original handle was refused in the new session.
+
+The local generated-image fixture produced no persisted generated image item to hydrate. Generated-image history stays outside the qualified preview surface.
+
+The measured provider-page reduction did not translate into a Hub traffic saving. The existing Hub projection keeps image bytes and command output out of snapshots and updates. Only the added notices travel until a preview is opened. Deferred provider reads remain scoped to explicit preview requests.

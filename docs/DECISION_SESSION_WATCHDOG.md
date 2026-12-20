@@ -172,7 +172,8 @@ synthetic fixtures still match), `claude.api_retry@2` and
 `codex.exit_error@1`. Claude Code 2.1.353 brought `claude.permission@2` and
 `claude.choice@2` (dialogs held back by an unsent message),
 `claude.login_required@2`, `claude.rate_limit@2` (result-row glyphs),
-`claude.api_retry@3` (countdown in the activity row, give-up screen) and
+`claude.api_retry@3` (countdown in the activity row, give-up screen),
+`claude.workspace_trust@3` ("Trust this folder?" heading) and
 `claude.remote_control@1`, whose layout has not been captured. `scripts/synth-watchdog-vt.py`
 keeps `RULE_VERSIONS` in step with the rules.
 

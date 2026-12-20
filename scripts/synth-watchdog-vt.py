@@ -115,6 +115,22 @@ def claude_trust(cols):
     return rows
 
 
+def claude_trust_this_folder(cols):
+    """The 2.1.353 dialog, as captured in claude-code-trust-prompt-this-folder."""
+    rows = ["", rule(cols), " Trust this folder?", "", " /home/user/project", ""]
+    rows += wrap(
+        "Files here can run code without asking. Learn more: https://code.claude.com/docs",
+        cols,
+    )
+    return rows + [
+        "",
+        " ❯ No, exit",
+        "   Yes, I trust this folder",
+        "",
+        " enter to confirm · esc to cancel",
+    ]
+
+
 def claude_permission(cols):
     return [
         rule(cols),
@@ -521,7 +537,7 @@ def codex_exit_turn(cell):
 
 # Rules whose current version is not 1; keep in step with crates/latch/src/watchdog/rules.
 RULE_VERSIONS = {
-    "claude.workspace_trust": 2,
+    "claude.workspace_trust": 3,
     "claude.remote_control": 2,
     "claude.permission": 2,
     "claude.choice": 2,
@@ -710,6 +726,27 @@ def cases():
         signature=True, modeled_on=CLAUDE_MODEL + ". Limit result wording not captured.",
         description="The limit result row above an idle composer, reset time without a zone.",
     )
+    trust_model = (
+        CLAUDE_MODEL + ". Wording and layout from the captured "
+        "claude-code-trust-prompt-this-folder case (2.1.353)."
+    )
+    trust = claude_trust_this_folder
+    for variant, screen, signature, text in (
+        ("positive", trailing_primary(trust), True, "The 2.1.353 trust dialog, live, at 80x24."),
+        ("quoted", quoted_claude(trust), True,
+         "The 2.1.353 trust dialog quoted in assistant output above an idle composer."),
+        ("shell-cat", shell_cat(trust), False,
+         "The 2.1.353 trust dialog printed by cat in a shell, prompt below it."),
+        ("stale", stale_claude(trust), True,
+         "The 2.1.353 trust dialog answered and left above newer output and an idle composer."),
+    ):
+        live = variant == "positive"
+        out["wd-claude-trust-this-folder-" + ("80x24" if live else variant)] = dict(
+            agent="claude" if signature else None, rule="claude.workspace_trust", variant=variant,
+            size=(80, 24) if live else (100, 30), screen=screen,
+            expect=expect("claude.workspace_trust", "needs_input", "workspace_trust") if live else None,
+            signature=signature, modeled_on=trust_model, description=text,
+        )
     held_model = CLAUDE_MODEL + ". Held form from the captured claude-code-permission-held case (2.1.353)."
     for cols, rows in ((80, 24), (200, 50)):
         out["wd-claude-permission-held-%dx%d" % (cols, rows)] = dict(

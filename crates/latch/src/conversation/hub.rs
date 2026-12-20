@@ -4,7 +4,6 @@
 //! subscribes to this actor boundary; every state change remains serialized here.
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -148,6 +147,15 @@ pub struct OperationRecord {
     /// a conflict rather than a silent replay of the first request.
     #[serde(default)]
     pub payload_digest: Option<String>,
+    /// Admitted as an orchestrator's wake alert, not a person's message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake: bool,
+    /// The transcript row this became, kept for an alert and for a person's
+    /// message that reads exactly like one, so reading the source again after
+    /// a rebuild labels the row the same way. Any send has it when its row was
+    /// observed before its outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_item_id: Option<ConversationItemId>,
 }
 #[derive(Clone, Debug)]
 pub enum SubscriberEvent {
@@ -323,6 +331,9 @@ impl ConversationHub {
                 restore_operations(&mut operations, batch.operation_records);
             }
             for record in &mut operations {
+                if let Some(source) = record.source_item_id.as_ref().filter(|_| !record.wake) {
+                    projection.note_personal_alert_row(source.clone());
+                }
                 if record.outcome == OperationOutcome::Started {
                     record.outcome = match &record.queue_delivery {
                         Some(delivery) => queue_outcome(queue_item_id(record), delivery),
@@ -334,10 +345,16 @@ impl ConversationHub {
         })();
         let (projection, operations) = match restored {
             Ok(Some(restored)) => restored,
-            Ok(None) => (Projection::new(fresh_epoch(), state), VecDeque::new()),
+            Ok(None) => (
+                Projection::new(OperationEpoch::fresh(), state),
+                VecDeque::new(),
+            ),
             Err(_) => {
                 cache.discard()?;
-                (Projection::new(fresh_epoch(), state), VecDeque::new())
+                (
+                    Projection::new(OperationEpoch::fresh(), state),
+                    VecDeque::new(),
+                )
             }
         };
         let actions = connector.actions();
@@ -675,14 +692,14 @@ impl ConversationHub {
                 } if !record.reconciled && record.queue_delivery.is_none() => {
                     actor.projection.item(id).and_then(|item| {
                         if let super::ConversationItemKind::Message {
-                            role: super::MessageRole::User,
+                            role: role @ (super::MessageRole::User | super::MessageRole::Wake),
                             text,
                             // An accepted Steer can refer to an owned queue row.
                             // Only its owner can confirm which source item belongs to it.
                             status: super::MessageStatus::Submitted | super::MessageStatus::Queued,
                         } = &item.kind
                         {
-                            Some((record.id.clone(), id.clone(), text.clone()))
+                            Some((record.id.clone(), id.clone(), text.clone(), role.clone()))
                         } else {
                             None
                         }
@@ -744,31 +761,46 @@ impl ConversationHub {
                 continue;
             }
             if let super::ConnectorMutation::Upsert(item) = &mut mutation {
-                if let super::ConversationItemKind::Message {
-                    role: super::MessageRole::User,
-                    text,
-                    status: super::MessageStatus::Observed,
-                } = &item.kind
-                {
+                let prompt = match &item.kind {
+                    super::ConversationItemKind::Message {
+                        role: super::MessageRole::User,
+                        text,
+                        status: super::MessageStatus::Observed,
+                    } => Some(text.clone()),
+                    _ => None,
+                };
+                if let Some(text) = prompt {
                     if operations
                         .iter()
                         .any(|record| supplied_source(record, &item.id))
                     {
                         continue;
                     }
-                    if let Some(index) = reconciliation_candidates
+                    let observed_role = if let Some(index) = reconciliation_candidates
                         .iter()
-                        .position(|(_, _, submitted_text)| submitted_text == text)
+                        .position(|(_, _, submitted_text, _)| *submitted_text == text)
                     {
-                        let (operation_id, correlation, _) =
+                        let (operation_id, correlation, _, submitted_role) =
                             reconciliation_candidates.remove(index);
                         let record = operations
                             .iter_mut()
                             .find(|record| record.id == operation_id)
                             .expect("candidate operation exists");
-                        item.id = correlation;
+                        let source = std::mem::replace(&mut item.id, correlation);
+                        remember_source(&mut projection, record, &text, source);
                         record.reconciled = true;
                         reconciled_records.push(serde_json::to_value(record.clone())?);
+                        submitted_role
+                    } else {
+                        let (role, claimed) =
+                            super::wake::claim_unmatched(&mut operations, &projection, item, &text);
+                        if let Some(index) = claimed {
+                            reconciled_records.push(serde_json::to_value(&operations[index])?);
+                        }
+                        role
+                    };
+                    if let super::ConversationItemKind::Message { role, .. } = &mut item.kind {
+                        *role = observed_role;
                     }
                 }
             }
@@ -896,6 +928,15 @@ impl ConversationHub {
             Ok(Err(_)) => anyhow::bail!("observation wait worker stopped"),
             Err(_) => anyhow::bail!("observation wait deadline exceeded"),
         }
+    }
+    /// Drops every receipt, as their retention period does.
+    #[cfg(test)]
+    pub(super) fn forget_operations(&self, id: &ConversationId) {
+        let mut hub = self.inner.lock().expect("hub poisoned");
+        let actor = hub.sessions.get_mut(id).expect("known conversation");
+        actor.operations.clear();
+        let snapshot = actor.projection.snapshot(CACHE_PAGE);
+        actor.cache.compact(&snapshot, &[], &[]).unwrap();
     }
     /// Runs an authorized action on the one serialized connector worker.  A
     /// deadline after dispatch is deliberately ambiguous, never auto-retried.
@@ -1161,6 +1202,8 @@ impl ConversationHub {
                 });
             }
         }
+        let wake = action.id == super::ACTION_SEND_MESSAGE
+            && super::wake::admits(device.as_deref(), &operation_id, &action.payload);
         let record = OperationRecord {
             id: operation_id,
             epoch: epoch.clone(),
@@ -1171,6 +1214,8 @@ impl ConversationHub {
             queue_delivery: None,
             device,
             payload_digest,
+            wake,
+            source_item_id: None,
         };
         actor.cache.append(&super::CacheBatch {
             mutations: vec![],
@@ -1297,16 +1342,30 @@ impl ConversationHub {
                 OperationOutcome::Accepted { .. } | OperationOutcome::Queued { .. }
             );
             let mut settled = None;
+            let mut wake = operations[index].wake;
             if let Some(target_index) = target
                 .filter(|_| accepted)
                 .and_then(|id| queued_record(&operations, id))
             {
                 let target = &mut operations[target_index];
                 target.reconciled = true;
+                wake |= target.wake;
                 settled = correlation(target);
                 updated.push(serde_json::to_value(&*target)?);
             }
             match connector_outcome {
+                // The agent recorded the prompt before it answered the send, so
+                // its row is already shown and a second one would stay forever.
+                OperationOutcome::Accepted { correlation: None }
+                | OperationOutcome::Queued { correlation: None }
+                    if is_send && operations[index].source_item_id.is_some() =>
+                {
+                    let record = &mut operations[index];
+                    record.reconciled = true;
+                    OperationOutcome::Accepted {
+                        correlation: record.source_item_id.clone(),
+                    }
+                }
                 OperationOutcome::Accepted { correlation: None }
                 | OperationOutcome::Queued { correlation: None }
                     if is_send || is_steer =>
@@ -1315,6 +1374,7 @@ impl ConversationHub {
                     let queued = matches!(connector_outcome, OperationOutcome::Queued { .. });
                     changes.push(projection.apply_connector(message_mutation(
                         item_id.clone(),
+                        prompt_role(wake),
                         queue_text(&operations[index]).to_owned(),
                         if queued {
                             super::MessageStatus::Queued
@@ -1481,8 +1541,34 @@ fn queue_outcome(item_id: ConversationItemId, delivery: &QueueDelivery) -> Opera
     }
 }
 
+/// Binds a send to the row it became when only the receipt tells an alert from
+/// a person's identical words.
+fn remember_source(
+    projection: &mut Projection,
+    record: &mut OperationRecord,
+    text: &str,
+    source: ConversationItemId,
+) {
+    if !record.wake {
+        if !super::wake::is_alert_text(text) {
+            return;
+        }
+        projection.note_personal_alert_row(source.clone());
+    }
+    record.source_item_id = Some(source);
+}
+
+fn prompt_role(wake: bool) -> super::MessageRole {
+    if wake {
+        super::MessageRole::Wake
+    } else {
+        super::MessageRole::User
+    }
+}
+
 fn message_mutation(
     id: ConversationItemId,
+    role: super::MessageRole,
     text: String,
     status: super::MessageStatus,
     created_at: Option<String>,
@@ -1491,11 +1577,7 @@ fn message_mutation(
         parent_subagent_id: None,
         id,
         created_at: created_at.unwrap_or_else(crate::time::now_rfc3339_secs),
-        kind: super::ConversationItemKind::Message {
-            role: super::MessageRole::User,
-            text,
-            status,
-        },
+        kind: super::ConversationItemKind::Message { role, text, status },
     })
 }
 
@@ -1509,12 +1591,14 @@ fn update_queue(
     let item_id = queue_item_id(record);
     let mut changes = Vec::new();
     if let QueueDelivery::Delivered { source_item_id } = &delivery {
+        let text = queue_text(record).to_owned();
+        remember_source(projection, record, &text, source_item_id.clone());
         if source_item_id != &item_id
             && projection.item(source_item_id).is_some_and(|item| {
                 matches!(
                     item.kind,
                     super::ConversationItemKind::Message {
-                        role: super::MessageRole::User,
+                        role: super::MessageRole::User | super::MessageRole::Wake,
                         status: super::MessageStatus::Observed,
                         ..
                     }
@@ -1528,7 +1612,14 @@ fn update_queue(
         }
     }
     let existing = projection.item(&item_id);
-    if delivery == QueueDelivery::Withdrawn {
+    // An alert is shown once it is on its way to the agent. One still held has
+    // told the agent nothing, and one refused never will.
+    let hidden = record.wake
+        && matches!(
+            delivery,
+            QueueDelivery::Held | QueueDelivery::Refused { .. }
+        );
+    if hidden || delivery == QueueDelivery::Withdrawn {
         if existing.is_some() {
             changes.push(
                 projection.apply_connector(super::ConnectorMutation::Remove(item_id.clone()))?,
@@ -1537,6 +1628,7 @@ fn update_queue(
     } else {
         changes.push(projection.apply_connector(message_mutation(
             item_id.clone(),
+            prompt_role(record.wake),
             queue_text(record).to_owned(),
             super::MessageStatus::HostQueue(delivery.clone()),
             existing.map(|item| item.created_at.clone()),
@@ -1771,7 +1863,9 @@ fn prune_operations(records: &mut VecDeque<OperationRecord>) -> bool {
 /// Replaces the operation epoch, re-bases every subscriber on a snapshot, and
 /// persists the new base so a restart cannot resurrect the old epoch.
 fn rotate_operation_epoch(actor: &mut SessionActor) -> Result<()> {
-    actor.projection.rotate_operation_epoch(fresh_epoch());
+    actor
+        .projection
+        .rotate_operation_epoch(OperationEpoch::fresh());
     let records = actor
         .operations
         .iter()
@@ -1827,15 +1921,6 @@ fn canonical_json(value: &serde_json::Value) -> String {
         }
         other => other.to_string(),
     }
-}
-fn fresh_epoch() -> OperationEpoch {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = crate::util::unix_nanos();
-    OperationEpoch::new(format!(
-        "op-{:x}-{nanos:x}-{:x}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ))
 }
 
 #[cfg(test)]
@@ -2639,6 +2724,7 @@ mod tests {
             vec![
                 message_mutation(
                     terminal.clone(),
+                    MessageRole::User,
                     "same text".into(),
                     MessageStatus::Observed,
                     None,
@@ -2647,6 +2733,7 @@ mod tests {
                 delivered.clone(),
                 message_mutation(
                     source.clone(),
+                    MessageRole::User,
                     "same text".into(),
                     MessageStatus::Observed,
                     None,
@@ -2828,7 +2915,13 @@ mod tests {
                     item_id: item.clone(),
                     delivery: QueueDelivery::Uncertain,
                 },
-                message_mutation(source.clone(), text.into(), MessageStatus::Observed, None),
+                message_mutation(
+                    source.clone(),
+                    MessageRole::User,
+                    text.into(),
+                    MessageStatus::Observed,
+                    None,
+                ),
             ],
         )
         .unwrap();

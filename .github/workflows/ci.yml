@@ -28,9 +28,12 @@ jobs:
       # generator; the screen rules themselves run in the Rust suite.
       - name: Synthetic watchdog fixtures
         run: python3 scripts/synth-watchdog-vt.py --check
-      # The live check needs a Codex sign-in; this covers its judgements.
-      - name: Codex queue qualification self-test
-        run: python3 scripts/qualify-codex-queue.py --self-test
+      # The checks themselves run a real agent on a Mac (`just qualify`); this
+      # covers their judgements.
+      - name: Agent qualification self-tests
+        run: |
+          python3 scripts/qualify-codex-queue.py --self-test
+          python3 scripts/qualify-agent.py --self-test
       # The mobile app generates its Swift types from the same schemas and
       # vendors the copies it was generated from. This fails while the app
       # still speaks an older contract than the one in this commit, which is

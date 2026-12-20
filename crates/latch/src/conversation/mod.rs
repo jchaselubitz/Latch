@@ -12,6 +12,7 @@ mod model;
 mod observation_wake;
 mod pending;
 mod projection;
+mod wake;
 
 pub use cache::*;
 pub use connector::*;
@@ -21,3 +22,4 @@ pub use model::*;
 pub use observation_wake::ObservationWake;
 pub use pending::*;
 pub use projection::*;
+pub use wake::WAKE_ALERT;

@@ -35,5 +35,7 @@ More focused documentation:
   embeddable web SDK, plus its
   [phased implementation guide](../planning/RICH_CONVERSATION_UI_IMPLEMENTATION_PLAN.md)
 - [TypeScript gateway integration](REMOTE_SDK.md)
+- [Qualifying agent releases](AGENT_QUALIFICATION.md) — check a new Codex or
+  Claude Code version with one command, and what to do with the result
 - [architecture rules](ARCHITECTURE_RULES.md) and
   [CLI release process](CLI_RELEASES.md)

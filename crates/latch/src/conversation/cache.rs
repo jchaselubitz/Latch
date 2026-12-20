@@ -45,6 +45,9 @@ struct CompactCache {
     #[serde(default)]
     connector_checkpoint: Vec<u8>,
     journal_generation: String,
+    /// Absent in a cache written before wake alerts had their own role.
+    #[serde(default)]
+    wake_alerts_labelled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,14 +104,23 @@ impl ConversationCache {
         if bytes.len() > MAX_JOURNAL_BYTES as usize {
             bail!("conversation compact cache exceeds bound");
         }
-        let cached: CompactCache =
+        let mut cached: CompactCache =
             serde_json::from_slice(&bytes).context("invalid conversation compact cache")?;
         *self
             .journal_generation
             .lock()
             .map_err(|_| anyhow::anyhow!("conversation cache generation lock poisoned"))? =
             Some(cached.journal_generation.clone());
-        let journal = self.load_journal(&cached.journal_generation)?;
+        let mut journal = self.load_journal(&cached.journal_generation)?;
+        if !cached.wake_alerts_labelled {
+            super::wake::label_cached(
+                &mut cached.snapshot,
+                &mut journal
+                    .iter_mut()
+                    .flat_map(|batch| &mut batch.mutations)
+                    .map(|stamped| &mut stamped.mutation),
+            );
+        }
         Ok(Some((
             cached.snapshot,
             cached.operations,
@@ -158,6 +170,7 @@ impl ConversationCache {
             operations: operations.to_vec(),
             connector_checkpoint: connector_checkpoint.to_vec(),
             journal_generation: journal_generation.clone(),
+            wake_alerts_labelled: true,
         })?;
         if payload.len() > MAX_JOURNAL_BYTES as usize {
             bail!("conversation compact cache exceeds bound");

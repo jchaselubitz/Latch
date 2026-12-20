@@ -1,5 +1,5 @@
 // Generated from schemas/remote-access/v2/*.schema.json; do not edit by hand.
-// Canonical schema set SHA-256: d7e4b51287f89ee95430291eac44b28d032aac6459db25d897b3bec4d52c6917
+// Canonical schema set SHA-256: 9fe2cc0a56460a9f7104462308005bb1ef5f0cb4bc355a5ba206639d7a6fae94
 
 
 export type TerminalCloseReason =
@@ -432,7 +432,7 @@ export type ConversationServerMessage =
   | { type: "error"; code: string; message: string; };
 export type ConversationClientMessage =
   | { type: "resume"; generation?: string | null; afterRevision?: number | null; }
-  | { type: "send_message"; operationEpoch: string; operationId: string; text: string; }
+  | { type: "send_message"; operationEpoch: string; operationId: string; text: string; origin?: "wake_alert"; }
   | { type: "steer_message"; operationEpoch: string; operationId: string; expectedTurnId: string; text: string; queuedItemId?: string; }
   | { type: "withdraw_message"; operationEpoch: string; operationId: string; itemId: string; }
   | { type: "resolve_request"; operationEpoch: string; operationId: string; requestId: string; choice: string; answers?: never; optionId?: never; text?: never; form?: never; } | { type: "resolve_request"; operationEpoch: string; operationId: string; requestId: string; answers: Record<string, string>; choice?: never; optionId?: never; text?: never; form?: never; } | { type: "resolve_request"; operationEpoch: string; operationId: string; requestId: string; optionId: string; text?: string; form?: Record<string, unknown>; choice?: never; answers?: never; }

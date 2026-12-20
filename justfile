@@ -28,6 +28,12 @@ security-latchd:
     cargo clippy -p latchd --all-targets -- -D warnings
     cargo test -p latchd
 
+# Qualify one agent release on this Mac, for example `just qualify codex
+# 0.180.0` or `just qualify claude 2.1.360`. Needs no account. See
+# docs/AGENT_QUALIFICATION.md.
+qualify agent version *options:
+    python3 scripts/qualify-agent.py {{agent}} {{version}} {{options}}
+
 check:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings

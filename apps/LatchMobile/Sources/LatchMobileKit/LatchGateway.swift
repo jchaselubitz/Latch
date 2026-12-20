@@ -359,6 +359,20 @@ public actor LatchGateway {
         )
     }
 
+    /// Fetches saved inline content named by a notice in this conversation.
+    public func conversationSavedPreview(sessionID: String, itemID: String) async throws -> ConversationSavedPreview {
+        let suffix = sessionID.utf8.dropFirst(4)
+        guard sessionID.hasPrefix("ses_"), !suffix.isEmpty,
+              suffix.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }),
+              itemID.hasPrefix("derived-"), itemID.utf8.count == 72 else {
+            throw LatchError.invalidURL("conversation preview")
+        }
+        return try await request(
+            method: "GET", path: "/v2/sessions/\(sessionID)/conversation/preview",
+            queryItems: [URLQueryItem(name: "itemId", value: itemID)]
+        )
+    }
+
     /// Repositories the Mac offers to open: the working trees of its running
     /// sessions, and the ones any paired phone opened recently. The Mac keeps
     /// that list; this phone stores none of it.

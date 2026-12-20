@@ -4,7 +4,7 @@ use axum::http::header;
 
 #[test]
 fn every_registered_handler_comes_from_the_shared_route_table() {
-    assert_eq!(ROUTES.len(), 56);
+    assert_eq!(ROUTES.len(), 57);
     let mut ids = ROUTES.iter().map(|route| route.id).collect::<Vec<_>>();
     ids.sort_by_key(|id| *id as u8);
     ids.dedup();
@@ -1276,6 +1276,35 @@ fn enroll_git_phone(harness: &Harness, fixture: char) -> String {
 }
 
 #[tokio::test]
+async fn historical_previews_recheck_pairing_and_hide_missing_references() {
+    let harness = harness().await;
+    let device = enroll_git_phone(&harness, 'a');
+    let target = format!(
+        "/v2/sessions/{}/conversation/preview?itemId=derived-{}",
+        SessionId::generate(),
+        "a".repeat(64)
+    );
+    assert_eq!(
+        send(&harness, "GET", &target, Some("observe"), "").await.0,
+        403
+    );
+    remote_access::grant(&harness.home, &device, Grant::Observe).unwrap();
+    assert_eq!(
+        send_as_device(&harness, "GET", &target, &device, "")
+            .await
+            .0,
+        404
+    );
+    remote_access::revoke(&harness.home, &device).unwrap();
+    assert_eq!(
+        send_as_device(&harness, "GET", &target, &device, "")
+            .await
+            .0,
+        403
+    );
+}
+
+#[tokio::test]
 async fn shared_files_are_device_scoped_and_leave_the_legacy_picker_available() {
     let harness = harness().await;
     let owner = enroll_git_phone(&harness, 'a');
@@ -1306,6 +1335,7 @@ async fn shared_files_are_device_scoped_and_leave_the_legacy_picker_available() 
     let session = crate::session::paths::SessionId::generate();
     let paths = harness.home.session(&session);
     std::fs::create_dir_all(paths.dir()).unwrap();
+    std::fs::write(paths.meta(), b"{}").unwrap();
     crate::observer::codex::metadata::register(
         paths.dir(),
         &locator,
@@ -1319,6 +1349,12 @@ async fn shared_files_are_device_scoped_and_leave_the_legacy_picker_available() 
         send_as_device(&harness, "GET", &lazy, &owner, "").await,
         (200, serde_json::json!({"kind": "text", "text": "one\n"}))
     );
+    std::fs::remove_file(paths.meta()).unwrap();
+    assert_eq!(
+        send_as_device(&harness, "GET", &lazy, &owner, "").await.0,
+        404
+    );
+    std::fs::write(paths.meta(), b"{}").unwrap();
     assert_eq!(
         send_as_device(&harness, "GET", &lazy, &other, "").await.0,
         404

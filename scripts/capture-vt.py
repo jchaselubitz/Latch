@@ -26,7 +26,9 @@ account names, e-mail addresses and URL paths/queries are masked with
 same-length filler, so column layout and recorded resize offsets stay exact.
 Claude Code dialogs (permission, question, plan) are recorded from the real TUI
 talking to a stand-in Messages API on 127.0.0.1 (`MockApi`), so a re-record
-needs no account, spends no tokens and always reaches the same dialog. The one
+needs no account, spends no tokens and always reaches the same dialog.
+`--root` writes into a copy of the fixtures instead of the tracked ones; that is
+how scripts/qualify-agent.py records a new Claude Code release. The one
 exception, `claude-code-remote-control-prompt`, needs a claude.ai sign-in: see
 `signed_in_home`.
 For agent cases the agent's `--version` output is stored in meta.json; the
@@ -47,6 +49,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -116,39 +119,40 @@ def record(
     start = time.monotonic()
     deadline = start + seconds
 
-    while time.monotonic() < deadline:
-        now = time.monotonic() - start
-        while pending_keys and now >= pending_keys[0][0]:
-            os.write(fd, pending_keys.pop(0)[1])
-        if pending_resize and now >= pending_resize[0]:
-            _, new_cols, new_rows = pending_resize
-            pending_resize = None
-            resizes.append(
-                {"at_byte": len(out), "cols": new_cols, "rows": new_rows}
-            )
-            set_size(fd, new_cols, new_rows)
-        ready, _, _ = select.select([fd], [], [], 0.1)
-        if not ready:
-            continue
-        try:
-            chunk = os.read(fd, 65536)
-        except OSError as exc:
-            if exc.errno in (errno.EIO, errno.EBADF):
+    try:
+        while time.monotonic() < deadline:
+            now = time.monotonic() - start
+            while pending_keys and now >= pending_keys[0][0]:
+                os.write(fd, pending_keys.pop(0)[1])
+            if pending_resize and now >= pending_resize[0]:
+                _, new_cols, new_rows = pending_resize
+                pending_resize = None
+                resizes.append(
+                    {"at_byte": len(out), "cols": new_cols, "rows": new_rows}
+                )
+                set_size(fd, new_cols, new_rows)
+            ready, _, _ = select.select([fd], [], [], 0.1)
+            if not ready:
+                continue
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError as exc:
+                if exc.errno in (errno.EIO, errno.EBADF):
+                    break
+                raise
+            if not chunk:
                 break
-            raise
-        if not chunk:
-            break
-        out += chunk
-
-    try:
-        os.kill(pid, 9)
-        os.waitpid(pid, 0)
-    except OSError:
-        pass
-    try:
-        os.close(fd)
-    except OSError:
-        pass
+            out += chunk
+    finally:
+        try:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
     return bytes(out), resizes
 
@@ -741,9 +745,21 @@ def case_definitions():
             seconds=10.0,
             note="Codex startup in an untrusted directory: the project-trust prompt (signed in).",
         ),
+        "claude-code-trust-prompt-this-folder": dict(
+            argv=["claude"],
+            cwd=_fresh_dir,
+            claude_home=True,
+            mock=dict(),
+            seconds=8.0,
+            note=(
+                "Claude Code startup in an untrusted directory: the 'Trust this folder?' "
+                "dialog, first seen in 2.1.353."
+            ),
+        ),
+        # Kept as 2.1.346 drew it; newer releases draw the case above instead.
         "claude-code-trust-prompt-unnumbered": dict(
             argv=["claude"],
-            cwd=_fresh_dir(),
+            cwd=_fresh_dir,
             seconds=8.0,
             note=(
                 "Claude Code startup in an untrusted directory, the unnumbered dialog "
@@ -752,7 +768,7 @@ def case_definitions():
         ),
         "codex-trust-prompt-no-update-check": dict(
             argv=["codex", "-c", "check_for_update_on_startup=false"],
-            cwd=_fresh_dir(git=True),
+            cwd=lambda: _fresh_dir(git=True),
             seconds=10.0,
             note=(
                 "Codex startup in an untrusted git repository with the update check off: "
@@ -761,7 +777,7 @@ def case_definitions():
         ),
         "codex-update-prompt": dict(
             argv=["codex"],
-            cwd=_fresh_dir(),
+            cwd=_fresh_dir,
             seconds=10.0,
             note="Codex startup while a newer release exists: the full-screen 'Update available' prompt.",
         ),
@@ -857,21 +873,30 @@ def write_case(name: str, spec: dict) -> None:
         env["CLAUDE_CONFIG_DIR"], names = home
         # macOS keys the stored sign-in by account name.
         env["USER"] = os.environ.get("USER", "")
+    if spec["argv"][0] == "claude":
+        # A recording must not update the Claude Code it records.
+        env.setdefault("DISABLE_AUTOUPDATER", "1")
     config = _claude_home() if spec.get("claude_home") else None
     if config:
         env["CLAUDE_CONFIG_DIR"] = config
-    data, resizes = record(
-        spec["argv"],
-        cwd=spec.get("cwd"),
-        seconds=spec.get("seconds", 8.0),
-        cols=cols,
-        rows=rows,
-        keys=spec.get("keys", ()),
-        resize=spec.get("resize"),
-        env=env,
-    )
-    if config:
-        shutil.rmtree(config, ignore_errors=True)
+    # A callable makes a fresh directory for this recording.
+    cwd = spec.get("cwd")
+    fresh = cwd() if callable(cwd) else None
+    try:
+        data, resizes = record(
+            spec["argv"],
+            cwd=fresh or cwd,
+            seconds=spec.get("seconds", 8.0),
+            cols=cols,
+            rows=rows,
+            keys=spec.get("keys", ()),
+            resize=spec.get("resize"),
+            env=env,
+        )
+    finally:
+        for scratch in (config, fresh):
+            if scratch:
+                shutil.rmtree(scratch, ignore_errors=True)
     if not data:
         print("skip %s: recorded no output" % name, file=sys.stderr)
         return
@@ -923,12 +948,27 @@ def write_case(name: str, spec: dict) -> None:
 
 
 def main() -> int:
-    cases = case_definitions()
+    global VT_DIR, COMPOSER_DIR
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="case names to record")
     parser.add_argument("--all", action="store_true", help="record every case")
     parser.add_argument("--list", action="store_true", help="list case names")
+    parser.add_argument("--list-unattended", action="store_true",
+                        help="list the Claude Code cases that need no account")
+    parser.add_argument("--root", help="write under this copy of the repository's fixtures/")
     args = parser.parse_args()
+    # A stopped recording still ends its agent and removes its folders.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    if args.root:
+        VT_DIR = os.path.join(args.root, "fixtures", "vt")
+        COMPOSER_DIR = os.path.join(args.root, "fixtures", "conversation", "claude", "composer")
+    cases = case_definitions()
+
+    if args.list_unattended:
+        for name in sorted(cases):
+            if cases[name]["argv"][0] == "claude" and cases[name].get("claude_home"):
+                print(name)
+        return 0
 
     if args.list:
         for name in sorted(cases):

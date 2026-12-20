@@ -27,7 +27,7 @@ use crate::session::{
 };
 
 pub(crate) const ACTIVITY_JOURNAL: &str = "codex-activity.jsonl";
-const MAX_RECORD: usize = 1024 * 1024;
+use transcript::MAX_RECORD_BYTES as MAX_RECORD;
 const MAX_FRAME: usize = 8 * MAX_RECORD;
 const IO_TIMEOUT: Duration = Duration::from_millis(250);
 const SUBSCRIBE_INTERVAL: Duration = Duration::from_millis(350);
@@ -40,8 +40,10 @@ mod answers;
 pub mod host;
 mod live_requests;
 pub(crate) mod metadata;
+pub(crate) mod preview;
 pub(crate) mod queue;
 mod requests;
+pub(crate) mod transcript;
 pub(crate) use answers::submit as submit_answer;
 pub(crate) use requests::decode_presentation;
 
@@ -433,7 +435,8 @@ struct EarlyItems {
 }
 
 impl EarlyItems {
-    fn push(&mut self, event: Value) -> Result<()> {
+    fn push(&mut self, mut event: Value) -> Result<()> {
+        trim_live_item(&mut event);
         let p = &event["params"];
         if let Some(key) = item_key(&p["threadId"], &p["turnId"], &p["item"]) {
             if let Some(index) = self.events.iter().position(|old| {
@@ -480,11 +483,17 @@ struct Relay {
     journal_path: PathBuf,
     journal: ActivityJournal,
     root: Option<String>,
-    children: HashMap<String, String>,
+    children: HashMap<String, ChildThread>,
     child_offsets: HashMap<String, u64>,
     rollout: Option<PathBuf>,
     rollout_offset: u64,
     rollout_prefix_done: bool,
+    historical_previews: bool,
+}
+
+struct ChildThread {
+    parent: String,
+    has_activity: bool,
 }
 
 impl Relay {
@@ -517,6 +526,7 @@ impl Relay {
             rollout: None,
             rollout_offset: 0,
             rollout_prefix_done: false,
+            historical_previews: false,
             replay: false,
             completed: Default::default(),
         })
@@ -690,7 +700,8 @@ impl Relay {
                 path: &self.binding,
                 contents: &serde_json::to_vec(&json!({
                     "connector":"codex","source":self.journal_path,"agentSessionId":thread,
-                    "nativeTranscriptPath":self.rollout
+                    "nativeTranscriptPath":self.rollout,
+                    "historicalPreviews":self.historical_previews
                 }))?,
                 mode: FILE_MODE,
             })?;
@@ -710,10 +721,16 @@ impl Relay {
             return Ok(());
         };
         let mut offset = self.child_offsets.get(thread).copied().unwrap_or(0);
-        if offset == 0 {
+        if offset == 0
+            && !self
+                .children
+                .get(thread)
+                .is_some_and(|child| child.has_activity)
+        {
             let parent = self
                 .children
                 .get(thread)
+                .map(|child| &child.parent)
                 .filter(|parent| self.children.contains_key(*parent));
             self.append(
                 json!({"method":"thread/started","latchParentSubagentId":parent,
@@ -748,8 +765,13 @@ impl Relay {
                 if self.children.len() < MAX_SUBAGENTS
                     && (self.root.as_deref() == Some(parent) || self.children.contains_key(parent))
                 {
-                    self.children.insert(id.to_owned(), parent.to_owned());
-                    if self.rollout_prefix_done {
+                    self.remember_child(parent, id, false);
+                    if self.rollout_prefix_done
+                        && !self
+                            .children
+                            .get(id)
+                            .is_some_and(|child| child.has_activity)
+                    {
                         let parent = self.children.contains_key(parent).then_some(parent);
                         event["latchParentSubagentId"] = json!(parent);
                         self.append(event)?;
@@ -797,9 +819,7 @@ impl Relay {
                     if self.children.len() >= MAX_SUBAGENTS {
                         break;
                     }
-                    self.children
-                        .entry(child.to_owned())
-                        .or_insert_with(|| id.to_owned());
+                    self.remember_child(id, child, false);
                 }
             }
             self.append(event)?;
@@ -808,6 +828,25 @@ impl Relay {
             self.append(event)?;
         }
         Ok(())
+    }
+
+    fn remember_child(&mut self, parent: &str, id: &str, has_activity: bool) {
+        if id.is_empty() || id == parent || self.root.as_deref() == Some(id) {
+            return;
+        }
+        if let Some(child) = self.children.get_mut(id) {
+            if child.parent == parent {
+                child.has_activity |= has_activity;
+            }
+        } else if self.children.len() < MAX_SUBAGENTS {
+            self.children.insert(
+                id.to_owned(),
+                ChildThread {
+                    parent: parent.to_owned(),
+                    has_activity,
+                },
+            );
+        }
     }
 
     fn catch_up_rollout(&mut self) -> Result<()> {
@@ -850,15 +889,19 @@ impl Relay {
             }
             let newline = chunk.iter().position(|byte| *byte == b'\n');
             let count = newline.map_or(chunk.len(), |index| index + 1);
-            oversized |= line.len() + count > MAX_RECORD;
+            let next_len = line.len() + count;
+            oversized |= next_len > transcript::MAX_CODEX_ROW_BYTES;
             if !oversized {
+                if next_len > MAX_RECORD && next_len > line.capacity() {
+                    line.reserve_exact(next_len.next_power_of_two() - line.len());
+                }
                 line.extend_from_slice(&chunk[..count]);
             }
             reader.consume(count);
             position += count as u64;
             if newline.is_some() {
                 if !oversized {
-                    if let Ok(mut value) = serde_json::from_slice::<Value>(&line) {
+                    if let Some(mut value) = transcript::parse_row(&line) {
                         if observed_rollout(&value) {
                             if let Some(parent) = parent {
                                 value["latchParentSubagentId"] = json!(parent);
@@ -893,6 +936,24 @@ impl Relay {
             } else if disk["type"] == "item_completed" {
                 finished = item_key(&disk["thread_id"], &disk["turn_id"], &disk["item"]);
             }
+            // Codex 0.179 MultiAgentV2 announces the child through an item on
+            // its parent thread, including in the parent's rollout.
+            let link = match (value["method"].as_str(), p["item"]["type"].as_str()) {
+                (Some("item/started" | "item/completed"), Some("subAgentActivity")) => {
+                    (&p["threadId"], &p["item"]["agentThreadId"])
+                }
+                _ if disk["type"] == "item_completed"
+                    && disk["item"]["type"] == "SubAgentActivity" =>
+                {
+                    (&disk["thread_id"], &disk["item"]["agent_thread_id"])
+                }
+                _ => (&Value::Null, &Value::Null),
+            };
+            if let (Some(parent), Some(child)) = (link.0.as_str(), link.1.as_str()) {
+                if self.root.as_deref() == Some(parent) || self.children.contains_key(parent) {
+                    self.remember_child(parent, child, true);
+                }
+            }
         }
         if value["type"] == "compacted" {
             if let Some(record) = value.as_object_mut() {
@@ -904,50 +965,15 @@ impl Relay {
             .and_then(Value::as_object_mut)
         {
             item.remove("raw_content");
-        }
-        if let Some(item) = value
-            .pointer_mut("/params/item")
-            .and_then(Value::as_object_mut)
-        {
-            // Payloads such as MCP results and image attachments can dwarf the
-            // visible summary. The projection consumes only these fields.
-            item.retain(|key, _| {
-                matches!(
-                    key.as_str(),
-                    "type"
-                        | "id"
-                        | "text"
-                        | "content"
-                        | "summary"
-                        | "plan"
-                        | "command"
-                        | "cwd"
-                        | "exitCode"
-                        | "aggregatedOutput"
-                        | "status"
-                        | "changes"
-                        | "server"
-                        | "tool"
-                        | "success"
-                        | "query"
-                        | "path"
-                        | "savedPath"
-                        | "receiverThreadIds"
-                        | "agentsStates"
-                        | "agentThreadId"
-                        | "agentPath"
-                        | "kind"
-                )
-            });
-            if item.get("type").is_some_and(|kind| kind != "userMessage") {
-                item.remove("content");
-            }
-            if let Some(output) = item.get_mut("aggregatedOutput") {
-                if let Some(text) = output.as_str() {
-                    *output = json!(text.chars().take(1024).collect::<String>());
-                }
+            if item
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(transcript::is_user_message)
+            {
+                trim_image_blocks(item);
             }
         }
+        trim_live_item(&mut value);
         if let Some(turn) = value
             .pointer_mut("/params/turn")
             .and_then(Value::as_object_mut)
@@ -969,6 +995,70 @@ impl Relay {
             }
         }
         Ok(())
+    }
+}
+
+fn trim_live_item(value: &mut Value) {
+    if let Some(item) = value
+        .pointer_mut("/params/item")
+        .and_then(Value::as_object_mut)
+    {
+        // Payloads such as MCP results and image attachments can dwarf the
+        // visible summary. The projection consumes only these fields.
+        item.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "type"
+                    | "id"
+                    | "text"
+                    | "content"
+                    | "summary"
+                    | "plan"
+                    | "command"
+                    | "cwd"
+                    | "exitCode"
+                    | "aggregatedOutput"
+                    | "status"
+                    | "changes"
+                    | "server"
+                    | "tool"
+                    | "success"
+                    | "query"
+                    | "path"
+                    | "savedPath"
+                    | "receiverThreadIds"
+                    | "agentsStates"
+                    | "agentThreadId"
+                    | "agentPath"
+                    | "kind"
+            )
+        });
+        if item
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(transcript::is_user_message)
+        {
+            trim_image_blocks(item);
+        } else {
+            item.remove("content");
+        }
+        if let Some(output) = item.get_mut("aggregatedOutput") {
+            if let Some(text) = output.as_str() {
+                if let Some((end, _)) = text.char_indices().nth(1024) {
+                    *output = json!(&text[..end]);
+                }
+            }
+        }
+    }
+}
+
+fn trim_image_blocks(item: &mut serde_json::Map<String, Value>) {
+    if let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) {
+        for part in content {
+            if part["type"].as_str().is_some_and(transcript::is_image) {
+                *part = json!({"type":"image"});
+            }
+        }
     }
 }
 

@@ -1,0 +1,14 @@
+[H[2Juser@host:~/project$ cat prompt.txt
+
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────[22m
+ Trust this folder?
+
+ /home/user/project
+
+ Files here can run code without asking. Learn more: https://code.claude.com/docs
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+user@host:~/project$[?25h

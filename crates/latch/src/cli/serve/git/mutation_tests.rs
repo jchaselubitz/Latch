@@ -841,9 +841,17 @@ async fn receipts_left_pending_by_a_restart_are_reconciled_from_the_repository()
 
     // Accepted, but the gateway stopped before Git started.
     abandoned(&fixture, 1, commit("Never ran"), None);
-    let settled = receipt(&home, Some("phone-a"), &id(1), None)
-        .await
+    let stored = receipts::load(&home, Some("phone-a"), &id(1))
         .unwrap()
+        .unwrap();
+    let lock = receipts::try_worktree_lock(&home, &fixture.root)
+        .unwrap()
+        .unwrap();
+    // A fork on another test thread can keep this open file description
+    // alive after reconciliation returns. Model that without a timing race.
+    let inherited = lock.try_clone().unwrap();
+    let settled = super::mutation::reconcile_locked(&home, stored, &fixture.root, lock)
+        .await
         .unwrap();
     assert_eq!(settled.state, GitReceiptState::Rejected);
     assert_eq!(code(&settled), "not_applied");
@@ -854,8 +862,9 @@ async fn receipts_left_pending_by_a_restart_are_reconciled_from_the_repository()
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(code(&settled), "not_applied");
+    assert_eq!(code(&settled), "not_applied", "{settled:?}");
     assert!(settled.outcome.as_ref().unwrap().reconciled);
+    drop(inherited);
 
     // Git started and the commit it was making is there.
     fs::write(fixture.root.join("a.txt"), "a\n").unwrap();

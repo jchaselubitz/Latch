@@ -177,6 +177,42 @@ fn the_final_codex_stream_attempt_or_its_give_up_error_is_retries_exhausted() {
 }
 
 #[test]
+fn an_unnumbered_claude_trust_dialog_needs_one_of_its_two_headings() {
+    let dialog = |heading: &'static str, footer: &'static str| {
+        [
+            heading,
+            "",
+            " /tmp/project",
+            "",
+            " Files here can run code without asking.",
+            "",
+            " ❯ No, exit",
+            "   Yes, I trust this folder",
+            "",
+            footer,
+        ]
+    };
+    let kind = |rows: &[&str], alternate| kind_of(Agent::ClaudeCode, rows, alternate);
+    let footer = " enter to confirm · esc to cancel";
+    for heading in [" Accessing workspace:", " Trust this folder?"] {
+        let rows = dialog(heading, footer);
+        assert_eq!(kind(&rows, false), Some(AttentionKind::WorkspaceTrust));
+        assert_eq!(kind(&rows, true), None, "only the primary screen");
+        let mut answered = rows.to_vec();
+        answered.push("$ ls");
+        assert_eq!(kind(&answered, false), None, "something follows it");
+        assert_eq!(kind(&dialog(heading, " esc to cancel"), false), None);
+    }
+    for heading in [
+        " Delete this folder?",
+        " Trust this folder? Codex can read, edit, and run files here.",
+        " He asked: Trust this folder?",
+    ] {
+        assert_eq!(kind(&dialog(heading, footer), false), None, "{heading}");
+    }
+}
+
+#[test]
 fn both_codex_trust_dialog_wordings_match_the_current_rule_version() {
     let old = [
         "> You are in /home/user/project",

@@ -25,6 +25,8 @@ struct ChatView: View {
     @Environment(AppModel.self) private var appModel
     @State private var store: ConversationStore?
     @State private var showingFiles = false
+    @State private var showingSavedContent = false
+    @State private var savedContentGateway: LatchGateway?
     @State private var takingTerminal = false
     @State private var showingDetails = false
     /// Set while the Stop confirmation is up; ending the agent's work is
@@ -119,6 +121,12 @@ struct ChatView: View {
                     .id(store.generation)
             }
         }
+        .sheet(isPresented: $showingSavedContent, onDismiss: { savedContentGateway = nil }) {
+            if let store, let gateway = savedContentGateway {
+                ChatSavedContentList(gateway: gateway, sessionID: session.id, items: store.items)
+                    .id(store.generation)
+            }
+        }
         .navigationDestination(isPresented: $takingTerminal) {
             TerminalView(session: session, autoAttach: currentSession.isRunning)
                 .pushedOverSessionColumn()
@@ -207,8 +215,15 @@ struct ChatView: View {
         if session.connector.supportsFilePreviews, appModel.advertisesSharedFiles,
            store?.items.contains(where: { ChatFileList.label($0) != nil }) == true {
             actions.append(ChatHostAction(
-                id: MenuAction.files.rawValue, title: "Preview files", symbolName: "doc.text.magnifyingglass",
+                id: MenuAction.files.rawValue, title: "Preview current files", symbolName: "doc.text.magnifyingglass",
                 hint: "Reads current files in a folder shared by your Mac."
+            ))
+        }
+        if appModel.canReadConversationSavedContent,
+           store?.items.contains(where: { ConversationSavedPreview.label(for: $0) != nil }) == true {
+            actions.append(ChatHostAction(
+                id: MenuAction.savedContent.rawValue, title: "Preview saved content", symbolName: "photo.on.rectangle",
+                hint: "Reads inline images and command output saved in this conversation."
             ))
         }
         if repositoryRequest != nil {
@@ -233,7 +248,7 @@ struct ChatView: View {
     }
 
     private enum MenuAction: String {
-        case files, takeTerminal, openRepository, copyLink, stop
+        case files, savedContent, takeTerminal, openRepository, copyLink, stop
     }
 
     private func perform(
@@ -248,6 +263,10 @@ struct ChatView: View {
         }
         switch MenuAction(rawValue: id) {
         case .files: showingFiles = true
+        case .savedContent:
+            guard appModel.canReadConversationSavedContent, let gateway = appModel.gateway else { return }
+            savedContentGateway = gateway
+            showingSavedContent = true
         case .takeTerminal: takingTerminal = true
         case .openRepository: repositoryRequest?()
         case .copyLink: UIPasteboard.general.url = SessionDeepLink.url(forSession: session.id)
@@ -358,7 +377,7 @@ private struct ChatFileList: View {
                     ProgressView("Opening shared folders…")
                 }
             }
-            .navigationTitle("Preview files")
+            .navigationTitle("Preview current files")
             .toolbar { Button("Done") { dismiss() } }
         }
         .task {
@@ -407,6 +426,80 @@ private struct ChatFilePreview: View {
             guard !Task.isCancelled else { return }
             preview = result
             failed = result == nil
+        }
+        .onDisappear { preview = nil }
+    }
+}
+
+private struct ChatSavedContentList: View {
+    let gateway: LatchGateway
+    let sessionID: String
+    let items: [ConversationItem]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(items.reversed()) { item in
+                    if let label = ConversationSavedPreview.label(for: item) {
+                        NavigationLink(label) {
+                            ChatSavedContentPreview(gateway: gateway, sessionID: sessionID, itemID: item.id)
+                                .navigationTitle(label)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Preview saved content")
+            .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+}
+
+private struct ChatSavedContentPreview: View {
+    let gateway: LatchGateway
+    let sessionID: String
+    let itemID: String
+    @Environment(AppModel.self) private var model
+    @State private var preview: ConversationSavedPreview?
+    @State private var failed = false
+
+    private var available: Bool { model.gateway === gateway && model.canReadConversationSavedContent }
+
+    var body: some View {
+        Group {
+            if !available || failed {
+                ContentUnavailableView("Saved content unavailable", systemImage: "doc.badge.ellipsis")
+            } else if let preview {
+                switch preview {
+                case .commandOutput(let text, let truncated):
+                    ScrollView {
+                        VStack(alignment: .leading) {
+                            if truncated { Text("Partial output").foregroundStyle(.secondary) }
+                            Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding()
+                    }
+                case .inlinePNG(let data):
+                    if let image = UIImage(data: data) {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .accessibilityLabel("Saved inline image")
+                    } else {
+                        ContentUnavailableView("Image unavailable", systemImage: "photo")
+                    }
+                }
+            } else {
+                ProgressView("Reading saved content…")
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: available) {
+            preview = nil
+            failed = false
+            guard available else { return }
+            let value = try? await gateway.conversationSavedPreview(sessionID: sessionID, itemID: itemID)
+            guard !Task.isCancelled, available else { return }
+            preview = value
+            failed = value == nil
         }
         .onDisappear { preview = nil }
     }

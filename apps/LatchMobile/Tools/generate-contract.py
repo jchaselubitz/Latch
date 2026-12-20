@@ -21,6 +21,7 @@ NAMES = (
     "saved-chat-resume.schema.json",
     "agent-model-catalog.schema.json",
     "conversation-item.schema.json",
+    "conversation-preview.schema.json",
     "conversation-state.schema.json",
     "conversation-protocol.schema.json",
     "gateway-capabilities.schema.json",
