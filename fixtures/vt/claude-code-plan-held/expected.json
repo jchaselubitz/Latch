@@ -1,0 +1,12 @@
+{
+  "description": "A plan approval is waiting, but only a notice above the drafted composer says so.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "Claude has a question for you. It shows once you send or clear what you're typing.",
+    "my unsent draft"
+  ]
+}

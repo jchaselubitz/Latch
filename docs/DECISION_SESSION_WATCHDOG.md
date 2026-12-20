@@ -169,7 +169,11 @@ version's fixtures stay in the corpus as regression cases:
 matches), `codex.project_trust@2` (0.177.3 "Folder access" dialog; the @1
 synthetic fixtures still match), `claude.api_retry@2` and
 `codex.stream_retry@2` (retries exhausted, below). W20 added
-`codex.exit_error@1`. `scripts/synth-watchdog-vt.py`
+`codex.exit_error@1`. Claude Code 2.1.353 brought `claude.permission@2` and
+`claude.choice@2` (dialogs held back by an unsent message),
+`claude.login_required@2`, `claude.rate_limit@2` (result-row glyphs),
+`claude.api_retry@3` (countdown in the activity row, give-up screen) and
+`claude.remote_control@1`, whose layout has not been captured. `scripts/synth-watchdog-vt.py`
 keeps `RULE_VERSIONS` in step with the rules.
 
 ## Codex update prompt (W14 D6, W15)
@@ -228,8 +232,9 @@ Codex, as its own observation rather than as "confirmed work" (below).
 final attempt ("(attempt 10/10)"); `codex.stream_retry@2` when the status row
 shows the final attempt ("Reconnecting… 5/5") or when Codex's last history cell
 is its give-up error ("■ … exceeded retry limit, last status: 503 …"). The
-engine already alerts on `retries_exhausted` at once. **No live capture of
-these screens exists:** the wording is the author's reading of each agent, the
+engine already alerts on `retries_exhausted` at once. `claude.api_retry@3` reads
+the same two states as captured from 2.1.353. **No live capture of
+the older Claude form or the Codex screens exists:** the wording is the author's reading of each agent, the
 fixtures are synthetic, and the coverage document marks them so. Claude Code's
 error after the final attempt fails is still not told apart from an ordinary
 failed turn on screen; Hub turn errors (below) cover that case where the Hub

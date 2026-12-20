@@ -81,11 +81,31 @@ impl OptionList<'_> {
     }
 }
 
-/// The option list whose last row (an option or its description) is `last`.
+/// The option list whose last row (an option or its description) is `last`,
+/// with the pointer on exactly one option.
 pub(super) fn option_list_ending_at<'a>(
     rows: &[&'a str],
     last: usize,
     pointer: char,
+) -> Option<OptionList<'a>> {
+    options_ending_at(rows, last, pointer, 1)
+}
+
+/// The option list whose last row is `last`, with the pointer on none of its
+/// options: a dialog that is painted but takes no keys.
+pub(super) fn unselected_option_list_ending_at<'a>(
+    rows: &[&'a str],
+    last: usize,
+    pointer: char,
+) -> Option<OptionList<'a>> {
+    options_ending_at(rows, last, pointer, 0)
+}
+
+fn options_ending_at<'a>(
+    rows: &[&'a str],
+    last: usize,
+    pointer: char,
+    pointers: usize,
 ) -> Option<OptionList<'a>> {
     // Option 1 is in the same unbroken block of rows, above `last`.
     let block_start = rows[..=last]
@@ -111,7 +131,7 @@ pub(super) fn option_list_ending_at<'a>(
             return None;
         }
     }
-    (labels.len() >= 2 && selected == 1).then_some(OptionList { start, labels })
+    (labels.len() >= 2 && selected == pointers).then_some(OptionList { start, labels })
 }
 
 /// A selection dialog that is the last content on the screen: numbered

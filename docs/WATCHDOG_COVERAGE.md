@@ -15,12 +15,13 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
 | Rule | Agent | Category | Kinds | Versions covered by captured fixtures | Positives (captured / synthetic) | Negatives |
 | --- | --- | --- | --- | --- | --- | --- |
 | `claude.workspace_trust@2` | Claude Code | `needs_input` | `workspace_trust` | 2.1.346, unrecorded | 2 / 3 | 3 |
-| `claude.permission@1` | Claude Code | `needs_input` | `permission` | none (synthetic only) | 0 / 3 | 4 |
-| `claude.rate_limit@1` | Claude Code | `rate_limited` | `rate_limit` | none (synthetic only) | 0 / 4 | 3 |
-| `claude.choice@1` | Claude Code | `needs_input` | `choice`, `confirmation` | none (synthetic only) | 0 / 4 | 3 |
-| `claude.login_required@1` | Claude Code | `sign_in_required` | `sign_in` | 2.1.221 | 1 / 2 | 3 |
-| `claude.api_retry@2` | Claude Code | `connection_problem` | `retrying`, `retries_exhausted` | none (synthetic only) | 0 / 4 | 3 |
-| `claude.signature@1` | Claude Code | signature | — | 2.1.221, 2.1.346, unrecorded | 0 / 0 | 0 |
+| `claude.remote_control@1` | Claude Code | `needs_input` | `confirmation` | none (synthetic only) | 0 / 3 | 3 |
+| `claude.permission@2` | Claude Code | `needs_input` | `permission` | 2.1.353 | 2 / 5 | 5 |
+| `claude.rate_limit@2` | Claude Code | `rate_limited` | `rate_limit` | none (synthetic only) | 0 / 4 | 3 |
+| `claude.choice@2` | Claude Code | `needs_input` | `choice`, `confirmation` | 2.1.353 | 5 / 4 | 3 |
+| `claude.login_required@2` | Claude Code | `sign_in_required` | `sign_in` | 2.1.221, 2.1.353 | 2 / 2 | 3 |
+| `claude.api_retry@3` | Claude Code | `connection_problem` | `retrying`, `retries_exhausted` | 2.1.353 | 2 / 6 | 3 |
+| `claude.signature@1` | Claude Code | signature | — | 2.1.221, 2.1.346, 2.1.353, unrecorded | 0 / 0 | 0 |
 | `codex.sign_in@1` | Codex | `sign_in_required` | `sign_in` | unrecorded | 1 / 3 | 3 |
 | `codex.project_trust@2` | Codex | `needs_input` | `workspace_trust` | 0.177.3 | 1 / 4 | 3 |
 | `codex.update_prompt@1` | Codex | `needs_input` | `choice` | 0.177.3 | 1 / 2 | 3 |
@@ -46,26 +47,38 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
   - Older trust dialogs ("Do you trust the files in this folder?" with "Yes, proceed") are not matched.
   - The first captured fixture did not record the Claude Code version; the unnumbered dialog is captured from 2.1.346.
 
-### `claude.permission@1`
+### `claude.remote_control@1`
+
+- **Agent:** Claude Code
+- **Prompt:** Remote Control question ("Turn on remote control?", "Keep remote control on?"), asked before it turns on by default
+- **Required evidence:** A row reading exactly "Turn on remote control?" or "Keep remote control on?", within twelve rows above a ❯ pointer row and under no rule line in between; an "Esc to …" or "Enter to …" footer below the pointer as the last content on the screen. The options may be numbered or not.
+- **Languages:** en
+- **Positive fixtures:** `wd-claude-remote-control-100x30` (100x30, synthetic); `wd-claude-remote-control-200x50` (200x50, synthetic); `wd-claude-remote-control-80x24` (80x24, synthetic)
+- **Negative (quoted):** `wd-claude-remote-control-quoted` (100x30, synthetic)
+- **Negative (shell-cat):** `wd-claude-remote-control-shell-cat` (100x30, synthetic)
+- **Negative (stale):** `wd-claude-remote-control-stale` (100x30, synthetic)
+- **Known gaps:**
+  - No live capture: the headings are strings of the 2.1.353 binary; the option and footer layout is assumed from its other dialogs.
+
+### `claude.permission@2`
 
 - **Agent:** Claude Code
 - **Prompt:** Tool permission dialog ("Do you want to proceed?", "Do you want to make this edit…?")
-- **Required evidence:** A "Do you want to …?" question row directly above (at most one blank row) a numbered option list with the ❯ pointer on one option, option 1 "Yes…", last option "No…"; an "Esc to cancel" footer within two blank rows; the footer is the last content on the screen (primary or alternate).
+- **Required evidence:** A "Do you want to …?" question row directly above (at most one blank row) a numbered option list with the ❯ pointer on one option, option 1 "Yes…", last option "No…"; an "Esc to cancel" footer within two blank rows; the footer is the last content on the screen (primary or alternate). (@2) Or the same question and options without any pointer, a "Send or clear your message to answer" footer, and directly below it the composer frame holding a draft as the last content: the dialog is held until the draft is sent or cleared.
 - **Languages:** en
-- **Positive fixtures:** `wd-claude-permission-100x30` (100x30, synthetic); `wd-claude-permission-200x50` (200x50, synthetic); `wd-claude-permission-80x24` (80x24, synthetic)
+- **Positive fixtures:** `claude-code-permission` (100x30, captured, v2.1.353); `claude-code-permission-held` (100x30, captured, v2.1.353); `wd-claude-permission-100x30` (100x30, synthetic); `wd-claude-permission-200x50` (200x50, synthetic); `wd-claude-permission-80x24` (80x24, synthetic); `wd-claude-permission-held-200x50` (200x50, synthetic); `wd-claude-permission-held-80x24` (80x24, synthetic)
 - **Negative (pager):** `wd-shell-pager-claude-permission` (100x30, synthetic)
-- **Negative (quoted):** `wd-claude-permission-quoted` (100x30, synthetic)
+- **Negative (quoted):** `wd-claude-permission-held-quoted` (100x30, synthetic); `wd-claude-permission-quoted` (100x30, synthetic)
 - **Negative (shell-cat):** `wd-claude-permission-shell-cat` (100x30, synthetic)
 - **Negative (stale):** `wd-claude-permission-stale` (100x30, synthetic)
 - **Known gaps:**
   - Boxed pre-2.0 dialogs without a footer are not matched.
-  - No live capture yet: fixtures are synthetic, modeled on the dialog rows the connector tests use.
 
-### `claude.rate_limit@1`
+### `claude.rate_limit@2`
 
 - **Agent:** Claude Code
 - **Prompt:** Usage-limit wait: the limit options dialog, or a "limit reached · resets <time>" result above an idle composer
-- **Required evidence:** Either a selection dialog (pointer, numbered siblings, "Esc to cancel"/"Enter to confirm" footer as last content) whose heading names the limit; or a result row starting with ● at column 0 naming the limit and its reset, as the last transcript row above the composer frame, which is the last content. The reset time is parsed when shown as a clock time.
+- **Required evidence:** Either a selection dialog (pointer, numbered siblings, "Esc to cancel"/"Enter to confirm" footer as last content) whose heading names the limit; or a result row starting with ●, ⏺ or ∷ at column 0 naming the limit and its reset, as the last transcript row above the composer frame, which is the last content. The reset time is parsed when shown as a clock time.
 - **Languages:** en
 - **Positive fixtures:** `wd-claude-rate-limit-100x30` (100x30, synthetic); `wd-claude-rate-limit-200x50` (200x50, synthetic); `wd-claude-rate-limit-80x24` (80x24, synthetic); `wd-claude-rate-limit-result-100x30` (100x30, synthetic)
 - **Negative (quoted):** `wd-claude-rate-limit-quoted` (100x30, synthetic)
@@ -76,28 +89,27 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
   - An API 429 retried automatically is reported by claude.api_retry as connection_problem.
   - No live capture yet: fixtures are synthetic.
 
-### `claude.choice@1`
+### `claude.choice@2`
 
 - **Agent:** Claude Code
 - **Prompt:** Any other selection dialog (AskUserQuestion, plan approval, first-run pickers); a Yes/No pair is a confirmation
-- **Required evidence:** A numbered option list (descriptions allowed between options) with the ❯ pointer on exactly one option; an "Esc to cancel", "Enter to confirm" or "Enter to select" footer within two blank rows; the footer is the last content on the screen.
+- **Required evidence:** A numbered option list (descriptions allowed between options) with the ❯ pointer on exactly one option; an "Esc to cancel", "Enter to confirm" or "Enter to select" footer within two blank rows; the footer is the last content on the screen. (@2) Or the same list without any pointer, held above a composer draft as in claude.permission; or the row "Claude has a question for you. It shows once you send or clear what you're typing." directly above a composer frame holding a draft.
 - **Languages:** en
-- **Positive fixtures:** `wd-claude-choice-100x30` (100x30, synthetic); `wd-claude-choice-200x50` (200x50, synthetic); `wd-claude-choice-80x24` (80x24, synthetic); `wd-claude-choice-confirmation-100x30` (100x30, synthetic)
+- **Positive fixtures:** `claude-code-plan` (100x30, captured, v2.1.353); `claude-code-plan-held` (100x30, captured, v2.1.353); `claude-code-question` (100x30, captured, v2.1.353); `claude-code-question-held` (100x30, captured, v2.1.353); `claude-code-question-multi` (100x30, captured, v2.1.353); `wd-claude-choice-100x30` (100x30, synthetic); `wd-claude-choice-200x50` (200x50, synthetic); `wd-claude-choice-80x24` (80x24, synthetic); `wd-claude-choice-confirmation-100x30` (100x30, synthetic)
 - **Negative (quoted):** `wd-claude-choice-quoted` (100x30, synthetic)
 - **Negative (shell-cat):** `wd-claude-choice-shell-cat` (100x30, synthetic)
 - **Negative (stale):** `wd-claude-choice-stale` (100x30, synthetic)
 - **Known gaps:**
   - Plan approval is reported as choice, not plan_approval.
-  - Unnumbered pickers (checkbox lists without 1., 2.) are not matched.
-  - No live capture yet: fixtures are synthetic.
+  - Unnumbered pickers (checkbox lists without 1., 2.) are not matched, nor is a multi-select question while the pointer is on its Submit row.
 
-### `claude.login_required@1`
+### `claude.login_required@2`
 
 - **Agent:** Claude Code
 - **Prompt:** Turn ended with "Login expired · Please run /login" (or invalid API key / not logged in)
-- **Required evidence:** A result row starting with ● at column 0 that ends in "run /login" and names a login failure, as the last transcript row (an elapsed-time row may follow) directly above the empty composer frame, which is the last content on the screen.
+- **Required evidence:** A result row starting with ● or ⏺ at column 0 that ends in "run /login" and names a login failure, or (@2) a notice row starting with ∷ that begins "Please run /login", as the last transcript row (an elapsed-time row may follow) directly above the empty composer frame (its "Once fixed, send a message" hint counts as empty), which is the last content on the screen.
 - **Languages:** en
-- **Positive fixtures:** `claude-code-turn` (100x30, captured, v2.1.221); `wd-claude-login-200x50` (200x50, synthetic); `wd-claude-login-80x24` (80x24, synthetic)
+- **Positive fixtures:** `claude-code-login-required` (100x30, captured, v2.1.353); `claude-code-turn` (100x30, captured, v2.1.221); `wd-claude-login-200x50` (200x50, synthetic); `wd-claude-login-80x24` (80x24, synthetic)
 - **Negative (quoted):** `wd-claude-login-quoted` (100x30, synthetic)
 - **Negative (shell-cat):** `wd-claude-login-shell-cat` (100x30, synthetic)
 - **Negative (stale):** `wd-claude-login-stale` (100x30, synthetic)
@@ -105,19 +117,19 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
   - The /login method picker is reported by claude.choice, not as sign-in.
   - An assistant reply consisting of exactly the login result line would be indistinguishable.
 
-### `claude.api_retry@2`
+### `claude.api_retry@3`
 
 - **Agent:** Claude Code
 - **Prompt:** API error retry countdown ("API Error … · Retrying in N seconds… (attempt X/Y)"); the final attempt is retries exhausted
-- **Required evidence:** A ⎿ status row reading "Retrying in … (attempt X/Y)" directly under the live activity row (spinner glyph and "esc to interrupt"), as the last transcript rows above the empty composer frame, which is the last content on the screen. The countdown is parsed. (@2) X ≥ Y, the final attempt, is reported as retries exhausted.
+- **Required evidence:** A ⎿ status row reading "Retrying in … (attempt X/Y)" directly under the live activity row (spinner glyph and "esc to interrupt"), as the last transcript rows above the empty composer frame, which is the last content on the screen. The countdown is parsed. (@2) X ≥ Y, the final attempt, is reported as retries exhausted. (@3, 2.1.353) Or the live activity row itself reading "… · retrying in N · attempt X/Y", wrapped or not, above an empty composer whose footer says "esc to interrupt"; or, once Claude gave up, a "∷ API Error…" row above a composer showing "Send a message to try again", reported as retries exhausted.
 - **Languages:** en
-- **Positive fixtures:** `wd-claude-api-retry-100x30` (100x30, synthetic); `wd-claude-api-retry-200x50` (200x50, synthetic); `wd-claude-api-retry-80x24` (80x24, synthetic); `wd-claude-api-retry-final-100x30` (100x30, synthetic)
+- **Positive fixtures:** `claude-code-api-gave-up` (100x30, captured, v2.1.353); `claude-code-api-retry` (100x30, captured, v2.1.353); `wd-claude-api-retry-100x30` (100x30, synthetic); `wd-claude-api-retry-200x50` (200x50, synthetic); `wd-claude-api-retry-80x24` (80x24, synthetic); `wd-claude-api-retry-final-100x30` (100x30, synthetic); `wd-claude-api-retry-inline-200x50` (200x50, synthetic); `wd-claude-api-retry-inline-80x24` (80x24, synthetic)
 - **Negative (quoted):** `wd-claude-api-retry-quoted` (100x30, synthetic)
 - **Negative (shell-cat):** `wd-claude-api-retry-shell-cat` (100x30, synthetic)
 - **Negative (stale):** `wd-claude-api-retry-stale` (100x30, synthetic)
 - **Known gaps:**
-  - The error result printed after the final attempt fails is not distinguished from a normal failed turn; Conversation Hub turn errors cover it where the Hub observes the session.
-  - No live capture yet: fixtures are synthetic, and the final-attempt wording is unverified against a real agent.
+  - The ⎿ form predates 2.1.353 and has only synthetic fixtures.
+  - An API error Claude does not retry leaves the same give-up screen and is reported the same way.
 
 ### `claude.signature@1`
 
@@ -125,9 +137,10 @@ A **captured** fixture is raw PTY output recorded from the live agent (`scripts/
 - **Prompt:** The screen belongs to Claude Code
 - **Required evidence:** The empty composer frame (rule, ❯, rule, indented footer) is the last content, or a Claude Code blocker rule matches. The "Claude Code vX" banner supplies the version but never establishes the agent on its own.
 - **Languages:** en
-- **Screens it must recognise:** `claude-code-resize-alt-screen` (100x30, captured, v2.1.221); `claude-code-startup` (100x30, captured, v2.1.221); `claude-code-trust-prompt` (100x30, captured, version not recorded); `claude-code-trust-prompt-unnumbered` (100x30, captured, v2.1.346); `claude-code-turn` (100x30, captured, v2.1.221); `wd-claude-api-retry-100x30` (100x30, synthetic); `wd-claude-api-retry-200x50` (200x50, synthetic); `wd-claude-api-retry-80x24` (80x24, synthetic); `wd-claude-api-retry-final-100x30` (100x30, synthetic); `wd-claude-api-retry-quoted` (100x30, synthetic); `wd-claude-api-retry-stale` (100x30, synthetic); `wd-claude-choice-100x30` (100x30, synthetic); `wd-claude-choice-200x50` (200x50, synthetic); `wd-claude-choice-80x24` (80x24, synthetic); `wd-claude-choice-confirmation-100x30` (100x30, synthetic); `wd-claude-choice-quoted` (100x30, synthetic); `wd-claude-choice-stale` (100x30, synthetic); `wd-claude-login-200x50` (200x50, synthetic); `wd-claude-login-80x24` (80x24, synthetic); `wd-claude-login-quoted` (100x30, synthetic); `wd-claude-login-stale` (100x30, synthetic); `wd-claude-permission-100x30` (100x30, synthetic); `wd-claude-permission-200x50` (200x50, synthetic); `wd-claude-permission-80x24` (80x24, synthetic); `wd-claude-permission-quoted` (100x30, synthetic); `wd-claude-permission-stale` (100x30, synthetic); `wd-claude-rate-limit-100x30` (100x30, synthetic); `wd-claude-rate-limit-200x50` (200x50, synthetic); `wd-claude-rate-limit-80x24` (80x24, synthetic); `wd-claude-rate-limit-quoted` (100x30, synthetic); `wd-claude-rate-limit-result-100x30` (100x30, synthetic); `wd-claude-rate-limit-stale` (100x30, synthetic); `wd-claude-spinner` (100x30, synthetic); `wd-claude-trust-100x30` (100x30, synthetic); `wd-claude-trust-200x50` (200x50, synthetic); `wd-claude-trust-80x24` (80x24, synthetic); `wd-claude-trust-quoted` (100x30, synthetic); `wd-claude-trust-stale` (100x30, synthetic)
+- **Screens it must recognise:** `claude-code-api-gave-up` (100x30, captured, v2.1.353); `claude-code-api-retry` (100x30, captured, v2.1.353); `claude-code-hidden-characters` (100x30, captured, v2.1.353); `claude-code-login-required` (100x30, captured, v2.1.353); `claude-code-permission` (100x30, captured, v2.1.353); `claude-code-permission-held` (100x30, captured, v2.1.353); `claude-code-plan` (100x30, captured, v2.1.353); `claude-code-plan-held` (100x30, captured, v2.1.353); `claude-code-question` (100x30, captured, v2.1.353); `claude-code-question-held` (100x30, captured, v2.1.353); `claude-code-question-multi` (100x30, captured, v2.1.353); `claude-code-resize-alt-screen` (100x30, captured, v2.1.221); `claude-code-startup` (100x30, captured, v2.1.221); `claude-code-trust-prompt` (100x30, captured, version not recorded); `claude-code-trust-prompt-unnumbered` (100x30, captured, v2.1.346); `claude-code-turn` (100x30, captured, v2.1.221); `wd-claude-api-retry-100x30` (100x30, synthetic); `wd-claude-api-retry-200x50` (200x50, synthetic); `wd-claude-api-retry-80x24` (80x24, synthetic); `wd-claude-api-retry-final-100x30` (100x30, synthetic); `wd-claude-api-retry-inline-200x50` (200x50, synthetic); `wd-claude-api-retry-inline-80x24` (80x24, synthetic); `wd-claude-api-retry-quoted` (100x30, synthetic); `wd-claude-api-retry-stale` (100x30, synthetic); `wd-claude-choice-100x30` (100x30, synthetic); `wd-claude-choice-200x50` (200x50, synthetic); `wd-claude-choice-80x24` (80x24, synthetic); `wd-claude-choice-confirmation-100x30` (100x30, synthetic); `wd-claude-choice-quoted` (100x30, synthetic); `wd-claude-choice-stale` (100x30, synthetic); `wd-claude-login-200x50` (200x50, synthetic); `wd-claude-login-80x24` (80x24, synthetic); `wd-claude-login-quoted` (100x30, synthetic); `wd-claude-login-stale` (100x30, synthetic); `wd-claude-permission-100x30` (100x30, synthetic); `wd-claude-permission-200x50` (200x50, synthetic); `wd-claude-permission-80x24` (80x24, synthetic); `wd-claude-permission-held-200x50` (200x50, synthetic); `wd-claude-permission-held-80x24` (80x24, synthetic); `wd-claude-permission-quoted` (100x30, synthetic); `wd-claude-permission-stale` (100x30, synthetic); `wd-claude-rate-limit-100x30` (100x30, synthetic); `wd-claude-rate-limit-200x50` (200x50, synthetic); `wd-claude-rate-limit-80x24` (80x24, synthetic); `wd-claude-rate-limit-quoted` (100x30, synthetic); `wd-claude-rate-limit-result-100x30` (100x30, synthetic); `wd-claude-rate-limit-stale` (100x30, synthetic); `wd-claude-remote-control-100x30` (100x30, synthetic); `wd-claude-remote-control-200x50` (200x50, synthetic); `wd-claude-remote-control-80x24` (80x24, synthetic); `wd-claude-remote-control-quoted` (100x30, synthetic); `wd-claude-remote-control-stale` (100x30, synthetic); `wd-claude-spinner` (100x30, synthetic); `wd-claude-trust-100x30` (100x30, synthetic); `wd-claude-trust-200x50` (200x50, synthetic); `wd-claude-trust-80x24` (80x24, synthetic); `wd-claude-trust-quoted` (100x30, synthetic); `wd-claude-trust-stale` (100x30, synthetic)
 - **Known gaps:**
-  - A composer holding a draft is not recognised.
+  - A composer holding a draft is recognised only under a held dialog.
+  - The "Try …" suggestion in a new session's composer is read as a draft.
 
 ### `codex.sign_in@1`
 
@@ -243,6 +256,7 @@ Evaluated against every rule of both agents; no rule may match.
 
 - `alternate-screen-enter-exit` (100x30, captured) — pager
 - `bracketed-paste` (100x30, captured) — idle-shell
+- `claude-code-hidden-characters` (100x30, captured, v2.1.353) — idle-agent, Claude Code screen
 - `claude-code-resize-alt-screen` (100x30, captured, v2.1.221) — idle-agent, Claude Code screen
 - `claude-code-startup` (100x30, captured, v2.1.221) — idle-agent, Claude Code screen
 - `cursor-rewrite-progress` (100x30, captured) — spinner
@@ -259,10 +273,8 @@ Evaluated against every rule of both agents; no rule may match.
 
 These prompts have no positive fixture recorded from a live agent. Record each on a machine where the agent is installed (`scripts/capture-vt.py <case>`), record the agent version in its meta.json, and replace the synthetic positives' expectations only if the live screen differs.
 
-- `claude.permission` — Claude Code: Tool permission dialog ("Do you want to proceed?", "Do you want to make this edit…?")
+- `claude.remote_control` — Claude Code: Remote Control question ("Turn on remote control?", "Keep remote control on?"), asked before it turns on by default
 - `claude.rate_limit` — Claude Code: Usage-limit wait: the limit options dialog, or a "limit reached · resets <time>" result above an idle composer
-- `claude.choice` — Claude Code: Any other selection dialog (AskUserQuestion, plan approval, first-run pickers); a Yes/No pair is a confirmation
-- `claude.api_retry` — Claude Code: API error retry countdown ("API Error … · Retrying in N seconds… (attempt X/Y)"); the final attempt is retries exhausted
 - `codex.approval` — Codex: Approval prompt ("Would you like to run the following command?", edits, permissions)
 - `codex.rate_limit` — Codex: Usage limit reached ("■ You've hit your usage limit … try again in/at …")
 - `codex.stream_retry` — Codex: Stream error retry banner ("Reconnecting… 2/5" in the live status row); the final attempt or the give-up error is retries exhausted

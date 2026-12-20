@@ -1,0 +1,24 @@
+{
+  "name": "wd-claude-remote-control-stale",
+  "description": "The claude.remote_control prompt answered and left above newer output and an idle composer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 1291
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Heading wording from the 2.1.353 binary; option and footer layout not captured.",
+    "rule": "claude.remote_control",
+    "variant": "stale",
+    "expect": null,
+    "signature": true
+  }
+}

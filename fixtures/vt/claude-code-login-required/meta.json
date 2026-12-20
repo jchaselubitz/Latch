@@ -1,0 +1,38 @@
+{
+  "name": "claude-code-login-required",
+  "description": "A turn the API refused with 401: the sign-in result row above a composer hint.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "default"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 2663,
+    "agent_version": "2.1.353"
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.353",
+    "synthetic": false,
+    "rule": "claude.login_required",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.login_required",
+      "rule_version": 2,
+      "category": "sign_in_required",
+      "kind": "sign_in"
+    },
+    "signature": true,
+    "version_note": "Captured on macOS from Claude Code 2.1.353 against the recorder's stand-in API."
+  }
+}

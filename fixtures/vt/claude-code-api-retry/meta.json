@@ -1,0 +1,42 @@
+{
+  "name": "claude-code-api-retry",
+  "description": "The API retry countdown while nothing listens on the API address.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "default"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 3590,
+    "agent_version": "2.1.353"
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.353",
+    "synthetic": false,
+    "rule": "claude.api_retry",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.api_retry",
+      "rule_version": 3,
+      "category": "connection_problem",
+      "kind": "retrying",
+      "retry_at": {
+        "type": "after",
+        "seconds": 4
+      }
+    },
+    "signature": true,
+    "version_note": "Captured on macOS from Claude Code 2.1.353 against the recorder's stand-in API."
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "description": "The question above a composer that holds a draft: no pointer on any option.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "Which colour should the button be?",
+    "  1. Red",
+    "Send or clear your message to answer",
+    "my unsent draft"
+  ]
+}

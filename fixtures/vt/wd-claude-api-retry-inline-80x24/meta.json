@@ -1,0 +1,33 @@
+{
+  "name": "wd-claude-api-retry-inline-80x24",
+  "description": "The 2.1.353 retry countdown in the activity row, at 80x24.",
+  "size": {
+    "cols": 80,
+    "rows": 24
+  },
+  "synthetic": true,
+  "authored": {
+    "generator": "scripts/synth-watchdog-vt.py",
+    "term": "xterm-256color",
+    "bytes": 923
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": null,
+    "synthetic": true,
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Countdown from the captured claude-code-api-retry case (2.1.353).",
+    "rule": "claude.api_retry",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.api_retry",
+      "rule_version": 3,
+      "category": "connection_problem",
+      "kind": "retrying",
+      "retry_at": {
+        "type": "after",
+        "seconds": 25
+      }
+    },
+    "signature": true
+  }
+}

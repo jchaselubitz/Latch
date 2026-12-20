@@ -340,3 +340,97 @@ fn no_exit_error_without_the_structure_of_one() {
         None
     );
 }
+
+fn held_screen(draft: &[&'static str]) -> Vec<&'static str> {
+    const RULE: &str = "────────────────────────────────────────";
+    let mut rows = vec![
+        RULE,
+        " Bash command",
+        "",
+        " Do you want to proceed?",
+        "   1. Yes",
+        "   2. No",
+        "",
+        " Send or clear your message to answer · ctrl+s to stash",
+        "",
+        RULE,
+    ];
+    rows.extend(draft);
+    rows.extend([RULE, "  ⏸ manual mode on"]);
+    rows
+}
+
+#[test]
+fn a_dialog_held_by_a_draft_is_found_only_while_the_draft_is_there() {
+    let kind = |rows: &[&str]| kind_of(Agent::ClaudeCode, rows, true);
+    let permission = Some(AttentionKind::Permission);
+    assert_eq!(kind(&held_screen(&["❯ a draft"])), permission);
+    let long = held_screen(&["❯ a draft that", "  goes on", "", "  and on"]);
+    assert_eq!(kind(&long), permission);
+    assert_eq!(kind(&held_screen(&["❯ "])), None, "nothing holds it");
+
+    // A pointer on an option is a live dialog, which has no composer below.
+    let mut pointed = held_screen(&["❯ a draft"]);
+    pointed[4] = " ❯ 1. Yes";
+    assert_eq!(kind(&pointed), None);
+    // Newer output between the dialog and the composer.
+    let mut stale = held_screen(&["❯ a draft"]);
+    stale[8] = "⏺ Done.";
+    assert_eq!(kind(&stale), None);
+}
+
+#[test]
+fn claude_status_rows_are_recognised_with_and_without_the_interrupt_hint() {
+    for row in [
+        "✻ Thinking… (1s · esc to interrupt)",
+        "✽ Concocting… (4s · ↓ 82 tokens)",
+        "✻ 401 Invalid bearer token · retrying in 4s · attempt 4/10",
+        "✻ Connection refused (ECONNREFUSED) · retrying in 25s ·",
+        "  attempt 8/10",
+    ] {
+        assert!(is_status_row(Agent::ClaudeCode, row), "{row}");
+    }
+    for row in [
+        "⏺ Reading files… (3 so far)",
+        "● Reading files",
+        "  Second attempt 2/3",
+        "∷ API Error: Connection refused",
+    ] {
+        assert!(!is_status_row(Agent::ClaudeCode, row), "{row}");
+    }
+}
+
+#[test]
+fn the_remote_control_question_is_found_numbered_or_not() {
+    let screen = |heading: &'static str, yes: &'static str, no: &'static str| {
+        vec![
+            "────────────────────────────────",
+            heading,
+            "",
+            yes,
+            no,
+            "",
+            " enter to confirm · esc to cancel",
+        ]
+    };
+    let found = |rows: Vec<&str>| {
+        evaluate(Agent::ClaudeCode, &Screen::new(rows, true)).map(|found| found.rule_id)
+    };
+    let rule = Some("claude.remote_control");
+    assert_eq!(
+        found(screen(
+            " Turn on remote control?",
+            " ❯ 1. Yes",
+            "   2. Never mind"
+        )),
+        rule
+    );
+    assert_eq!(
+        found(screen(" Keep remote control on?", "   Yes", " ❯ Keep off")),
+        rule
+    );
+    assert_eq!(
+        found(screen(" About remote control", "   Yes", " ❯ Keep off")),
+        None
+    );
+}

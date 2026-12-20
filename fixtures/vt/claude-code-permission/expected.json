@@ -1,0 +1,15 @@
+{
+  "description": "The permission dialog replaces the composer; four options, the pointer on the first, a lowercase footer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "Do you want to proceed?",
+    "❯ 1. Yes",
+    "3. Yes, and switch to auto mode",
+    "4. No",
+    "esc to cancel"
+  ]
+}

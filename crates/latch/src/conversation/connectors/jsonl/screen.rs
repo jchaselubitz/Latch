@@ -84,6 +84,13 @@ impl JsonlConnector {
                     .to_owned(),
             );
         }
+        // A key would be typed into the draft and leave the dialog open.
+        if self.id == "claude" && claude_dialog_is_held(screen) {
+            return Err(
+                "Claude is holding this prompt until the unsent message in the terminal is sent or cleared"
+                    .to_owned(),
+            );
+        }
         if !screen_contains_request(screen, request) {
             return Err("the requested Claude prompt is no longer visible".to_owned());
         }
@@ -103,6 +110,29 @@ impl JsonlConnector {
     }
 }
 
+/// Whether Claude Code (2.1.339 and later) is holding back its dialog because
+/// an unsent message is in the composer. It then paints the dialog without a
+/// pointer, or only a notice, and every key goes into the message.
+fn claude_dialog_is_held(screen: &str) -> bool {
+    // The dialog's footer and the notice sit right above the composer; a long
+    // draft can push them up, but not out of the last rows.
+    const ROWS: usize = 30;
+    screen
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(ROWS)
+        .map(str::trim)
+        .any(|line| {
+            line.starts_with("Send or clear your message to answer")
+                || line.ends_with("It shows once you send or clear what you're typing.")
+        })
+}
+
+/// Hints Claude Code paints in an empty composer after a failed turn.
+const CLAUDE_COMPOSER_HINTS: [&str; 2] =
+    ["Once fixed, send a message", "Send a message to try again"];
+
 pub(crate) fn is_empty_composer(connector: &str, line: &str) -> bool {
     if connector == "cursor" {
         return super::cursor::is_empty_composer(line);
@@ -116,7 +146,9 @@ pub(crate) fn is_empty_composer(connector: &str, line: &str) -> bool {
     markers.iter().any(|marker| {
         line.strip_prefix(*marker).is_some_and(|rest| {
             let rest = rest.trim();
-            rest.is_empty() || (connector == "codex" && rest == "Ask Codex to do anything")
+            rest.is_empty()
+                || (connector == "codex" && rest == "Ask Codex to do anything")
+                || (connector == "claude" && CLAUDE_COMPOSER_HINTS.contains(&rest))
         })
     })
 }

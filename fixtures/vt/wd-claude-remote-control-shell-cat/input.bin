@@ -1,0 +1,12 @@
+[H[2Juser@host:~/project$ cat prompt.txt
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────[22m
+ Turn on remote control?
+
+ Control your Claude Code sessions from your phone or claude.ai.
+ Opens a secure connection to claude.ai.
+
+[38;5;153m ❯ 1. Yes[0m
+   2. Never mind
+
+ enter to confirm · esc to cancel
+user@host:~/project$[?25h

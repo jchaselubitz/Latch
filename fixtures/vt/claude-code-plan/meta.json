@@ -1,0 +1,38 @@
+{
+  "name": "claude-code-plan",
+  "description": "Plan approval (ExitPlanMode) in plan mode.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "plan"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 4603,
+    "agent_version": "2.1.353"
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.353",
+    "synthetic": false,
+    "rule": "claude.choice",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.choice",
+      "rule_version": 2,
+      "category": "needs_input",
+      "kind": "choice"
+    },
+    "signature": true,
+    "version_note": "Captured on macOS from Claude Code 2.1.353 against the recorder's stand-in API."
+  }
+}

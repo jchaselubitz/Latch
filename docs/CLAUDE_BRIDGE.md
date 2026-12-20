@@ -114,9 +114,15 @@ resubmission creates a new item at the tail.
 Held messages can leave without a phone connected. They live in bridge process
 memory and do not appear in the terminal until submitted. An abrupt bridge exit
 or reload can lose held text and leave a retained Hub row waiting or pending;
-restart recovery for that case has not been verified. The plugin manifest uses
-the bridge version, so a release does not rewrite the folder under a running
-session.
+restart recovery for that case has not been verified. Claude reloads the module
+when anything in the plugin folder changes, even only a file's change time. So
+the manifest carries the bridge version, not Latch's, and preparing the folder
+for another launch leaves unchanged files alone, their mode included. Until
+December 2026 every `latch create` re-applied the modes, which reloaded the
+bridge in all running sessions: messages held at that moment were lost, and
+Steer was refused for the rest of the turn. Replacing the folder's contents
+under a running session, for example by launching from a `latch` at another
+path, still reloads it.
 
 Automatic release is after the turn, not after the next tool batch: the tested
 batch hook missed the first eligible request, so that capability remains gated
@@ -301,6 +307,31 @@ result remain ambiguous and are never retried automatically.
 
 - **Existing sessions** keep the plugins they were launched with. Only sessions
   created by a `latch` that has the bridge gain it.
+
+## Unsent messages and held dialogs
+
+Claude Code 2.1.339 and later waits with a permission prompt, question or plan
+approval while the terminal's composer holds an unsent message. Checked live in
+Latch-hosted sessions on 2.1.353 (20 December 2026):
+
+- A permission or question is painted above the composer with no `❯` pointer
+  and the footer "Send or clear your message to answer · ctrl+s to stash". A
+  plan approval is not painted; one row says "Claude has a question for you. It
+  shows once you send or clear what you're typing." The `permission.open`
+  record and the `Notification` hook still arrive, so the phone shows it.
+- **An allow or deny from Latch works.** The bridge answers by call id and the
+  draft stays as it was.
+- **A key does not.** It is typed into the draft and the dialog stays open. The
+  key path (labels that also write a rule) therefore refuses while the dialog
+  is held and names the unsent message as the reason.
+- **Latch leaves no text in the composer itself.** Held messages live in the
+  module, `submit_prompt` and Steer go to the engine, and a terminal send
+  pastes and submits in one write. With a message queued, and after a Steer,
+  the next permission prompt was a normal one. Only text a person typed at the
+  terminal, or in an attached client, holds a dialog back.
+
+The watchdog reports held dialogs like any other
+([coverage](WATCHDOG_COVERAGE.md)).
 
 ## When the engine raises the permission hook
 

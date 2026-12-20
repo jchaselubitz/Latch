@@ -1,0 +1,38 @@
+{
+  "name": "claude-code-api-gave-up",
+  "description": "The error row and composer hint left after the last API retry failed.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "default"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 2938,
+    "agent_version": "2.1.353"
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.353",
+    "synthetic": false,
+    "rule": "claude.api_retry",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.api_retry",
+      "rule_version": 3,
+      "category": "connection_problem",
+      "kind": "retries_exhausted"
+    },
+    "signature": true,
+    "version_note": "Captured on macOS from Claude Code 2.1.353 against the recorder's stand-in API."
+  }
+}

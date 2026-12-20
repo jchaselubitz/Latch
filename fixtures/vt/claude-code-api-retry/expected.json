@@ -1,0 +1,13 @@
+{
+  "description": "The retry countdown is the activity row itself, wrapped onto a second row.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "(ECONNREFUSED) · retrying in 4s ·",
+    "attempt 4/10",
+    "esc to interrupt"
+  ]
+}

@@ -206,6 +206,50 @@ def claude_retry(attempt="3/10"):
     ]
 
 
+def claude_remote_control(cols):
+    """Heading and option texts are strings of the 2.1.353 binary; the layout is
+    that of its other dialogs, not a capture."""
+    return [
+        rule(cols),
+        " Turn on remote control?",
+        "",
+        " Control your Claude Code sessions from your phone or claude.ai.",
+        " Opens a secure connection to claude.ai.",
+        "",
+        " ❯ 1. Yes",
+        "   2. Never mind",
+        "",
+        " enter to confirm · esc to cancel",
+    ]
+
+
+DRAFT = "also rename the marker file"
+
+
+def claude_drafted_frame(cols):
+    return [rule(cols), "❯ " + DRAFT, rule(cols), "  ⏸ manual mode on"]
+
+
+def claude_held(dialog):
+    """The 2.1.353 form of a dialog raised over a draft, as captured in
+    claude-code-permission-held: no pointer, another footer, the composer."""
+
+    def rows(cols):
+        body = [row.replace("❯", " ") for row in dialog(cols)[:-1]]
+        return body + [" Send or clear your message to answer · ctrl+s to stash", ""] + claude_drafted_frame(cols)
+
+    return rows
+
+
+def claude_inline_retry(cols):
+    """The 2.1.353 countdown, as captured in claude-code-api-retry."""
+    text = (
+        "Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED) · "
+        "retrying in 25s · attempt 8/10"
+    )
+    return wrap(text, cols, indent="✻ ", hanging="  ")
+
+
 def codex_trust(cols):
     rows = ["> You are in /home/user/project", ""]
     rows += wrap(
@@ -478,7 +522,11 @@ def codex_exit_turn(cell):
 # Rules whose current version is not 1; keep in step with crates/latch/src/watchdog/rules.
 RULE_VERSIONS = {
     "claude.workspace_trust": 2,
-    "claude.api_retry": 2,
+    "claude.permission": 2,
+    "claude.choice": 2,
+    "claude.rate_limit": 2,
+    "claude.login_required": 2,
+    "claude.api_retry": 3,
     "codex.project_trust": 2,
     "codex.stream_retry": 2,
 }
@@ -500,6 +548,14 @@ RULES = {
         claude_trust,
         expect("claude.workspace_trust", "needs_input", "workspace_trust"),
         "Trust dialog wording and layout from the captured claude-code-trust-prompt case.",
+    ),
+    "claude.remote_control": (
+        "claude",
+        "remote-control",
+        claude_in_tui(claude_remote_control),
+        claude_remote_control,
+        expect("claude.remote_control", "needs_input", "confirmation"),
+        "Heading wording from the 2.1.353 binary; option and footer layout not captured.",
     ),
     "claude.permission": (
         "claude",
@@ -652,6 +708,41 @@ def cases():
                       {"type": "clock_time", "hour": 23, "minute": 30}),
         signature=True, modeled_on=CLAUDE_MODEL + ". Limit result wording not captured.",
         description="The limit result row above an idle composer, reset time without a zone.",
+    )
+    held_model = CLAUDE_MODEL + ". Held form from the captured claude-code-permission-held case (2.1.353)."
+    for cols, rows in ((80, 24), (200, 50)):
+        out["wd-claude-permission-held-%dx%d" % (cols, rows)] = dict(
+            agent="claude", rule="claude.permission", variant="positive", size=(cols, rows),
+            screen=claude_in_tui(claude_held(claude_permission)),
+            expect=expect("claude.permission", "needs_input", "permission"), signature=True,
+            modeled_on=held_model,
+            description="A permission dialog held back by a draft in the composer, at %dx%d." % (cols, rows),
+        )
+        out["wd-claude-api-retry-inline-%dx%d" % (cols, rows)] = dict(
+            agent="claude", rule="claude.api_retry", variant="positive", size=(cols, rows),
+            screen=lambda cols, height: Screen(
+                claude_tui(
+                    cols, height, ["❯ run the tests", ""] + claude_inline_retry(cols),
+                    [rule(cols), "❯ ", rule(cols), "  ⏸ manual mode on · esc to interrupt"],
+                ),
+                alt=True,
+            ),
+            expect=expect("claude.api_retry", "connection_problem", "retrying", {"type": "after", "seconds": 25}),
+            signature=True,
+            modeled_on=CLAUDE_MODEL + ". Countdown from the captured claude-code-api-retry case (2.1.353).",
+            description="The 2.1.353 retry countdown in the activity row, at %dx%d." % (cols, rows),
+        )
+
+    def held_quoted(cols, height):
+        body = ["  " + row.strip() for row in claude_held(claude_permission)(cols - 2)[1:-5]]
+        transcript = ["❯ what does a held prompt look like?", "", "⏺ It looks like this:", ""] + body
+        transcript += ["", "✻ Worked for 3s"]
+        return Screen(claude_tui(cols, height, transcript, claude_drafted_frame(cols)), alt=True)
+
+    out["wd-claude-permission-held-quoted"] = dict(
+        agent="claude", rule="claude.permission", variant="quoted", size=(100, 30),
+        screen=held_quoted, expect=None, signature=False, modeled_on=held_model,
+        description="A held permission dialog quoted in assistant output above a composer with a draft.",
     )
     out["wd-codex-trust-folder-access-80x24"] = dict(
         agent="codex", rule="codex.project_trust", variant="positive", size=(80, 24),

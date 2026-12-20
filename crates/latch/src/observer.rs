@@ -4,7 +4,7 @@
 //! event contract. Agent-owned source data remains authoritative.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -622,7 +622,7 @@ fn ensure_claude_plugin(home: &LatchHome) -> anyhow::Result<PathBuf> {
     for directory in [&root, &metadata_dir, &hooks_dir] {
         fs::create_dir_all(directory)
             .with_context(|| format!("cannot create {}", directory.display()))?;
-        fs::set_permissions(directory, fs::Permissions::from_mode(DIR_MODE))?;
+        ensure_mode(directory, DIR_MODE)?;
     }
     let executable =
         fs::canonicalize(std::env::current_exe().context("cannot locate the latch executable")?)?;
@@ -693,7 +693,7 @@ fn ensure_claude_bridge(home: &LatchHome) -> anyhow::Result<PathBuf> {
     for directory in [&root, &metadata_dir, &hooks_dir] {
         fs::create_dir_all(directory)
             .with_context(|| format!("cannot create {}", directory.display()))?;
-        fs::set_permissions(directory, fs::Permissions::from_mode(DIR_MODE))?;
+        ensure_mode(directory, DIR_MODE)?;
     }
     let executable =
         fs::canonicalize(std::env::current_exe().context("cannot locate the latch executable")?)?;
@@ -729,9 +729,20 @@ fn ensure_claude_bridge(home: &LatchHome) -> anyhow::Result<PathBuf> {
     Ok(root)
 }
 
+/// Sets `path`'s mode only if it differs. A chmod to the same mode still
+/// updates the change time, and Claude reloads a plugin whose files changed:
+/// every `latch create` would reload the bridge in every running session, which
+/// drops the messages it holds and its record of the running turn.
+fn ensure_mode(path: &Path, mode: u32) -> io::Result<()> {
+    if fs::metadata(path)?.permissions().mode() & 0o7777 == mode {
+        return Ok(());
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
 fn write_private(request: PrivateWrite<'_>) -> anyhow::Result<()> {
     if fs::read(request.path).ok().as_deref() == Some(request.contents) {
-        fs::set_permissions(request.path, fs::Permissions::from_mode(request.mode))?;
+        ensure_mode(request.path, request.mode)?;
         return Ok(());
     }
     crate::fsio::write_private_atomic_with(
@@ -939,6 +950,48 @@ mod tests {
         assert!(cut.ends_with('…'));
         assert_eq!(record["compact_summary"], "short");
         assert_eq!(record["agent_id"], "a1");
+    }
+
+    #[test]
+    fn preparing_the_claude_plugins_again_leaves_their_files_untouched() {
+        use std::os::unix::fs::MetadataExt;
+        fn changed(root: &Path, into: &mut BTreeMap<PathBuf, (i64, i64, u64)>) {
+            let metadata = fs::metadata(root).unwrap();
+            into.insert(
+                root.to_owned(),
+                (metadata.ctime(), metadata.ctime_nsec(), metadata.ino()),
+            );
+            if metadata.is_dir() {
+                for entry in fs::read_dir(root).unwrap() {
+                    changed(&entry.unwrap().path(), into);
+                }
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let home = LatchHome::new(temp.path());
+        let prepare = || {
+            let mut seen = BTreeMap::new();
+            changed(&ensure_claude_plugin(&home).unwrap(), &mut seen);
+            changed(&ensure_claude_bridge(&home).unwrap(), &mut seen);
+            seen
+        };
+        let first = prepare();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(
+            prepare(),
+            first,
+            "a running Claude reloads a plugin whose files changed, even only their change \
+             time, and the bridge then forgets the messages it holds"
+        );
+
+        // A wrong mode is still corrected.
+        let module = ensure_claude_bridge(&home)
+            .unwrap()
+            .join("hooks/register.ts");
+        fs::set_permissions(&module, fs::Permissions::from_mode(0o644)).unwrap();
+        ensure_claude_bridge(&home).unwrap();
+        let mode = fs::metadata(&module).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, FILE_MODE);
     }
 
     #[test]

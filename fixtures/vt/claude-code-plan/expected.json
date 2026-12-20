@@ -1,0 +1,16 @@
+{
+  "description": "Plan approval: the plan, then three numbered options.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "Ready to code?",
+    "Would you like to proceed?",
+    "❯ 1. Yes, and use auto mode",
+    "2. Yes, manually approve edits",
+    "3. Tell Claude what to change",
+    "esc to cancel"
+  ]
+}
