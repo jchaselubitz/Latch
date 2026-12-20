@@ -1,0 +1,38 @@
+{
+  "name": "claude-code-remote-control-prompt",
+  "description": "The dialog /remote-control opens before it connects for the first time (signed in to claude.ai): Enable Remote Control / Never mind.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "recorded": {
+    "command": [
+      "claude",
+      "--setting-sources",
+      "project",
+      "--settings",
+      "{\"tui\":\"fullscreen\"}",
+      "--permission-mode",
+      "default"
+    ],
+    "term": "xterm-256color",
+    "platform": "darwin",
+    "bytes": 4036,
+    "agent_version": "2.1.353"
+  },
+  "watchdog": {
+    "agent": "claude",
+    "agent_version": "2.1.353",
+    "synthetic": false,
+    "rule": "claude.remote_control",
+    "variant": "positive",
+    "expect": {
+      "rule_id": "claude.remote_control",
+      "rule_version": 2,
+      "category": "needs_input",
+      "kind": "confirmation"
+    },
+    "signature": true,
+    "version_note": "Captured on macOS from Claude Code 2.1.353 signed in to claude.ai, in a throwaway config directory."
+  }
+}

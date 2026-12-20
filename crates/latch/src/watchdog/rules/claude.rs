@@ -76,20 +76,23 @@ static WORKSPACE_TRUST: RuleMeta = RuleMeta {
 
 static REMOTE_CONTROL: RuleMeta = RuleMeta {
     id: "claude.remote_control",
-    version: 1,
+    version: 2,
     agent: Agent::ClaudeCode,
     purpose: RulePurpose::Blocker {
         category: AttentionCategory::NeedsInput,
         kinds: &[AttentionKind::Confirmation],
     },
-    prompt: "Remote Control question (\"Turn on remote control?\", \"Keep remote control on?\"), asked before it turns on by default",
-    evidence: "A row reading exactly \"Turn on remote control?\" or \"Keep remote control on?\", within \
+    prompt: "Remote Control confirmation: the /remote-control dialog (\"Enable Remote Control\" / \"Never mind\"), or the question asked before it turns on by default (\"Turn on remote control?\", \"Keep remote control on?\")",
+    evidence: "(@2, 2.1.353) Exactly two numbered options with the ❯ pointer on one, option 1 \"Enable \
+               Remote Control…\", option 2 \"Never mind…\", under a \"Remote Control\" heading in the same \
+               dialog, and an \"Enter to confirm\" footer (any case) within two blank rows as the last \
+               content on the screen. Or a row reading exactly \"Turn on remote control?\" or \"Keep remote control on?\", within \
                twelve rows above a ❯ pointer row and under no rule line in between; an \"Esc to …\" \
                or \"Enter to …\" footer below the pointer as the last content on the screen. The \
                options may be numbered or not.",
     languages: EN,
     known_gaps: &[
-        "No live capture: the headings are strings of the 2.1.353 binary; the option and footer layout is assumed from its other dialogs.",
+        "The default-on question (\"Turn on remote control?\", \"Keep remote control on?\") has no live capture: the headings are strings of the 2.1.353 binary; the option and footer layout is assumed from its other dialogs. Claude asks it only where its auto-connect default is on.",
     ],
 };
 
@@ -333,9 +336,34 @@ fn unnumbered_option(row: &str) -> Option<(usize, &str, bool)> {
     Some((column, trimmed.trim_end(), false))
 }
 
+/// The dialog `/remote-control` opens before it connects for the first time.
+fn remote_control(screen: &Screen<'_>) -> Option<Finding> {
+    let connect = trailing_dialog(screen, POINTER, |row| {
+        footer_has(row, &["Enter to confirm"])
+    })
+    .filter(|dialog| {
+        let options = &dialog.options;
+        options.labels.len() == 2
+            && options.label_starts_with(0, "Enable Remote Control")
+            && options.label_starts_with(1, "Never mind")
+    });
+    let Some(dialog) = connect else {
+        return remote_control_default(screen);
+    };
+    let (heading, _) = rows_above(screen.rows(), dialog.options.start, 12)
+        .find(|(_, row)| row.trim().eq_ignore_ascii_case("Remote Control"))?;
+    Some(dialog_finding(
+        &REMOTE_CONTROL,
+        &dialog,
+        heading,
+        AttentionKind::Confirmation,
+        None,
+    ))
+}
+
 /// "Turn on remote control?" and "Keep remote control on?". Anchored on the
 /// exact heading, since the option layout has not been captured.
-fn remote_control(screen: &Screen<'_>) -> Option<Finding> {
+fn remote_control_default(screen: &Screen<'_>) -> Option<Finding> {
     let rows = screen.rows();
     let footer = screen.last_content()?;
     if !["Esc to ", "Enter to "]

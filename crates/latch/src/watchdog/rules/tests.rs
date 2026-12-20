@@ -434,3 +434,35 @@ fn the_remote_control_question_is_found_numbered_or_not() {
         None
     );
 }
+
+/// The 80-column rows of the live 2.1.353 dialog, where a description wraps.
+#[test]
+fn the_remote_control_connect_dialog_is_a_confirmation() {
+    let rows = vec![
+        "❯ /remote-control",
+        "",
+        "────────────────────────────────",
+        "  Remote Control",
+        "",
+        "  The session keeps running on this machine. Use your other devices as a",
+        "  remote control. Disconnect anytime with /remote-control.",
+        "",
+        "  ❯ 1. Enable Remote Control  Opens a secure connection to claude.ai.",
+        "    2. Never mind             You can always enable it later with",
+        "                              /remote-control.",
+        "",
+        "  enter to confirm · esc to cancel",
+    ];
+    let found = |rows: Vec<&str>| {
+        evaluate(Agent::ClaudeCode, &Screen::new(rows, true))
+            .map(|found| (found.rule_id, found.kind))
+    };
+    assert_eq!(
+        found(rows.clone()),
+        Some(("claude.remote_control", AttentionKind::Confirmation))
+    );
+    // Newer output below it: the dialog is history.
+    let mut answered = rows;
+    answered.push("● Remote Control is on.");
+    assert_eq!(found(answered), None);
+}

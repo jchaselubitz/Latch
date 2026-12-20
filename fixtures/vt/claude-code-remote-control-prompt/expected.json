@@ -1,0 +1,14 @@
+{
+  "description": "The /remote-control dialog: a heading, two numbered options with descriptions, a footer.",
+  "size": {
+    "cols": 100,
+    "rows": 30
+  },
+  "alternate_screen": true,
+  "contains": [
+    "Remote Control",
+    "❯ 1. Enable Remote Control  Opens a secure connection to claude.ai.",
+    "2. Never mind             You can always enable it later with /remote-control.",
+    "enter to confirm · esc to cancel"
+  ]
+}

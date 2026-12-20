@@ -15,7 +15,7 @@
     "agent": "claude",
     "agent_version": null,
     "synthetic": true,
-    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Heading wording from the 2.1.353 binary; option and footer layout not captured.",
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). The default-on question: heading wording from the 2.1.353 binary; option and footer layout not captured.",
     "rule": "claude.remote_control",
     "variant": "quoted",
     "expect": null,

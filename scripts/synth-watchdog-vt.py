@@ -522,6 +522,7 @@ def codex_exit_turn(cell):
 # Rules whose current version is not 1; keep in step with crates/latch/src/watchdog/rules.
 RULE_VERSIONS = {
     "claude.workspace_trust": 2,
+    "claude.remote_control": 2,
     "claude.permission": 2,
     "claude.choice": 2,
     "claude.rate_limit": 2,
@@ -555,7 +556,7 @@ RULES = {
         claude_in_tui(claude_remote_control),
         claude_remote_control,
         expect("claude.remote_control", "needs_input", "confirmation"),
-        "Heading wording from the 2.1.353 binary; option and footer layout not captured.",
+        "The default-on question: heading wording from the 2.1.353 binary; option and footer layout not captured.",
     ),
     "claude.permission": (
         "claude",

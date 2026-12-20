@@ -15,12 +15,12 @@
     "agent": "claude",
     "agent_version": null,
     "synthetic": true,
-    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). Heading wording from the 2.1.353 binary; option and footer layout not captured.",
+    "modeled_on": "Layout modeled on the recorded Claude Code 2.1.221 TUI (claude-code-startup, claude-code-turn). The default-on question: heading wording from the 2.1.353 binary; option and footer layout not captured.",
     "rule": "claude.remote_control",
     "variant": "positive",
     "expect": {
       "rule_id": "claude.remote_control",
-      "rule_version": 1,
+      "rule_version": 2,
       "category": "needs_input",
       "kind": "confirmation"
     },

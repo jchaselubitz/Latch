@@ -26,7 +26,9 @@ account names, e-mail addresses and URL paths/queries are masked with
 same-length filler, so column layout and recorded resize offsets stay exact.
 Claude Code dialogs (permission, question, plan) are recorded from the real TUI
 talking to a stand-in Messages API on 127.0.0.1 (`MockApi`), so a re-record
-needs no account, spends no tokens and always reaches the same dialog.
+needs no account, spends no tokens and always reaches the same dialog. The one
+exception, `claude-code-remote-control-prompt`, needs a claude.ai sign-in: see
+`signed_in_home`.
 For agent cases the agent's `--version` output is stored in meta.json; the
 `watchdog` block (what the screen rules must make of the case) is authored by
 hand and survives a re-record. Synthetic watchdog screens are written by
@@ -207,6 +209,8 @@ printf '\033[20;1H\n'
 _HOME = re.compile(rb"(/Users/|/home/)([A-Za-z0-9._-]+)")
 _EMAIL = re.compile(rb"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _URL = re.compile(rb"(https?://[A-Za-z0-9.-]+)([/?][^\s\x1b\x07\"'<>]*)")
+# "You've used 85% of your weekly limit · resets Dec 21 at 4pm (Europe/Berlin)"
+_USAGE = re.compile(rb"used (\d+)%|resets? ([^\x1b\r\n]+)")
 _KEEP_HOMES = {b"user", b"runner"}
 
 
@@ -231,6 +235,16 @@ def scrub(data: bytes) -> bytes:
     data = _HOME.sub(home, data)
     data = _EMAIL.sub(email, data)
     return _URL.sub(url, data)
+
+
+def scrub_usage(data: bytes) -> bytes:
+    """Masks how much of its plan the signed-in account has used, length-preserving."""
+
+    def usage(match):
+        value = match.group(1) or match.group(2)
+        return match.group(0).replace(value, _mask(value))
+
+    return _USAGE.sub(usage, data)
 
 
 def agent_version(argv0: str):
@@ -393,6 +407,45 @@ def _claude_home():
             handle,
         )
     return config
+
+
+def signed_in_home():
+    """A throwaway config directory someone has signed in, for the prompts Claude
+    Code shows only to a claude.ai account. Returns (directory, names to mask),
+    or None when LATCH_VT_CLAUDE_CONFIG_DIR is unset. Make one with::
+
+        CLAUDE_CONFIG_DIR=<new dir> claude auth login
+
+    and afterwards `claude auth logout` it the same way and delete it.
+    """
+    config = os.environ.get("LATCH_VT_CLAUDE_CONFIG_DIR")
+    if not config:
+        return None
+    if os.path.realpath(config) == os.path.realpath(os.path.expanduser("~/.claude")):
+        raise SystemExit("LATCH_VT_CLAUDE_CONFIG_DIR must not be your own ~/.claude")
+    os.makedirs(PROJECT, exist_ok=True)
+    path = os.path.join(config, ".claude.json")
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+    # `remoteDialogSeen` is the accepted answer. The recorder kills Claude,
+    # which counts as a fullscreen crash and turns that renderer off.
+    for key in ("remoteDialogSeen", "fullscreenAutoDisabled"):
+        state.pop(key, None)
+    trusted = {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}
+    state.setdefault("projects", {}).update(
+        {PROJECT: trusted, os.path.realpath(PROJECT): trusted}
+    )
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    account = state.get("oauthAccount") or {}
+    names = [
+        value.encode()
+        for key, value in account.items()
+        if isinstance(value, str)
+        and len(value) > 2
+        and re.search(r"name|email|uuid", key, re.IGNORECASE)
+    ]
+    return config, sorted(names, key=len, reverse=True)
 
 
 # The alternate-screen TUI without the recording user's own settings or hooks.
@@ -618,6 +671,17 @@ def case_definitions():
                 "leaves this off; a signed-in 2.1.353 had it on without the variable."
             ),
         ),
+        "claude-code-remote-control-prompt": dict(
+            argv=CLAUDE_TUI + ["default"],
+            cwd=PROJECT,
+            signed_in=True,
+            seconds=11.0,
+            keys=[(6.0, b"/remote-control"), (7.5, b"\r")],
+            note=(
+                "The dialog /remote-control opens before it connects for the first time "
+                "(signed in to claude.ai): Enable Remote Control / Never mind."
+            ),
+        ),
         "codex-trust-prompt": dict(
             argv=["codex"],
             cwd="/tmp",
@@ -731,6 +795,15 @@ def write_case(name: str, spec: dict) -> None:
     env = dict(spec.get("env") or {})
     if "mock" in spec:
         env.update(MockApi(**spec["mock"]).env)
+    names = []
+    if spec.get("signed_in"):
+        home = signed_in_home()
+        if home is None:
+            print("skip %s: set LATCH_VT_CLAUDE_CONFIG_DIR" % name, file=sys.stderr)
+            return
+        env["CLAUDE_CONFIG_DIR"], names = home
+        # macOS keys the stored sign-in by account name.
+        env["USER"] = os.environ.get("USER", "")
     config = _claude_home() if spec.get("claude_home") else None
     if config:
         env["CLAUDE_CONFIG_DIR"] = config
@@ -751,6 +824,10 @@ def write_case(name: str, spec: dict) -> None:
         return
 
     data = scrub(data)
+    if spec.get("signed_in"):
+        data = scrub_usage(data)
+    for value in names:
+        data = data.replace(value, _mask(value))
     case_dir = os.path.join(VT_DIR, name)
     os.makedirs(case_dir, exist_ok=True)
     with open(os.path.join(case_dir, "input.bin"), "wb") as handle:
