@@ -4,17 +4,17 @@ import Foundation
 /// mode, how full its context is, a rate limit that is close, and its cost.
 /// Every part is optional; with none known there is no line.
 public enum ConversationSessionFacts {
-    public static func line(_ state: ConversationState?) -> String? {
+    /// Pass `includingModelAndContext: false` where `model` and
+    /// `contextPercent` are drawn on their own, so neither is said twice.
+    public static func line(_ state: ConversationState?, includingModelAndContext: Bool = true) -> String? {
         guard let state else { return nil }
         var parts: [String] = []
-        if let model = state.model, !model.isEmpty { parts.append(modelName(model)) }
+        if includingModelAndContext, let model = model(state) { parts.append(model) }
         if let effort = state.effort, !effort.isEmpty { parts.append("\(effort) effort") }
         if let mode = state.permissionMode.flatMap(modeName) { parts.append(mode) }
         if let usage = state.usage {
-            if let percent = usage.contextPercent {
+            if includingModelAndContext, let percent = contextPercent(state) {
                 parts.append("\(percent)% context")
-            } else if let tokens = usage.contextTokens, let window = usage.contextWindow, window > 0 {
-                parts.append("\(tokens * 100 / window)% context")
             }
             // Only a limit worth noticing earns room on the line.
             if let limit = usage.rateLimits.max(by: { $0.percentUsed < $1.percentUsed }), limit.percentUsed >= 50 {
@@ -25,6 +25,21 @@ public enum ConversationSessionFacts {
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The model as a person would read it, when the host names one.
+    public static func model(_ state: ConversationState?) -> String? {
+        guard let model = state?.model, !model.isEmpty else { return nil }
+        return modelName(model)
+    }
+
+    /// How full the context is, from 0 to 100: the host's own figure, or one
+    /// worked out from its token count and window. Nil when neither is known.
+    public static func contextPercent(_ state: ConversationState?) -> Int? {
+        guard let usage = state?.usage else { return nil }
+        if let percent = usage.contextPercent { return min(Int(percent), 100) }
+        guard let tokens = usage.contextTokens, let window = usage.contextWindow, window > 0 else { return nil }
+        return Int(min(Double(tokens) * 100 / Double(window), 100))
     }
 
     /// A `vendor-family-major-minor` id such as `acme-haiku-5-5` reads as

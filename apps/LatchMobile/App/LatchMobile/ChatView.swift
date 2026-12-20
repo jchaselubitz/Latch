@@ -24,6 +24,7 @@ struct ChatView: View {
 
     @Environment(AppModel.self) private var appModel
     @State private var store: ConversationStore?
+    @State private var showingFiles = false
     @State private var takingTerminal = false
     @State private var showingDetails = false
     /// Set while the Stop confirmation is up; ending the agent's work is
@@ -112,6 +113,12 @@ struct ChatView: View {
                 }
             }
         }
+        .sheet(isPresented: $showingFiles) {
+            if let store {
+                ChatFileList(sessionID: session.id, items: store.items)
+                    .id(store.generation)
+            }
+        }
         .navigationDestination(isPresented: $takingTerminal) {
             TerminalView(session: session, autoAttach: currentSession.isRunning)
                 .pushedOverSessionColumn()
@@ -197,6 +204,13 @@ struct ChatView: View {
                 hint: "Opens the live terminal here and detaches it from your Mac."
             ))
         }
+        if session.connector.supportsFilePreviews, appModel.advertisesSharedFiles,
+           store?.items.contains(where: { ChatFileList.label($0) != nil }) == true {
+            actions.append(ChatHostAction(
+                id: MenuAction.files.rawValue, title: "Preview files", symbolName: "doc.text.magnifyingglass",
+                hint: "Reads current files in a folder shared by your Mac."
+            ))
+        }
         if repositoryRequest != nil {
             actions.append(ChatHostAction(
                 id: MenuAction.openRepository.rawValue, title: "Open repository", symbolName: "arrow.triangle.branch",
@@ -219,7 +233,7 @@ struct ChatView: View {
     }
 
     private enum MenuAction: String {
-        case takeTerminal, openRepository, copyLink, stop
+        case files, takeTerminal, openRepository, copyLink, stop
     }
 
     private func perform(
@@ -233,6 +247,7 @@ struct ChatView: View {
             return
         }
         switch MenuAction(rawValue: id) {
+        case .files: showingFiles = true
         case .takeTerminal: takingTerminal = true
         case .openRepository: repositoryRequest?()
         case .copyLink: UIPasteboard.general.url = SessionDeepLink.url(forSession: session.id)
@@ -289,5 +304,110 @@ struct ChatView: View {
                 description: Text(detail + " Use `latch attach` on the Mac for this session.")
             )
         }
+    }
+}
+
+private struct ChatFileList: View {
+    let sessionID: String
+    let items: [ConversationItem]
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var access: SharedFilesReadInteraction?
+    @State private var roots: [SharedRoot] = []
+    @State private var selected = ""
+    @State private var failed = false
+
+    static func label(_ item: ConversationItem) -> String? {
+        guard item.id.hasPrefix("derived-"), item.id.utf8.count == 72 else { return nil }
+        switch item.kind {
+        case .fileChange(let path, _, _): return path
+        case .notice("attachment", let name), .notice("generatedImage", let name): return name
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if failed || access?.isValid == false {
+                    ContentUnavailableView("Shared files unavailable", systemImage: "lock")
+                } else if let access {
+                    if roots.isEmpty {
+                        ContentUnavailableView("No folders shared", systemImage: "folder")
+                    } else {
+                        List {
+                            Picker("Shared folder", selection: $selected) {
+                                ForEach(roots) { Text($0.name).tag($0.id) }
+                            }
+                            Section {
+                                ForEach(items.reversed()) { item in
+                                    if let label = Self.label(item) {
+                                        NavigationLink {
+                                            ChatFilePreview(access: access, sessionID: sessionID,
+                                                            rootID: selected, item: item)
+                                                .navigationTitle(label)
+                                        } label: { Text(label) }
+                                    }
+                                }
+                            } footer: {
+                                Text("Previews show current text files in the selected folder. Files may have changed since the turn.")
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView("Opening shared folders…")
+                }
+            }
+            .navigationTitle("Preview files")
+            .toolbar { Button("Done") { dismiss() } }
+        }
+        .task {
+            do {
+                let reader = try await model.beginSharedFilesRead()
+                let folders = try await reader.roots()
+                guard !Task.isCancelled else { reader.invalidate(); return }
+                roots = folders
+                selected = folders.first?.id ?? ""
+                access = reader
+            } catch { failed = true }
+        }
+        .onDisappear { access?.invalidate() }
+    }
+}
+
+private struct ChatFilePreview: View {
+    let access: SharedFilesReadInteraction
+    let sessionID: String
+    let rootID: String
+    let item: ConversationItem
+    @State private var preview: SharedFilePreview?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if !access.isValid || failed {
+                ContentUnavailableView("File unavailable", systemImage: "doc.badge.ellipsis",
+                    description: Text("Check the shared folder and your access on the Mac."))
+            } else if let preview {
+                switch preview {
+                case .binary:
+                    ContentUnavailableView("No text preview", systemImage: "doc")
+                case .text(let text), .truncated(let text):
+                    ScrollView {
+                        if case .truncated = preview { Text("Partial preview").foregroundStyle(.secondary) }
+                        Text(verbatim: text).font(.body.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding()
+                    }
+                }
+            } else { ProgressView("Reading current file…") }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            let result = try? await access.currentFilePreview(rootID: rootID, sessionID: sessionID, item: item)
+            guard !Task.isCancelled else { return }
+            preview = result
+            failed = result == nil
+        }
+        .onDisappear { preview = nil }
     }
 }

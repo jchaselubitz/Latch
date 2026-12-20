@@ -21,6 +21,30 @@ final class ConversationSessionFactsTests: XCTestCase {
         XCTAssertEqual(line, "Haiku 5.5 · medium effort · Plan mode · 25% context · 7-day limit 81% · $0.42")
     }
 
+    func testModelAndContextCanBeDrawnApartFromTheLine() throws {
+        let state = try state(#"""
+        ,"model":"claude-haiku-5-5","effort":"medium",
+        "usage":{"contextTokens":50204,"contextWindow":200000,"contextPercent":25,"rateLimits":[]}
+        """#)
+        XCTAssertEqual(ConversationSessionFacts.model(state), "Haiku 5.5")
+        XCTAssertEqual(ConversationSessionFacts.contextPercent(state), 25)
+        XCTAssertEqual(ConversationSessionFacts.line(state, includingModelAndContext: false), "medium effort")
+    }
+
+    func testContextIsDerivedCappedOrLeftUnknown() throws {
+        func percent(_ usage: String) throws -> Int? {
+            ConversationSessionFacts.contextPercent(try state(#","usage":{"rateLimits":[]"# + usage + "}"))
+        }
+        XCTAssertEqual(try percent(#","contextTokens":1000,"contextWindow":4000"#), 25)
+        XCTAssertEqual(try percent(#","contextTokens":9000,"contextWindow":4000"#), 100)
+        XCTAssertEqual(try percent(#","contextPercent":130"#), 100)
+        XCTAssertNil(try percent(#","contextTokens":1000"#), "Tokens without a window fill no meter")
+        XCTAssertNil(try percent(#","contextTokens":1000,"contextWindow":0"#))
+        XCTAssertNil(try percent(""))
+        XCTAssertNil(ConversationSessionFacts.contextPercent(try state("")))
+        XCTAssertNil(ConversationSessionFacts.model(try state(#","model":"""#)))
+    }
+
     func testTheDefaultModeAndAQuietLimitSayNothing() throws {
         let line = ConversationSessionFacts.line(try state(#"""
         ,"model":"opus[1m]","permissionMode":"default",

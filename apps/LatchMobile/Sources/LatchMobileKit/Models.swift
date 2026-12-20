@@ -17,6 +17,8 @@ public enum SessionConnector: Equatable, Sendable {
     /// The named connector, `"claude"` or `"codex"` today.
     case named(String)
 
+    public var supportsFilePreviews: Bool { self == .named("codex") }
+
     /// The connector's name when there is one.
     public var name: String? {
         guard case .named(let name) = self else { return nil }

@@ -730,6 +730,16 @@ final class GitManagementTests: XCTestCase {
         XCTAssertEqual(truncated, .truncated("hello"))
         XCTAssertTrue(StubProtocol.requestQueries.last?.1?.contains("a%2Bb.txt") == true)
         StubProtocol.stub(path: preview, body: #"{"kind":"binary"}"#)
+        let item = ConversationItem(
+            id: "derived-" + rootID, ordinal: 1, createdAt: "now",
+            kind: .notice(noticeKind: "attachment", text: "Attachment")
+        )
+        let current = try await interaction.currentFilePreview(
+            rootID: rootID, sessionID: "ses_fixture", item: item
+        )
+        XCTAssertEqual(current, .binary)
+        XCTAssertTrue(StubProtocol.requestQueries.last?.1?.removingPercentEncoding?
+            .contains("path=codex:ses_fixture:derived-" + rootID) == true)
         let binary = try await interaction.preview(rootID: rootID, path: "image")
         XCTAssertEqual(binary, .binary)
         let directory = "/v2/files/directory"

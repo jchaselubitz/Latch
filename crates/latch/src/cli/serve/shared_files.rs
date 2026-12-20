@@ -636,6 +636,18 @@ pub(crate) fn preview(
     path: &str,
 ) -> Result<SharedFilePreview, Error> {
     let grant = grant(home, device, root_id)?;
+    let resolved;
+    let path = if let Some(id) = path.strip_prefix("codex:ses_") {
+        resolved = crate::observer::codex::metadata::resolve(home, &format!("ses_{id}"))
+            .ok_or(Error::EntryUnavailable)?;
+        resolved
+            .strip_prefix(&grant.path)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or(Error::EntryUnavailable)?
+    } else {
+        path
+    };
     let parts = relative_parts(path)?;
     let mut file = open_relative(&grant, &parts, false)?;
     let before = file.metadata().map_err(|_| Error::EntryUnavailable)?;

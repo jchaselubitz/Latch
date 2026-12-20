@@ -1302,6 +1302,41 @@ async fn shared_files_are_device_scoped_and_leave_the_legacy_picker_available() 
             serde_json::json!({"roots": [{"rootId": grant.root_id, "name": "work"}]})
         )
     );
+    let locator = format!("derived-{}", "a".repeat(64));
+    let session = crate::session::paths::SessionId::generate();
+    let paths = harness.home.session(&session);
+    std::fs::create_dir_all(paths.dir()).unwrap();
+    crate::observer::codex::metadata::register(
+        paths.dir(),
+        &locator,
+        &std::path::Path::new(&work).join("README.md"),
+    );
+    let lazy = format!(
+        "/v2/files/preview?rootId={}&path=codex:{session}:{locator}",
+        grant.root_id
+    );
+    assert_eq!(
+        send_as_device(&harness, "GET", &lazy, &owner, "").await,
+        (200, serde_json::json!({"kind": "text", "text": "one\n"}))
+    );
+    assert_eq!(
+        send_as_device(&harness, "GET", &lazy, &other, "").await.0,
+        404
+    );
+    // A valid locator cannot extend the selected root, even for its owner.
+    let outside = format!("derived-{}", "b".repeat(64));
+    crate::observer::codex::metadata::register(
+        paths.dir(),
+        &outside,
+        &std::path::Path::new(&work).join("../work/README.md"),
+    );
+    let invalid = lazy.replace(&locator, &outside);
+    assert_ne!(
+        send_as_device(&harness, "GET", &invalid, &owner, "")
+            .await
+            .0,
+        200
+    );
     let read = format!("/v2/files/preview?rootId={}&path=README.md", grant.root_id);
     assert_eq!(
         send_as_device(&harness, "GET", &read, &owner, "").await,
@@ -1323,6 +1358,10 @@ async fn shared_files_are_device_scoped_and_leave_the_legacy_picker_available() 
     remote_access::revoke_shared_root(&harness.home, &grant.root_id).unwrap();
     assert_eq!(
         send_as_device(&harness, "GET", &read, &owner, "").await.0,
+        404
+    );
+    assert_eq!(
+        send_as_device(&harness, "GET", &lazy, &owner, "").await.0,
         404
     );
     let mut picker = reqwest::Url::parse("http://gateway/v2/directories").unwrap();

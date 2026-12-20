@@ -91,6 +91,22 @@ public final class SharedFilesReadInteraction {
         try await read { try await $0.sharedFilePreview(rootID: rootID, path: path) }
     }
 
+    /// Reads the current shared file, never a historical version of the turn.
+    /// No request is made for unrelated conversation items.
+    public func currentFilePreview(
+        rootID: String, sessionID: String, item: ConversationItem
+    ) async throws -> SharedFilePreview? {
+        switch item.kind {
+        case .fileChange, .notice("attachment", _), .notice("generatedImage", _):
+            break
+        default:
+            return nil
+        }
+        guard item.id.hasPrefix("derived-"), item.id.utf8.count == 72,
+              sessionID.hasPrefix("ses_"), !sessionID.contains(":") else { return nil }
+        return try await preview(rootID: rootID, path: "codex:\(sessionID):\(item.id)")
+    }
+
     private func read<Value>(
         _ operation: (LatchGateway) async throws -> Value
     ) async throws -> Value {

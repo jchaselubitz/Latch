@@ -49,6 +49,24 @@ impl JsonlConnector {
             self.codex_turn_id = self.hosted_codex_turn(params, true, params["turnId"].as_str());
         }
         let mut items = match record["method"].as_str() {
+            Some("latch/codex/metadata") => {
+                let data = &record["params"];
+                if self
+                    .hosted_codex_turn(data, true, data["turnId"].as_str())
+                    .is_none()
+                {
+                    return vec![];
+                }
+                let dir = self.home.session(&self.session);
+                if data["kind"] == "mcpToolCall"
+                    && self.codex_mcp.iter().any(|key| data["sourceKey"] == *key)
+                {
+                    let mut card = data.clone();
+                    card["kind"] = Value::from("toolCard");
+                    return metadata_rows(&card, self.session.as_str(), at, dir.dir());
+                }
+                return metadata_rows(data, self.session.as_str(), at, dir.dir());
+            }
             Some("latch/codex/queue") => {
                 let data = &record["params"];
                 let update = (|| {
@@ -357,7 +375,7 @@ impl JsonlConnector {
         ordinal: u64,
     ) -> Vec<ConnectorMutation> {
         let kind = item["type"].as_str().unwrap_or_default();
-        let id = item["id"]
+        let mut id = item["id"]
             .as_str()
             .filter(|id| id.len() <= 128)
             .map_or_else(|| format!("codex:item:{ordinal}"), str::to_owned);
@@ -365,6 +383,17 @@ impl JsonlConnector {
             "commandExecution" | "CommandExecution" => "exec_command".to_owned(),
             "fileChange" | "FileChange" => "apply_patch".to_owned(),
             "mcpToolCall" | "McpToolCall" => {
+                if parent.is_none() {
+                    id = crate::observer::codex::metadata::source_key(&id)
+                        .as_str()
+                        .to_owned();
+                }
+                if parent.is_none() && !self.codex_mcp.contains(&id) {
+                    if self.codex_mcp.len() >= 512 {
+                        self.codex_mcp.remove(0);
+                    }
+                    self.codex_mcp.push(id.clone());
+                }
                 let server = item["server"].as_str().unwrap_or("MCP");
                 let tool = item["tool"].as_str().unwrap_or("tool");
                 sanitize_part(&format!("{server}/{tool}"), 128)
@@ -676,6 +705,12 @@ fn tool_summary(item: &Value, name: &str) -> String {
     let mut parts = Vec::new();
     for key in ["command", "cwd", "query", "path", "savedPath", "saved_path"] {
         if let Some(value) = item[key].as_str() {
+            let value = match key {
+                "path" | "savedPath" | "saved_path" => {
+                    value.rsplit(['/', '\\']).next().unwrap_or_default()
+                }
+                _ => value,
+            };
             let value = sanitize_part(value, 150);
             parts.push(if key == "cwd" {
                 format!("in {value}")
@@ -709,7 +744,11 @@ fn file_changes(
     changes: &Value,
 ) -> Vec<ConnectorMutation> {
     let file = |path: &str, change: &Value| {
-        let path_id = ConversationItemId::derived("codex", id, path);
+        let path_id = ConversationItemId::derived(
+            "codex",
+            crate::observer::codex::metadata::source_key(id).as_str(),
+            path,
+        );
         let diff = field(change, "diff", "unified_diff")
             .and_then(Value::as_str)
             .unwrap_or_default();
@@ -740,7 +779,7 @@ fn file_changes(
             at,
             parent,
             Activity::FileChange {
-                path: sanitize_part(path, 256),
+                path: sanitize_part(path.rsplit(['/', '\\']).next().unwrap_or_default(), 256),
                 diff_summary,
                 tool_item_id: Some(ConversationItemId::native(id)),
             },
@@ -760,4 +799,206 @@ fn file_changes(
         .take(MAX_DIFF_FILES)
         .map(|(path, change)| file(path, change))
         .collect()
+}
+
+fn metadata_rows(
+    data: &Value,
+    session: &str,
+    at: &str,
+    dir: &std::path::Path,
+) -> Vec<ConnectorMutation> {
+    let Some(key) = data["key"].as_str() else {
+        return vec![];
+    };
+    let id = ConversationItemId::derived("codex-metadata", session, key);
+    let name = |path: &str| sanitize_part(path.rsplit(['/', '\\']).next().unwrap_or_default(), 80);
+    let Some(kind) = data["kind"].as_str() else {
+        return vec![];
+    };
+    // If metadata wins the race, the live tool replaces its placeholder.
+    let id = match (kind, data["sourceKey"].as_str()) {
+        ("mcpToolCall", Some(source)) => ConversationItemId::native(source),
+        _ => id,
+    };
+    let text = match kind {
+        "fileEdits" => {
+            return data["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(MAX_DIFF_FILES)
+                .filter_map(|file| {
+                    let path = file["path"].as_str()?;
+                    let target = file["renamedTo"].as_str().unwrap_or(path);
+                    let fid = ConversationItemId::derived(
+                        "codex",
+                        data["sourceKey"].as_str().unwrap_or(id.as_str()),
+                        path,
+                    );
+                    crate::observer::codex::metadata::register(
+                        dir,
+                        fid.as_str(),
+                        std::path::Path::new(target),
+                    );
+                    let diff_summary = match (file["added"].as_u64(), file["removed"].as_u64()) {
+                        (Some(a), Some(d)) => format!("+{a} −{d}"),
+                        _ => String::new(),
+                    };
+                    Some(activity(
+                        fid.as_str().into(),
+                        at,
+                        None,
+                        Activity::FileChange {
+                            path: if target == path {
+                                name(path)
+                            } else {
+                                format!("{} → {}", name(path), name(target))
+                            },
+                            diff_summary,
+                            tool_item_id: None,
+                        },
+                    ))
+                })
+                .collect()
+        }
+        "mcpToolCall" | "toolCard" => {
+            let label = |v: &Value| {
+                v.as_str()
+                    .filter(|s| {
+                        s.len() <= 64
+                            && s.chars()
+                                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+                    })
+                    .unwrap_or("tool")
+                    .to_owned()
+            };
+            let card = match data["card"].as_str() {
+                Some(
+                    c @ ("page" | "drive" | "siteSchedule" | "site" | "browserTool"
+                    | "environmentReview" | "createdTask" | "automationView"
+                    | "automationDelete" | "environmentSetup"),
+                ) => c,
+                _ => "",
+            };
+            if kind == "toolCard" {
+                if card.is_empty() {
+                    return vec![];
+                }
+                card.to_owned()
+            } else {
+                format!(
+                    "MCP {}/{} {card}",
+                    label(&data["server"]),
+                    label(&data["tool"])
+                )
+                .trim()
+                .to_owned()
+            }
+        }
+        "steer" | "steerInlineImage" => format!(
+            "Steering {} · part {}",
+            if kind == "steer" { "message" } else { "image" },
+            data["index"].as_u64().unwrap_or_default().saturating_add(1)
+        ),
+        "attachment" | "generatedImage" => {
+            let mut title = if kind == "attachment" {
+                "Attachment"
+            } else {
+                "Generated image"
+            }
+            .to_owned();
+            if let Some(path) = data["path"].as_str() {
+                crate::observer::codex::metadata::register(
+                    dir,
+                    id.as_str(),
+                    std::path::Path::new(path),
+                );
+                title.push_str(&format!(" · {}", name(path)));
+            }
+            if let Some(status @ ("completed" | "failed" | "inProgress")) = data["status"].as_str()
+            {
+                title.push_str(&format!(" · {status}"))
+            }
+            title
+        }
+        _ => return vec![],
+    };
+    vec![activity(
+        id.as_str().to_owned(),
+        at,
+        None,
+        Activity::Notice {
+            notice_kind: kind.to_owned(),
+            text,
+        },
+    )]
+}
+
+#[test]
+fn codex_metadata_projects_bounded_private_rows() {
+    use serde_json::json;
+    assert_eq!(
+        tool_summary(&json!({"savedPath":"/private/image.png"}), "generate_image"),
+        "image.png"
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    for mut fact in [
+        json!({"kind":"fileEdits","files":[{"path":"/private/test.rs","added":2,"removed":1}]}),
+        json!({"kind":"mcpToolCall","server":"docs","tool":"read","card":"drive"}),
+        json!({"kind":"toolCard","card":"page"}),
+        json!({"kind":"steer","index":1}),
+        json!({"kind":"steerInlineImage","index":2}),
+        json!({"kind":"attachment","path":"/private/file.txt"}),
+        json!({"kind":"generatedImage","path":"/private/file.png","status":"completed"}),
+    ] {
+        fact["key"] = json!("private-id");
+        fact["arguments"] = json!("private".repeat(10000));
+        let rows = metadata_rows(&fact, "session", EPOCH, tmp.path());
+        let [ConnectorMutation::Upsert(item)] = rows.as_slice() else {
+            panic!()
+        };
+        let wire = serde_json::to_string(item).unwrap();
+        assert!(!wire.contains("private"));
+        assert!(wire.len() < 512);
+        assert_eq!(metadata_rows(&fact, "session", EPOCH, tmp.path()).len(), 1);
+    }
+}
+
+#[test]
+fn codex_metadata_merges_live_files_and_mcp_after_checkpoint() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = JsonlConnector::fixture("codex", tmp.path().join("rollout"));
+    c.home = LatchHome::new(tmp.path());
+    let dir = c.home.session(&c.session).dir().to_owned();
+    std::fs::create_dir_all(&dir).unwrap();
+    c.source = Some(
+        dir.canonicalize()
+            .unwrap()
+            .join(crate::observer::codex::ACTIVITY_JOURNAL),
+    );
+    let key = crate::observer::codex::metadata::source_key("source");
+    let mut metadata = json!({"method":"latch/codex/metadata","params":{"threadId":"fixture","turnId":"t","sourceKey":key.as_str(),"key":"key","kind":"mcpToolCall","server":"docs","tool":"read"}});
+    c.codex_item(
+        &json!({"type":"mcpToolCall","id":"source","server":"docs","tool":"read"}),
+        true,
+        EPOCH,
+        None,
+        1,
+    );
+    let checkpoint = c.runtime_checkpoint();
+    c.codex_mcp.clear();
+    c.restore_runtime(checkpoint);
+    assert!(c.record(metadata.clone(), 2).is_empty());
+    let files = json!([{"path":"/private/example","added":5,"removed":1}]);
+    let live = file_changes("source", EPOCH, None, &files);
+    metadata["params"]["kind"] = json!("fileEdits");
+    metadata["params"]["files"] = files;
+    let projected = c.record(metadata, 3);
+    let (ConnectorMutation::Upsert(a), ConnectorMutation::Upsert(b)) = (&live[0], &projected[0])
+    else {
+        panic!()
+    };
+    assert_eq!(a.id, b.id);
+    assert!(!serde_json::to_string(b).unwrap().contains("/private"));
 }

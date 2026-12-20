@@ -124,13 +124,9 @@ let package = Package(
         //    nothing today. Lift it once Xcode resolves the plugin's host
         //    build — and re-run TerminalEmulatorTests when you do.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", .upToNextMinor(from: "1.18.0")),
-        // ChatCore only, for LatchChatAdapter. Within a major version ChatCore
-        // only adds, so a new ChatKit release needs no new kit archive unless
-        // the adapter uses what it adds. 1.2.0 is the first with where a queued
-        // message waits and what is being done to it. The
-        // same range is in Tools/Distribution/Package.swift; the app pins one
-        // exact tag in LatchMobile.xcodeproj.
-        .package(url: "https://github.com/cooperativ-labs/ChatKit.git", from: "1.2.0")
+        // ChatCore 1.4 adds the model and context fields used by LatchChatAdapter.
+        // Keep this range aligned with Tools/Distribution/Package.swift.
+        .package(url: "https://github.com/cooperativ-labs/ChatKit.git", from: "1.4.0")
     ],
     targets: targets
 )

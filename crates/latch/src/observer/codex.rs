@@ -39,6 +39,7 @@ type Socket = WebSocket<UnixStream>;
 mod answers;
 pub mod host;
 mod live_requests;
+pub(crate) mod metadata;
 pub(crate) mod queue;
 mod requests;
 pub(crate) use answers::submit as submit_answer;
@@ -201,7 +202,7 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
             }
             if let Ok(connection) = connect(&socket) {
                 if let Ok(mut relay) = Relay::new(dir) {
-                    let proxy = queue::launch(program, &socket, &relay);
+                    let proxy = queue::launch(program, &socket, &mut relay);
                     let terminal_address = proxy
                         .as_ref()
                         .map_or(address.as_str(), |proxy| &proxy.address);
@@ -209,9 +210,16 @@ pub fn run(dir: &Path, mut argv: Vec<String>) -> Result<i32> {
                     let listener = endpoint
                         .as_ref()
                         .and_then(|endpoint| endpoint.listener.try_clone().ok());
+                    // Queue launch checks the exact 0.179.0 binary for replay.
+                    let refresh = relay
+                        .replay
+                        .then(|| metadata::start(&socket, relay.journal.clone()))
+                        .flatten();
                     let observer = thread::Builder::new().name("codex-activity".into());
                     if observer
-                        .spawn(move || relay.observe(connection, &socket, listener.as_ref()))
+                        .spawn(move || {
+                            relay.observe(connection, &socket, listener.as_ref(), refresh)
+                        })
                         .is_ok()
                     {
                         let mut terminal = ManagedChild(
@@ -405,7 +413,67 @@ fn text_input(text: &str) -> Value {
     json!([{"type": "text", "text": text, "text_elements": []}])
 }
 
+type ItemKey = (String, String, String);
+
+fn item_key(thread: &Value, turn: &Value, item: &Value) -> Option<ItemKey> {
+    let id = |v: &Value| {
+        v.as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .map(str::to_owned)
+    };
+    Some((id(thread)?, id(turn)?, id(&item["id"])?))
+}
+
+// Connection-local only. A resume response establishes the rollout prefix
+// before any racing item notifications enter the journal.
+#[derive(Default)]
+struct EarlyItems {
+    events: Vec<Value>,
+    bytes: usize,
+}
+
+impl EarlyItems {
+    fn push(&mut self, event: Value) -> Result<()> {
+        let p = &event["params"];
+        if let Some(key) = item_key(&p["threadId"], &p["turnId"], &p["item"]) {
+            if let Some(index) = self.events.iter().position(|old| {
+                let prior = &old["params"];
+                old["method"] == "item/started"
+                    && item_key(&prior["threadId"], &prior["turnId"], &prior["item"]).as_ref()
+                        == Some(&key)
+            }) {
+                self.bytes -= serde_json::to_vec(&self.events.remove(index))?.len();
+            }
+        }
+        self.bytes += serde_json::to_vec(&event)?.len();
+        if self.bytes > MAX_FRAME || self.events.len() >= 512 {
+            bail!("Codex resume backlog exceeded");
+        }
+        self.events.push(event);
+        Ok(())
+    }
+
+    fn flush(
+        &mut self,
+        relay: &mut Relay,
+        thread: &str,
+        subscribed: &HashSet<String>,
+    ) -> Result<()> {
+        for event in std::mem::take(&mut self.events) {
+            if event["params"]["threadId"] == thread {
+                self.bytes -= serde_json::to_vec(&event)?.len();
+                relay.notification(event, subscribed)?;
+            } else {
+                self.events.push(event);
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Relay {
+    replay: bool,
+    completed: std::collections::VecDeque<ItemKey>,
     home: LatchHome,
     session: SessionId,
     binding: PathBuf,
@@ -449,15 +517,23 @@ impl Relay {
             rollout: None,
             rollout_offset: 0,
             rollout_prefix_done: false,
+            replay: false,
+            completed: Default::default(),
         })
     }
 
-    fn observe(&mut self, mut socket: Socket, path: &Path, listener: Option<&UnixListener>) {
+    fn observe(
+        &mut self,
+        mut socket: Socket,
+        path: &Path,
+        listener: Option<&UnixListener>,
+        refresh: Option<metadata::Refresh>,
+    ) {
         loop {
             let Ok(mut requests) = live_requests::LiveRequests::new() else {
                 return;
             };
-            let _ = self.stream(&mut socket, listener, &mut requests);
+            let _ = self.stream(&mut socket, listener, &mut requests, refresh.as_ref());
             let _ = requests.disconnected(self);
             // A replacement connection has to subscribe again. Replay the
             // uncertain rollout suffix before admitting more live events.
@@ -477,7 +553,9 @@ impl Relay {
         socket: &mut Socket,
         listener: Option<&UnixListener>,
         requests: &mut live_requests::LiveRequests,
+        refresh: Option<&metadata::Refresh>,
     ) -> Result<()> {
+        let mut early = EarlyItems::default();
         let mut next_id = 2u64;
         let mut pending: HashMap<u64, String> = HashMap::new();
         let mut subscribed = HashSet::new();
@@ -544,16 +622,39 @@ impl Relay {
                         subscribed.insert(thread.clone());
                         if self.root.as_ref() == Some(&thread) {
                             self.bootstrap(metadata, &thread)?;
+                            if let Some(tx) = refresh {
+                                let _ = tx.try_send((thread.clone(), None));
+                            }
                         } else if self.rollout_prefix_done {
                             self.bootstrap_child(metadata, &thread)?;
                         }
+                        early.flush(self, &thread, &subscribed)?;
                     }
                 }
             } else {
                 if known_thread {
                     requests.activity(self, &event)?;
                 }
-                self.notification(event, &subscribed)?;
+                if method == Some("turn/completed")
+                    && thread.is_some()
+                    && thread == self.root.as_deref()
+                    && self.rollout_prefix_done
+                {
+                    if let (Some(tx), Some(root), Some(turn)) =
+                        (refresh, thread, params["turn"]["id"].as_str())
+                    {
+                        let _ = tx.try_send((root.to_owned(), Some(turn.to_owned())));
+                    }
+                }
+                if self.replay
+                    && known_thread
+                    && matches!(method, Some("item/started" | "item/completed"))
+                    && thread.is_some_and(|id| !subscribed.contains(id))
+                {
+                    early.push(event)?;
+                } else {
+                    self.notification(event, &subscribed)?;
+                }
             }
             events_since_handoff += 1;
             if events_since_handoff == 32 {
@@ -775,6 +876,24 @@ impl Relay {
     }
 
     fn append(&mut self, mut value: Value) -> Result<()> {
+        // The connector upserts by item ID. Never let a late replay
+        // downgrade a durable completion. Keep no content or RPC handles.
+        let mut finished = None;
+        if self.replay {
+            let p = &value["params"];
+            let disk = &value["payload"];
+            if value["method"] == "item/started" {
+                if item_key(&p["threadId"], &p["turnId"], &p["item"])
+                    .is_some_and(|key| self.completed.contains(&key))
+                {
+                    return Ok(());
+                }
+            } else if value["method"] == "item/completed" {
+                finished = item_key(&p["threadId"], &p["turnId"], &p["item"]);
+            } else if disk["type"] == "item_completed" {
+                finished = item_key(&disk["thread_id"], &disk["turn_id"], &disk["item"]);
+            }
+        }
         if value["type"] == "compacted" {
             if let Some(record) = value.as_object_mut() {
                 record.remove("payload");
@@ -842,6 +961,12 @@ impl Relay {
         bytes.push(b'\n');
         if bytes.len() <= MAX_RECORD {
             write_record(&self.journal, &bytes)?;
+            if let Some(key) = finished {
+                if self.completed.len() == 512 {
+                    self.completed.pop_front();
+                }
+                self.completed.push_back(key);
+            }
         }
         Ok(())
     }

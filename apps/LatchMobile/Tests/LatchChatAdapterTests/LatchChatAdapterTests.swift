@@ -41,6 +41,28 @@ final class LatchChatAdapterTests: XCTestCase {
         """)
     }
 
+    // MARK: - Session facts
+
+    func testModelAndContextReachChatKit() throws {
+        func snapshot(_ usage: String) throws -> ChatSnapshot {
+            let state: ConversationState = try decode("""
+            {"phase":"idle","sendMessage":{"enabled":true},"resolveRequest":{"enabled":false},
+             "model":"claude-haiku-5-5","effort":"medium"\(usage)}
+            """)
+            return LatchChatAdapter(store: try store([], state: state)).snapshot
+        }
+        let known = try snapshot(
+            #","usage":{"contextTokens":50000,"contextWindow":200000,"contextPercent":25,"rateLimits":[]}"#
+        )
+        let unknown = try snapshot("")
+        XCTAssertEqual(known.modelName, "Haiku 5.5")
+        XCTAssertEqual(known.contextUsage, ChatContextUsage(percent: 25))
+        XCTAssertEqual(known.sessionFacts, "medium effort")
+        XCTAssertEqual(unknown.modelName, "Haiku 5.5")
+        XCTAssertNil(unknown.contextUsage)
+        XCTAssertEqual(unknown.sessionFacts, "medium effort")
+    }
+
     // MARK: - Fixtures
 
     func testEveryFixtureBecomesASnapshotThatKeepsEveryItem() throws {

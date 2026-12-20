@@ -167,6 +167,7 @@ pub struct JsonlConnector {
     tool_running: bool,
     turn_open: bool,
     codex_turn_id: Option<String>,
+    codex_mcp: Vec<String>,
     codex_queue_live: bool,
     bridge_turn_id: Option<String>,
     bridge_steers: bool,
@@ -235,6 +236,7 @@ impl JsonlConnector {
             tool_running: false,
             turn_open: false,
             codex_turn_id: None,
+            codex_mcp: Vec::new(),
             codex_queue_live: false,
             bridge_turn_id: None,
             bridge_steers: false,
@@ -345,6 +347,7 @@ impl JsonlConnector {
         // bound.
         self.turn_open = cursor_turn_open;
         self.codex_turn_id = None;
+        self.codex_mcp.clear();
         self.codex_queue_live = false;
         self.last_state = None;
         self.screen_can_send = None;

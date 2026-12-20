@@ -40,10 +40,11 @@ pub(super) struct Proxy {
     _control: answers::Endpoint,
 }
 
-pub(super) fn launch(program: &str, path: &Path, relay: &Relay) -> Option<Proxy> {
+pub(super) fn launch(program: &str, path: &Path, relay: &mut Relay) -> Option<Proxy> {
     // This is the app-server/TUI pair whose scheduling and item ordering
     // have been verified. Other pairs keep their existing direct connection.
     let version = codex_version(program)?;
+    relay.replay = version == "codex-cli 0.179.0";
     if !qualified_version(&version) {
         let marker = relay
             .home
@@ -74,7 +75,7 @@ pub(super) fn launch(program: &str, path: &Path, relay: &Relay) -> Option<Proxy>
         relay.home.session(&relay.session).dir().join(OWNER),
         relay.journal.clone(),
     );
-    owner.correlate = version == "codex-cli 0.179.0";
+    owner.correlate = relay.replay;
     thread::Builder::new()
         .name("codex-turn-owner".into())
         .spawn(move || {

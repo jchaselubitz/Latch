@@ -208,6 +208,122 @@ mod tests {
             rollout: None,
             rollout_offset: 0,
             rollout_prefix_done: true,
+            replay: true,
+            completed: Default::default(),
+        }
+    }
+
+    #[test]
+    #[ignore = "set LATCH_ROLLOUT to a private local JSONL file"]
+    fn measure_rollout_suffix() {
+        use std::io::{BufRead, BufReader};
+        let path = std::path::PathBuf::from(std::env::var_os("LATCH_ROLLOUT").unwrap());
+        let mut offsets = Vec::new();
+        let mut end = 0;
+        for line in BufReader::new(File::open(&path).unwrap()).split(b'\n') {
+            let line = line.unwrap();
+            if let Ok(record) = serde_json::from_slice::<Value>(&line) {
+                if record["payload"]["type"] == "task_started" {
+                    offsets.push(end);
+                }
+            }
+            end += line.len() as u64 + 1;
+        }
+        assert!(!offsets.is_empty(), "recording has no task_started events");
+        let mut windows = vec![1, 10.min(offsets.len()), offsets.len()];
+        windows.dedup();
+        for turns in windows {
+            let dir = tempfile::tempdir().unwrap();
+            let mut observer = relay(dir.path());
+            let mut offset = offsets[offsets.len() - turns];
+            let start = offset;
+            let now = std::time::Instant::now();
+            observer.read_rollout(&path, &mut offset, None).unwrap();
+            eprintln!(
+                "{turns} turns: {} input bytes, {} journal bytes, {:?}",
+                offset - start,
+                observer.journal_path.metadata().unwrap().len(),
+                now.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn resume_merges_disk_and_racing_items_without_owning_approvals() {
+        use super::super::EarlyItems;
+        for warm in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut observer = relay(dir.path());
+            observer.rollout_prefix_done = warm;
+            let path = dir.path().join("rollout");
+            let disk = json!({"type":"event_msg","payload":{"type":"item_completed",
+                "thread_id":"root","turn_id":"turn","item":{"type":"CommandExecution","id":"done"}}});
+            let prefix = format!(
+                "{}\n",
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}})
+            );
+            std::fs::write(&path, format!("{prefix}{disk}\n")).unwrap();
+            let mut previous = None;
+            if warm {
+                observer.rollout_offset = prefix.len() as u64;
+                let mut old = LiveRequests::new().unwrap();
+                old.open(&mut observer, &fixture()[0], true).unwrap();
+                previous = Some(old.pending.values().next().unwrap().request.view.id.clone());
+                old.disconnected(&mut observer).unwrap();
+            }
+            observer.rollout = Some(path);
+            let mut requests = LiveRequests::new().unwrap();
+            requests.open(&mut observer, &fixture()[0], true).unwrap();
+            let owner = requests
+                .pending
+                .values()
+                .next()
+                .unwrap()
+                .request
+                .view
+                .id
+                .clone();
+            assert_ne!(previous.as_ref(), Some(&owner));
+            let mut early = EarlyItems::default();
+            let start = |thread: &str, id: &str, command: &str| {
+                json!({"method":"item/started",
+                "params":{"threadId":thread,"turnId":"turn","item":{"id":id,"type":"commandExecution","command":command}}})
+            };
+            early.push(start("root", "done", "stale")).unwrap();
+            early.push(start("root", "active", "first")).unwrap();
+            early.push(start("root", "active", "updated")).unwrap();
+            early.push(start("child", "done", "child")).unwrap();
+            observer.catch_up_rollout().unwrap();
+            observer.rollout_prefix_done = true;
+            observer.children.insert("child".into(), "root".into());
+            let subscribed = ["root".to_owned(), "child".to_owned()]
+                .into_iter()
+                .collect();
+            for thread in ["root", "child"] {
+                early.flush(&mut observer, thread, &subscribed).unwrap();
+            }
+            for id in ["active", "missing-start"] {
+                let mut event = start("root", id, "final");
+                event["method"] = json!("item/completed");
+                observer.notification(event, &subscribed).unwrap();
+                observer
+                    .notification(start("root", id, "stale"), &subscribed)
+                    .unwrap();
+            }
+            let records = std::fs::read_to_string(&observer.journal_path).unwrap();
+            let commands: Vec<String> = records
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter_map(|v| v["params"]["item"]["command"].as_str().map(str::to_owned))
+                .collect();
+            assert_eq!(commands, ["updated", "child", "final", "final"]);
+            assert!(records.contains("item_completed"));
+            assert_eq!(records.contains("task_started"), !warm);
+            assert_eq!(requests.pending.len(), 1);
+            assert_eq!(
+                requests.pending.values().next().unwrap().request.view.id,
+                owner
+            );
         }
     }
 

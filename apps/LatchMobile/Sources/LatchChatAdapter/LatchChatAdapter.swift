@@ -102,7 +102,7 @@ public struct LatchChatAdapter {
             paging: paging(tailID: items.last?.id),
             turnControls: turnControls,
             backgroundTaskCount: Int(store.state?.backgroundWork?.count ?? 0),
-            sessionFacts: ConversationSessionFacts.line(store.state),
+            sessionFacts: ConversationSessionFacts.line(store.state, includingModelAndContext: false),
             operations: ConversationOperationPresentation.rows(for: store.operations).map(operation)
                 + store.hostQueueRefusals.compactMap(hostQueueRefusal)
                 + (isReadOnly ? [] : store.returnedTexts.map(returnedText)),
@@ -112,6 +112,9 @@ public struct LatchChatAdapter {
         snapshot.pendingSteers = store.pendingSteers.map {
             ChatPendingSteer(id: $0.id, status: $0.isChecking ? .checking : .steering)
         }
+        snapshot.modelName = ConversationSessionFacts.model(store.state)
+        snapshot.contextUsage = ConversationSessionFacts.contextPercent(store.state)
+            .map { ChatContextUsage(percent: $0) }
         #if LATCH_CHATKIT_MESSAGE_ACTIONS
         snapshot.messageActions.useAsDraft = useAsDraftControl(quote: quote)
         #endif
