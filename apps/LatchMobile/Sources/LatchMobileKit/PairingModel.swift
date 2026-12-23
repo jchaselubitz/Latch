@@ -1,4 +1,5 @@
 import Foundation
+import LatchNotificationKit
 import LatchRemoteLinkCore
 import Observation
 
@@ -163,17 +164,27 @@ public enum PairingState: Equatable, Sendable {
 public final class PairingModel {
     public private(set) var state: PairingState = .idle
     public private(set) var cameraPermission: CameraPermission = .notDetermined
-    /// This phone's identity, created on first use.
+    /// The identity the next pairing enrolls, created on first use. A model
+    /// that keeps one pairing has one identity, and this is it.
     public private(set) var identity: DeviceIdentity?
-    /// The saved pairing, when there is one.
-    public private(set) var record: PairedDeviceRecord?
+    private var collection = PairedDeviceCollection()
+    /// Every saved pairing, in the order they were made.
+    public var records: [PairedDeviceRecord] { collection.records }
+    /// The pairing in use, when there is one.
+    public var record: PairedDeviceRecord? { collection.selected }
     /// Set while a control-plane call is in flight.
     public private(set) var isBusy = false
 
     /// What this phone asks to be called on the Mac's device list.
     public var deviceName: String
     private let identityStore: DeviceIdentityStoring
-    private let deviceStore: PairedDeviceStoring
+    /// Set when this model keeps several pairings, each with its own identity.
+    private let identityRing: (any DeviceIdentityRing)?
+    private let devices: any PairedDeviceCollectionStoring
+    /// Whether `collection` reflects the store. Nothing is written until it
+    /// does: saving over pairings that could not be read would lose them.
+    private var hasLoaded = false
+    private let notificationKeys: NotificationKeyRing?
     private let camera: CameraAuthorizing
     private let clientFactory: @Sendable (URL) -> ControlPlaneClient
     private let enrollmentProvider: any RemoteEnrollmentProviding
@@ -182,6 +193,7 @@ public final class PairingModel {
     /// times a second does not restart the flow or flash an error repeatedly.
     private var lastScanned: String?
 
+    /// Keeps one pairing. For an app that holds one model per Mac.
     public init(
         identityStore: DeviceIdentityStoring = KeychainDeviceIdentityStore(),
         deviceStore: PairedDeviceStoring = KeychainPairedDeviceStore(),
@@ -191,12 +203,40 @@ public final class PairingModel {
         clientFactory: @escaping @Sendable (URL) -> ControlPlaneClient = { HTTPControlPlaneClient(baseURL: $0) }
     ) {
         self.identityStore = identityStore
-        self.deviceStore = deviceStore
+        self.identityRing = nil
+        self.devices = SinglePairedDeviceCollectionStore(store: deviceStore)
+        self.notificationKeys = nil
         self.camera = camera
         self.deviceName = deviceName
         self.enrollmentProvider = enrollmentProvider
         self.clientFactory = clientFactory
     }
+
+    /// Keeps a pairing with each of several Macs, one of them in use.
+    /// `enrollmentProvider` and the link connector must read the same
+    /// `identities`. `notificationKeys` is told when a Mac is unpaired, so its
+    /// alerts can no longer be opened.
+    public init(
+        identities: any DeviceIdentityRing,
+        devices: any PairedDeviceCollectionStoring,
+        notificationKeys: NotificationKeyRing? = nil,
+        camera: CameraAuthorizing = SystemCameraAuthorization(),
+        deviceName: String = "",
+        enrollmentProvider: any RemoteEnrollmentProviding = UnavailableRemoteEnrollmentProvider(),
+        clientFactory: @escaping @Sendable (URL) -> ControlPlaneClient = { HTTPControlPlaneClient(baseURL: $0) }
+    ) {
+        self.identityStore = identities
+        self.identityRing = identities
+        self.devices = devices
+        self.notificationKeys = notificationKeys
+        self.camera = camera
+        self.deviceName = deviceName
+        self.enrollmentProvider = enrollmentProvider
+        self.clientFactory = clientFactory
+    }
+
+    /// Whether another Mac can be paired now.
+    public var canAddPairing: Bool { identityRing != nil || record == nil }
 
     /// The phone's own name, which is what a person expects to recognize in
     /// the Mac's device list.
@@ -208,29 +248,103 @@ public final class PairingModel {
         #endif
     }
 
-    /// Loads the saved pairing and this phone's identity at launch.
+    /// Loads the saved pairings and this phone's identity at launch.
     public func restore() async {
         cameraPermission = camera.current()
         if deviceName.isEmpty { deviceName = Self.defaultDeviceName }
+        // Read first: a pairing interrupted before its identity was filed is
+        // finished by `prepareIdentity`.
+        let loaded = (try? loadCollection()) != nil
         do {
-            identity = try identityStore.loadOrCreate()
-        } catch let error as DeviceIdentityError {
-            state = .failed(error.message)
-            return
+            try prepareIdentity()
         } catch {
-            state = .failed(error.localizedDescription)
+            state = .failed(Self.describe(error))
             return
         }
-        guard let saved = try? deviceStore.load() else { return }
-        record = saved
-        state = saved.revoked ? .revoked(saved) : .paired(saved)
+        guard loaded else { return }
+        // An upgraded phone's one notification key belongs to the one Mac it
+        // was registered with. Said now, before a second Mac can be paired.
+        if records.count == 1, let only = records.first {
+            notificationKeys?.adoptSharedKey(forMac: only.mac.publicKey)
+        }
+        if record != nil { settle() }
+    }
+
+    private func loadCollection() throws {
+        collection = try devices.load()
+        hasLoaded = true
+    }
+
+    /// Files the identities of finished pairings and makes the next one.
+    private func prepareIdentity() throws {
+        if let identityRing {
+            for record in records { try identityRing.claim(publicKey: record.devicePublicKey) }
+        }
+        identity = try identityStore.loadOrCreate()
+    }
+
+    /// Saves first and publishes after, so the screen never shows a pairing
+    /// that did not reach the keychain.
+    private func persist(_ change: (inout PairedDeviceCollection) -> Void) throws {
+        if !hasLoaded { try loadCollection() }
+        var next = collection
+        change(&next)
+        try devices.save(next)
+        collection = next
+    }
+
+    /// Whether the person is in the middle of pairing.
+    private var isPairing: Bool {
+        switch state {
+        case .scanning, .confirming, .comparing, .enrolling: return true
+        case .idle, .paired, .revoked, .failed: return false
+        }
+    }
+
+    /// Shows the pairing in use, unless that would end a pairing in progress.
+    private func settle() {
+        guard !isPairing else { return }
+        state = restingState
+    }
+
+    private var restingState: PairingState {
+        guard let record else { return .idle }
+        return record.revoked ? .revoked(record) : .paired(record)
+    }
+
+    private static func describe(_ error: Error) -> String {
+        (error as? DeviceIdentityError)?.message
+            ?? (error as? ControlPlaneError)?.message
+            ?? error.localizedDescription
+    }
+
+    // MARK: - Choosing a Mac
+
+    /// Makes the pairing with that Mac the one in use, and returns it.
+    @discardableResult
+    public func select(_ macPublicKey: String) -> PairedDeviceRecord? {
+        guard let chosen = collection[macPublicKey] else { return nil }
+        guard chosen != record else { return chosen }
+        // A choice that could not be saved still holds until the app closes.
+        do { try persist { $0.select(macPublicKey) } } catch { collection.select(macPublicKey) }
+        settle()
+        return chosen
     }
 
     // MARK: - Scanning
 
     /// Opens the scanner, asking for the camera if this is the first time.
     public func beginScanning() async {
-        guard record == nil else { return }
+        guard canAddPairing else { return }
+        if identityRing != nil {
+            do {
+                if !hasLoaded { try loadCollection() }
+                try prepareIdentity()
+            } catch {
+                state = .failed(Self.describe(error))
+                return
+            }
+        }
         lastScanned = nil
         cameraPermission = camera.current()
         if cameraPermission == .notDetermined {
@@ -246,11 +360,7 @@ public final class PairingModel {
         }
         enrollmentSession = nil
         lastScanned = nil
-        if let record {
-            state = record.revoked ? .revoked(record) : .paired(record)
-        } else {
-            state = .idle
-        }
+        state = restingState
     }
 
     /// Handles one string from the scanner or the manual-entry field.
@@ -259,10 +369,10 @@ public final class PairingModel {
     /// the last one is dropped: without that, a code that fails validation
     /// would re-report its failure many times a second.
     public func scanned(_ value: String, now: Date = Date()) {
-        // A scan is only meaningful before there is a pairing, and only while
-        // the flow is waiting for one. A repeat during confirmation must not
+        // A scan is only meaningful while a pairing can be added, and only
+        // while the flow is waiting for one. A repeat during confirmation must not
         // restart the screen the person is in the middle of reading.
-        guard record == nil else { return }
+        guard canAddPairing else { return }
         switch state {
         case .idle, .scanning, .failed:
             break
@@ -342,10 +452,17 @@ public final class PairingModel {
         defer { isBusy = false }
         do {
             let record = try await enrollmentSession.awaitApprovedRecord()
-            try deviceStore.save(record)
-            self.record = record
+            let replaced = collection[record.mac.publicKey]
+            try persist {
+                $0.save(record)
+                $0.select(record.mac.publicKey)
+            }
             self.enrollmentSession = nil
-            state = record.revoked ? .revoked(record) : .paired(record)
+            state = restingState
+            // The record is saved. An identity that could not be filed is
+            // still found where it is, and filed on the next launch.
+            try? prepareIdentity()
+            if let replaced, replaced.deviceId != record.deviceId { await retire(replaced) }
         } catch let error as ControlPlaneError {
             state = .failed(error.message)
         } catch let error as DeviceIdentityError {
@@ -369,7 +486,17 @@ public final class PairingModel {
     /// returns to the foreground, in the same spirit as re-running gateway
     /// discovery: state that was decided elsewhere is not assumed to hold.
     public func refreshPermission() async {
-        guard let saved = record, let token = saved.accessToken else { return }
+        guard let record else { return }
+        await refreshPermission(of: record)
+    }
+
+    /// Re-reads every pairing, for the screen that lists them.
+    public func refreshAllPermissions() async {
+        for record in records { await refreshPermission(of: record) }
+    }
+
+    private func refreshPermission(of saved: PairedDeviceRecord) async {
+        guard let token = saved.accessToken else { return }
         isBusy = true
         defer { isBusy = false }
         do {
@@ -379,15 +506,15 @@ public final class PairingModel {
                 // A server-confirmed revoke is terminal. Use the same path as
                 // an invalidated credential so the now-useless token is
                 // removed instead of being persisted with the revoked record.
-                markRevoked()
+                markRevoked(saved)
                 return
             }
-            var updated = saved
+            // The pairing may have been removed or made again meanwhile.
+            guard var updated = current(saved),
+                  updated.permission != confirmation.device.permission else { return }
             updated.permission = confirmation.device.permission
-            guard updated != saved else { return }
-            try deviceStore.save(updated)
-            record = updated
-            state = updated.revoked ? .revoked(updated) : .paired(updated)
+            try persist { $0.save(updated) }
+            settle()
         } catch let error as ControlPlaneError {
             switch error {
             case .rejected:
@@ -395,7 +522,7 @@ public final class PairingModel {
                 // token. That is a revocation from the phone's point of view,
                 // and saying so is more honest than leaving a paired screen
                 // that cannot work.
-                markRevoked()
+                markRevoked(saved)
             default:
                 break
             }
@@ -410,8 +537,14 @@ public final class PairingModel {
     /// The opaque APNs token iOS handed the app, hex encoded, kept so it can be
     /// registered as soon as a pairing exists and re-registered if it changes.
     public private(set) var pushToken: String?
-    /// Whether the control plane currently holds this phone's token.
-    public private(set) var pushRegistered = false
+    /// The pairings whose control plane holds this phone's token, by the
+    /// device id each knows the phone as.
+    private var pushRegistrations: Set<String> = []
+    /// Whether every active pairing's control plane holds this phone's token.
+    public var pushRegistered: Bool {
+        let active = records.filter(\.isActive)
+        return !active.isEmpty && active.allSatisfy { pushRegistrations.contains($0.deviceId) }
+    }
 
     /// iOS delivered (or refreshed) the device token. Registration needs a
     /// paired device credential; before one exists the token is only kept.
@@ -419,63 +552,96 @@ public final class PairingModel {
         let hex = HexCoding.encode(token)
         guard hex != pushToken || !pushRegistered else { return }
         pushToken = hex
-        pushRegistered = false
+        pushRegistrations = []
         await registerPushIfPossible()
     }
 
-    /// Registers the retained token with the paired device credential. Best
+    /// Registers the retained token with each paired device credential, so
+    /// every paired Mac can alert this phone and not only the one in use. Best
     /// effort: a failure leaves `pushRegistered` false and the next foreground
     /// tries again. Nothing else is sent.
     public func registerPushIfPossible() async {
-        guard let pushToken, !pushRegistered, let saved = record, saved.isActive,
-              let token = saved.accessToken else { return }
-        do {
-            try await clientFactory(saved.controlPlane).registerPush(token: pushToken, accessToken: token)
-            pushRegistered = true
-        } catch {
-            pushRegistered = false
+        guard let pushToken else { return }
+        for saved in records where saved.isActive && !pushRegistrations.contains(saved.deviceId) {
+            guard let token = saved.accessToken else { continue }
+            do {
+                try await clientFactory(saved.controlPlane).registerPush(token: pushToken, accessToken: token)
+            } catch {
+                continue
+            }
+            if self.pushToken == pushToken, current(saved) != nil { pushRegistrations.insert(saved.deviceId) }
         }
     }
 
-    /// Revokes this phone, from this phone.
+    /// Revokes this phone's pairing with one Mac, from this phone: the one
+    /// named, or the one in use.
     ///
-    /// The local record and the device identity go first and unconditionally:
-    /// if the control plane cannot be reached, the phone must still stop being
-    /// able to connect. The Mac's own revoke stays authoritative for the
-    /// server-side half.
-    public func revoke() async {
-        guard let saved = record else { return }
+    /// The local record and the device identity go unconditionally: if the
+    /// control plane cannot be reached, the phone must still stop being able
+    /// to connect. The Mac's own revoke stays authoritative for the
+    /// server-side half. Pairings with other Macs are not affected.
+    public func revoke(_ macPublicKey: String? = nil) async {
+        guard let saved = pairing(macPublicKey) else { return }
         isBusy = true
         defer { isBusy = false }
-        if let token = saved.accessToken {
-            // Revocation removes the registration server-side as well; this is
-            // the explicit half in case the revoke call itself fails.
-            try? await clientFactory(saved.controlPlane).unregisterPush(accessToken: token)
-            try? await clientFactory(saved.controlPlane).revoke(deviceId: saved.deviceId, accessToken: token)
-        }
-        pushRegistered = false
-        forget()
+        await tellControlPlaneRevoked(saved)
+        guard current(saved) != nil else { return }
+        forget(saved.mac.publicKey)
     }
 
-    /// Drops the pairing and the identity it was made with.
-    public func forget() {
-        try? deviceStore.clear()
-        try? identityStore.destroy()
-        record = nil
+    /// Drops one pairing and the identity it was made with: the one named, or
+    /// the one in use.
+    public func forget(_ macPublicKey: String? = nil) {
         lastScanned = nil
+        if let saved = pairing(macPublicKey) {
+            let macKey = saved.mac.publicKey
+            do { try persist { $0.remove(macKey) } } catch { collection.remove(macKey) }
+            pushRegistrations.remove(saved.deviceId)
+            notificationKeys?.remove(forMac: macKey)
+            if let identityRing {
+                try? identityRing.destroy(publicKey: saved.devicePublicKey)
+            }
+        }
+        if identityRing == nil { try? identityStore.destroy() }
         identity = try? identityStore.loadOrCreate()
-        state = .idle
+        state = restingState
     }
 
-    private func markRevoked() {
-        guard var updated = record, !updated.revoked else { return }
+    private func pairing(_ macPublicKey: String?) -> PairedDeviceRecord? {
+        guard let macPublicKey else { return record }
+        return collection[macPublicKey]
+    }
+
+    /// The saved copy of the same enrollment, if it is still there. A Mac
+    /// paired again is a different enrollment.
+    private func current(_ saved: PairedDeviceRecord) -> PairedDeviceRecord? {
+        collection[saved.mac.publicKey].flatMap { $0.deviceId == saved.deviceId ? $0 : nil }
+    }
+
+    /// Ends the enrollment a new pairing with the same Mac replaced.
+    /// Otherwise that Mac would keep alerting this phone twice.
+    private func retire(_ replaced: PairedDeviceRecord) async {
+        try? identityRing?.destroy(publicKey: replaced.devicePublicKey)
+        pushRegistrations.remove(replaced.deviceId)
+        await tellControlPlaneRevoked(replaced)
+    }
+
+    private func tellControlPlaneRevoked(_ saved: PairedDeviceRecord) async {
+        guard let token = saved.accessToken else { return }
+        // Revocation removes the registration server-side as well; this is
+        // the explicit half in case the revoke call itself fails.
+        try? await clientFactory(saved.controlPlane).unregisterPush(accessToken: token)
+        try? await clientFactory(saved.controlPlane).revoke(deviceId: saved.deviceId, accessToken: token)
+    }
+
+    private func markRevoked(_ saved: PairedDeviceRecord) {
+        guard var updated = current(saved), !updated.revoked else { return }
         updated.revoked = true
         // The token is useless once revoked; keeping it would be one more
         // credential on disk for no reason.
         updated.accessToken = nil
-        try? deviceStore.save(updated)
-        record = updated
-        state = .revoked(updated)
+        do { try persist { $0.save(updated) } } catch { collection.save(updated) }
+        settle()
     }
 }
 

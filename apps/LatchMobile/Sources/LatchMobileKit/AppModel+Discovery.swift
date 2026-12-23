@@ -189,8 +189,8 @@ extension AppModel {
     /// off the discovery path: a refusal only leaves alerts generic.
     func registerNotificationKey(using gateway: LatchGateway, capabilities: GatewayCapabilities) {
         guard GatewayCompatibility.supports(endpoint: .notificationKey, capabilities: capabilities),
-              let store = notificationKeys,
-              let key = store.loadOrCreate() else { return }
+              let mac = pairedDevice?.mac.publicKey,
+              let key = notificationKeys?.notificationKey(forMac: mac) else { return }
         let publicKey = NotificationKeyStore.publicKeyHex(key)
         Task { try? await gateway.registerNotificationKey(publicKeyHex: publicKey) }
     }

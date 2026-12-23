@@ -4,6 +4,9 @@ import Observation
 
 /// The app's link to one computer, shared by every screen.
 ///
+/// A phone paired with several Macs uses one at a time. Connecting another
+/// record drops everything held from the first; see `prepareToSwitch(to:)`.
+///
 /// Discovery lives here rather than in each screen: it is the mandatory first
 /// step, its answer decides what the session screen may offer, and repeating it
 /// per screen would turn one contract question into several.
@@ -128,6 +131,15 @@ public final class AppModel {
     /// Why the last linked session could not be opened, for the view to say.
     public internal(set) var requestedSessionError: String?
 
+    /// The linked session this Mac did not have, so another paired Mac can be
+    /// asked. A link names a session and not the Mac it is on.
+    public internal(set) var missingSessionID: String?
+
+    /// Whether this phone is paired with Macs other than the linked one. An
+    /// alert that could not be traced to a Mac may then be another's, and is
+    /// not taken down on this one's word.
+    public var hasOtherPairedMacs = false
+
     /// The open incidents across the Mac's sessions, in inbox order.
     public internal(set) var attentionIncidents: [AttentionIncident] = []
 
@@ -226,7 +238,9 @@ public final class AppModel {
 
     private let terminalSizeStore: any TerminalSizeStoring
 
-    let newSessionFolderStore: any NewSessionFolderStoring
+    /// The default folder's store, for the Mac being used when they differ.
+    private(set) var newSessionFolderStore: any NewSessionFolderStoring
+    private let macFolderStore: (@Sendable (_ macPublicKey: String) -> any NewSessionFolderStoring)?
 
     let agentModelStore: any AgentModelPreferenceStoring
     let conversationStorage: @MainActor (PairedDeviceRecord, String) -> any ConversationStoreStorage
@@ -261,6 +275,10 @@ public final class AppModel {
 
     var pairedDevice: PairedDeviceRecord? {
         didSet {
+            if let macFolderStore, let mac = pairedDevice?.mac.publicKey, mac != oldValue?.mac.publicKey {
+                newSessionFolderStore = macFolderStore(mac)
+                defaultNewSessionFolder = newSessionFolderStore.load()
+            }
             guard let previous = oldValue, previous.isActive, previous.permission == .control else { return }
             if let current = pairedDevice, current.isActive, current.permission == .control,
                previous.deviceId == current.deviceId,
@@ -303,7 +321,7 @@ public final class AppModel {
 
     /// Where this device's notification key lives, shared with the
     /// notification service extension. Nil leaves alerts generic.
-    let notificationKeys: NotificationKeyStore?
+    let notificationKeys: (any NotificationKeyProviding)?
 
     /// Armed only by the USB harness's launch argument; writes one
     /// `cold_open` record for this process and then goes quiet.
@@ -313,6 +331,9 @@ public final class AppModel {
 
     /// Set `loadsSavedChatCatalog` to false when the embedding app owns its
     /// own saved-chat catalog. It can still use per-chat gateway APIs.
+    /// Pass `macFolderStore` when the model will be used with several Macs: a
+    /// default folder is a path on one of them. It replaces
+    /// `newSessionFolderStore` once a Mac is known.
     public init(
         linkConnector: (any RemoteLinkConnecting)? = nil,
         gatewayFactory: GatewayFactory? = nil,
@@ -321,10 +342,11 @@ public final class AppModel {
         presentationStore: any SessionPresentationStoring = UserDefaultsSessionPresentationStore(),
         terminalSizeStore: any TerminalSizeStoring = UserDefaultsTerminalSizeStore(),
         newSessionFolderStore: any NewSessionFolderStoring = UserDefaultsNewSessionFolderStore(),
+        macFolderStore: (@Sendable (_ macPublicKey: String) -> any NewSessionFolderStoring)? = nil,
         agentModelStore: any AgentModelPreferenceStoring = UserDefaultsAgentModelPreferenceStore(),
         terminalConnector: TerminalConnecting? = nil,
         terminalUnlock: TerminalUnlock? = nil,
-        notificationKeys: NotificationKeyStore? = nil,
+        notificationKeys: (any NotificationKeyProviding)? = nil,
         coldOpen: ColdOpenRecorder? = nil,
         loadsSavedChatCatalog: Bool = true,
         deliveredAlerts: (any DeliveredAlertCenter)? = nil,
@@ -343,6 +365,7 @@ public final class AppModel {
         self.presentationStore = presentationStore
         self.terminalSizeStore = terminalSizeStore
         self.newSessionFolderStore = newSessionFolderStore
+        self.macFolderStore = macFolderStore
         self.agentModelStore = agentModelStore
         self.loadsSavedChatCatalog = loadsSavedChatCatalog
         self.conversationStorage = conversationStorage

@@ -58,11 +58,122 @@ public struct NotificationKeyStore: Sendable {
     }
 }
 
+/// Gives the notification key a Mac should seal alerts to.
+public protocol NotificationKeyProviding: Sendable {
+    /// Nil only when the key could not be stored.
+    func notificationKey(forMac macPublicKey: String) -> Curve25519.KeyAgreement.PrivateKey?
+}
+
+/// One key, whichever Mac asks.
+extension NotificationKeyStore: NotificationKeyProviding {
+    public func notificationKey(forMac macPublicKey: String) -> Curve25519.KeyAgreement.PrivateKey? {
+        loadOrCreate()
+    }
+}
+
+/// A notification key for each paired Mac.
+///
+/// An alert does not say which Mac sent it, and the control plane is not told
+/// either. Giving each Mac its own key answers it on this phone: an alert came
+/// from the Mac whose key opens it.
+public struct NotificationKeyRing: NotificationKeyProviding {
+    /// Storage for the raw keys by Mac, injectable so tests need no keychain.
+    public struct Storage: Sendable {
+        public var macs: @Sendable () -> [String]
+        public var key: @Sendable (_ macPublicKey: String) -> NotificationKeyStore.Storage
+        public var remove: @Sendable (_ macPublicKey: String) -> Void
+
+        public init(
+            macs: @escaping @Sendable () -> [String],
+            key: @escaping @Sendable (_ macPublicKey: String) -> NotificationKeyStore.Storage,
+            remove: @escaping @Sendable (_ macPublicKey: String) -> Void
+        ) {
+            self.macs = macs
+            self.key = key
+            self.remove = remove
+        }
+    }
+
+    /// A key that may open an alert, and the Mac it was given to. The Mac is
+    /// nil for the key a build with one pairing registered.
+    public struct Candidate: Sendable {
+        public let macPublicKey: String?
+        public let key: Curve25519.KeyAgreement.PrivateKey
+    }
+
+    private static let service = "dev.cooperativ.latch.mobile.notification-keys"
+
+    private let storage: Storage
+    /// The key a build with one pairing used, until its Mac is known.
+    private let shared: NotificationKeyStore.Storage
+    private let removeShared: @Sendable () -> Void
+
+    public init(
+        storage: Storage,
+        shared: NotificationKeyStore.Storage,
+        removeShared: @escaping @Sendable () -> Void
+    ) {
+        self.storage = storage
+        self.shared = shared
+        self.removeShared = removeShared
+    }
+
+    /// The keychain in `accessGroup`, which the app and its extension share.
+    public static func keychain(accessGroup: String?) -> NotificationKeyRing {
+        NotificationKeyRing(
+            storage: Storage(
+                macs: { keychainAccounts(service: service, accessGroup: accessGroup) },
+                key: { .keychain(service: service, account: $0, accessGroup: accessGroup) },
+                remove: { keychainDelete(service: service, account: $0, accessGroup: accessGroup) }
+            ),
+            shared: .keychain(accessGroup: accessGroup),
+            removeShared: {
+                keychainDelete(
+                    service: NotificationKeyStore.service,
+                    account: NotificationKeyStore.account,
+                    accessGroup: accessGroup
+                )
+            }
+        )
+    }
+
+    public func notificationKey(forMac macPublicKey: String) -> Curve25519.KeyAgreement.PrivateKey? {
+        NotificationKeyStore(storage: storage.key(macPublicKey)).loadOrCreate()
+    }
+
+    /// Every key an arriving alert may have been sealed to.
+    public func candidates() -> [Candidate] {
+        let scoped = storage.macs().compactMap { mac in
+            NotificationKeyStore(storage: storage.key(mac)).load().map { Candidate(macPublicKey: mac, key: $0) }
+        }
+        let unscoped = NotificationKeyStore(storage: shared).load().map { [Candidate(macPublicKey: nil, key: $0)] }
+        return scoped + (unscoped ?? [])
+    }
+
+    /// Hands the single key of an earlier build to the one Mac that has it,
+    /// which goes on sealing to it without being asked again.
+    public func adoptSharedKey(forMac macPublicKey: String) {
+        guard let raw = shared.read() else { return }
+        let scoped = storage.key(macPublicKey)
+        if scoped.read() == nil, !scoped.write(raw) { return }
+        removeShared()
+    }
+
+    /// After this, alerts from that Mac can no longer be opened.
+    public func remove(forMac macPublicKey: String) {
+        storage.remove(macPublicKey)
+    }
+}
+
 extension NotificationKeyStore.Storage {
     static func keychain(accessGroup: String?) -> Self {
+        keychain(service: NotificationKeyStore.service, account: NotificationKeyStore.account, accessGroup: accessGroup)
+    }
+
+    static func keychain(service: String, account: String, accessGroup: String?) -> Self {
         Self(
             read: {
-                var query = keychainQuery(accessGroup: accessGroup)
+                var query = keychainQuery(service: service, account: account, accessGroup: accessGroup)
                 query[kSecReturnData as String] = true
                 query[kSecMatchLimit as String] = kSecMatchLimitOne
                 var result: CFTypeRef?
@@ -70,7 +181,7 @@ extension NotificationKeyStore.Storage {
                 return result as? Data
             },
             write: { data in
-                let query = keychainQuery(accessGroup: accessGroup)
+                let query = keychainQuery(service: service, account: account, accessGroup: accessGroup)
                 let attributes: [String: Any] = [
                     kSecValueData as String: data,
                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -85,12 +196,26 @@ extension NotificationKeyStore.Storage {
     }
 }
 
-private func keychainQuery(accessGroup: String?) -> [String: Any] {
+private func keychainAccounts(service: String, accessGroup: String?) -> [String] {
+    var query = keychainQuery(service: service, account: nil, accessGroup: accessGroup)
+    query[kSecReturnAttributes as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitAll
+    var result: CFTypeRef?
+    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+          let items = result as? [[String: Any]] else { return [] }
+    return items.compactMap { $0[kSecAttrAccount as String] as? String }
+}
+
+private func keychainDelete(service: String, account: String, accessGroup: String?) {
+    SecItemDelete(keychainQuery(service: service, account: account, accessGroup: accessGroup) as CFDictionary)
+}
+
+private func keychainQuery(service: String, account: String?, accessGroup: String?) -> [String: Any] {
     var query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: NotificationKeyStore.service,
-        kSecAttrAccount as String: NotificationKeyStore.account,
+        kSecAttrService as String: service,
     ]
+    if let account { query[kSecAttrAccount as String] = account }
     if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
     return query
 }

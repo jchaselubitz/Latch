@@ -117,6 +117,21 @@ public struct AttentionPayload: Decodable, Equatable, Sendable {
         let plaintext = try recipient.open(Data(ciphertext), authenticating: Data(eventID.utf8))
         return try JSONDecoder().decode(AttentionPayload.self, from: plaintext)
     }
+
+    /// Opens an alert with whichever of `candidates` it was sealed to, and
+    /// says which Mac that key was given to.
+    public static func open(
+        sealedHex: String,
+        eventID: String,
+        candidates: [NotificationKeyRing.Candidate]
+    ) -> (payload: AttentionPayload, macPublicKey: String?)? {
+        for candidate in candidates {
+            if let payload = try? open(sealedHex: sealedHex, eventID: eventID, privateKey: candidate.key) {
+                return (payload, candidate.macPublicKey)
+            }
+        }
+        return nil
+    }
 }
 
 public enum AttentionPayloadError: Error, Equatable {

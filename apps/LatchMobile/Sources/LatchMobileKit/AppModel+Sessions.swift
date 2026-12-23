@@ -40,7 +40,7 @@ extension AppModel {
     /// `takeRequestedSession()`, the same route a tap on the row takes.
     public func requestSession(id sessionID: String) async {
         requestedSessionID = sessionID
-        requestedSessionError = nil
+        clearRequestedSessionError()
         guard linkState.isUsable else { return }
         await refreshSessions()
     }
@@ -55,6 +55,7 @@ extension AppModel {
 
     public func clearRequestedSessionError() {
         requestedSessionError = nil
+        missingSessionID = nil
     }
 
     /// Whether the linked Mac serves the stop route at all, independent of
@@ -124,11 +125,13 @@ extension AppModel {
         discardTerminal(for: session)
         do {
             _ = try await gateway.stopSession(sessionID: session.id)
+            guard self.gateway === gateway else { return true }
             sessionsError = nil
             await refreshSessions()
             return true
         } catch {
             let failure = (error as? LatchError)?.message ?? error.localizedDescription
+            guard self.gateway === gateway else { return false }
             // The stop may still have landed before the answer was lost, so
             // the list is re-read either way rather than left showing a stale
             // row. The reason the stop failed is restored afterwards: a clean
@@ -248,6 +251,7 @@ extension AppModel {
             // different computer than the one this phone is paired with.
             if let requested = requestedSessionID, !sessions.contains(where: { $0.id == requested }) {
                 requestedSessionID = nil
+                missingSessionID = requested
                 requestedSessionError = "Session \(requested) isn't on \(pairedDevice?.mac.displayName ?? "your Mac"). It may have been removed, or it may be running on a different computer."
             }
             return next

@@ -14,16 +14,27 @@ struct LatchMobileApp: App {
     // the Settings indicator.
     @State private var model: AppModel = {
         let pathReporter = RemotePathReporter()
-        let accessGroup = Bundle.main.object(forInfoDictionaryKey: "LatchKeychainAccessGroup") as? String
         return AppModel(
-            linkConnector: NativeRemoteLinkConnector(pathReporter: pathReporter),
+            linkConnector: NativeRemoteLinkConnector(
+                identityStore: LatchMobileApp.identities, pathReporter: pathReporter
+            ),
             pathReporter: pathReporter,
-            notificationKeys: .keychain(accessGroup: accessGroup),
+            macFolderStore: { UserDefaultsNewSessionFolderStore.forMac($0) },
+            notificationKeys: LatchMobileApp.notificationKeys,
             deliveredAlerts: NotificationCenterAlerts()
         )
     }()
     @State private var pairing = PairingModel(
-        enrollmentProvider: NativeRemoteEnrollmentProvider()
+        identities: LatchMobileApp.identities,
+        devices: KeychainPairedDeviceCollectionStore(),
+        notificationKeys: LatchMobileApp.notificationKeys,
+        enrollmentProvider: NativeRemoteEnrollmentProvider(identityStore: LatchMobileApp.identities)
+    )
+    /// One identity and one notification key per paired Mac, read by pairing,
+    /// the link, and (the notification keys) the service extension.
+    private static let identities = KeychainDeviceIdentityRing()
+    private static let notificationKeys = NotificationKeyRing.keychain(
+        accessGroup: Bundle.main.object(forInfoDictionaryKey: "LatchKeychainAccessGroup") as? String
     )
     /// One runner for the whole app so a launch argument from the USB
     /// harness can start it before Settings is ever shown.
@@ -54,9 +65,11 @@ struct LatchMobileApp: App {
             .environment(pairing)
             .environment(diagnostics)
             .task {
+                await pairing.restore()
+                // After the restore: a tapped alert that launched the app may
+                // choose which of the paired Macs to connect to.
                 pushDelegate.pairing = pairing
                 pushDelegate.model = model
-                await pairing.restore()
                 // The Mac may have changed this grant while the phone was
                 // closed. Read it before the paired route snapshots the
                 // record, so the first session tap is never based on the
@@ -95,7 +108,7 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
     @MainActor var model: AppModel? {
         didSet { openPendingSession() }
     }
-    @MainActor private var pendingTap: (sessionID: String, incidentID: String?)?
+    @MainActor private var pendingTap: (sessionID: String, incidentID: String?, macPublicKey: String?)?
 
     func application(
         _ application: UIApplication,
@@ -155,15 +168,47 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
               let sessionID = AttentionNotification.sessionID(in: response.notification.request.content.userInfo),
               SessionDeepLink.url(forSession: sessionID) != nil
         else { return }
-        pendingTap = (sessionID, AttentionNotification.incidentID(in: response.notification.request.content.userInfo))
+        let userInfo = response.notification.request.content.userInfo
+        pendingTap = (
+            sessionID,
+            AttentionNotification.incidentID(in: userInfo),
+            AttentionNotification.macPublicKey(in: userInfo)
+        )
         openPendingSession()
     }
 
     @MainActor
     private func openPendingSession() {
-        guard let model, let tap = pendingTap else { return }
+        guard let model, let pairing, let tap = pendingTap else { return }
         pendingTap = nil
-        Task { await model.openAttention(sessionID: tap.sessionID, incidentID: tap.incidentID) }
+        // The alert may be from a paired Mac that is not the one in use.
+        if let mac = tap.macPublicKey, !model.use(mac, from: pairing) {
+            model.refuseAttentionOpen(sessionID: tap.sessionID)
+            return
+        }
+        Task {
+            await model.openAttention(
+                sessionID: tap.sessionID, incidentID: tap.incidentID, macPublicKey: tap.macPublicKey
+            )
+        }
+    }
+}
+
+extension AppModel {
+    /// Makes another paired Mac the one in use. `RootView` connects whatever
+    /// pairing is in use, so this only has to say which; it connects itself
+    /// when that Mac was already chosen but had been disconnected.
+    ///
+    /// Returns false when this phone is not paired with that Mac.
+    @discardableResult
+    func use(_ macPublicKey: String, from pairing: PairingModel) -> Bool {
+        let previous = pairing.record?.mac.publicKey
+        guard let record = pairing.select(macPublicKey) else { return false }
+        prepareToSwitch(to: record)
+        if previous == macPublicKey, linkState == .unlinked {
+            Task { await connectPairedDevice(record) }
+        }
+        return true
     }
 }
 
@@ -174,7 +219,8 @@ struct NotificationCenterAlerts: DeliveredAlertCenter {
         await UNUserNotificationCenter.current().deliveredNotifications().map { notification in
             DeliveredAlert(
                 identifier: notification.request.identifier,
-                incidentID: AttentionNotification.incidentID(in: notification.request.content.userInfo)
+                incidentID: AttentionNotification.incidentID(in: notification.request.content.userInfo),
+                macPublicKey: AttentionNotification.macPublicKey(in: notification.request.content.userInfo)
             )
         }
     }
@@ -260,7 +306,16 @@ struct RootView: View {
                 break
             }
         }
-        .onChange(of: pairing.record) { _, record in
+        .onChange(of: pairing.records.count, initial: true) { _, count in
+            model.hasOtherPairedMacs = count > 1
+        }
+        .onChange(of: pairing.record) { previous, record in
+            // Unpaired, not switched away from: what it supplied goes too,
+            // unsent messages included.
+            if let previous, model.macPublicKey == previous.mac.publicKey,
+               !pairing.records.contains(where: { $0.mac.publicKey == previous.mac.publicKey }) {
+                model.unlink()
+            }
             // A permission-only update needs no transport teardown. Requests
             // are authorized again by the Mac; this only updates what the UI
             // may offer immediately.

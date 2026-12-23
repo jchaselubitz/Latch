@@ -96,19 +96,54 @@ struct SessionsView: View {
         }
     }
 
-    var body: some View {
+    /// The browser with what several paired Macs add to it, separate for the
+    /// same reason as `attentionBrowser`.
+    private var macBrowser: some View {
         attentionBrowser
+        .onChange(of: pairing.record?.mac.publicKey) { previous, _ in
+            // Everything open belongs to the Mac being left.
+            if previous != nil { closeEverything() }
+        }
         .alert(
             "Can't open that session",
             isPresented: Binding(
                 get: { model.requestedSessionError != nil },
                 set: { if !$0 { model.clearRequestedSessionError() } }
-            )
-        ) {
+            ),
+            presenting: model.missingSessionID
+        ) { sessionID in
+            // The link did not say which Mac the session is on.
+            ForEach(otherMacs, id: \.mac.publicKey) { record in
+                Button("Look on \(record.mac.displayName)") {
+                    guard model.use(record.mac.publicKey, from: pairing) else { return }
+                    Task { await model.requestSession(id: sessionID) }
+                }
+            }
             Button("OK", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text(model.requestedSessionError ?? "")
         }
+    }
+
+    private var otherMacs: [PairedDeviceRecord] {
+        pairing.records.filter { $0.isActive && $0.mac.publicKey != pairing.record?.mac.publicKey }
+    }
+
+    private func closeEverything() {
+        showingAttention = false
+        showingRepositories = false
+        chosenRepository = nil
+        creating = nil
+        stopping = nil
+        restarting = nil
+        openRepository = nil
+        selectedSessionID = nil
+        pushedSessions = [:]
+        searchQuery = ""
+    }
+
+    var body: some View {
+        macBrowser
         .sheet(item: $creating) { mode in
             FolderPickerView(mode: mode)
         }
@@ -346,6 +381,22 @@ struct SessionsView: View {
             // Every state, the unpaired ones included: the gear is the only
             // way to reach pairing now that there is no tab bar.
             .safeAreaInset(edge: .bottom) { floatingActions }
+            // Without rows there is no header to switch from, and a Mac that
+            // cannot be reached is when switching matters most.
+            .safeAreaInset(edge: .top) {
+                if canSwitchMac, !showsListHeader {
+                    MacSwitcher {
+                        OutlinedPill(text: pairedMacName ?? "Choose a Mac", dot: .secondary)
+                    }
+                    .padding(.top, 8)
+                }
+            }
+    }
+
+    private var canSwitchMac: Bool { pairing.records.count > 1 }
+
+    private var showsListHeader: Bool {
+        showsSessionList && !model.sessionBrowserSessions.isEmpty && SessionListLinkStatus(model.linkState) != nil
     }
 
     @ViewBuilder
@@ -601,9 +652,9 @@ struct SessionsView: View {
     }
 
 
-    /// The paired Mac's name, when this phone has finished pairing.
+    /// The name of the paired Mac in use, while its pairing holds.
     private var pairedMacName: String? {
-        guard case .paired(let record) = pairing.state else { return nil }
+        guard let record = pairing.record, record.isActive else { return nil }
         return record.mac.displayName
     }
 
@@ -626,7 +677,8 @@ struct SessionsView: View {
                 List {
                     SessionListHeader(
                         status: SessionListLinkStatus(model.linkState),
-                        deviceName: pairedMacName
+                        deviceName: pairedMacName,
+                        canSwitchMac: canSwitchMac
                     )
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)

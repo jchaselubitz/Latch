@@ -241,7 +241,7 @@ public final class NativeRemoteLinkConnector: RemoteLinkConnecting, @unchecked S
         let directory = try await signaling.remoteLinks(accessToken: accessToken)
         LinkTrace.shared.mark("connector.directory.end")
         let (descriptor, permission) = try Self.verifiedDirectoryEntry(directory, for: record, macDeviceID: macDeviceID)
-        let key = try identityStore.privateKey()
+        let key = try identityStore.privateKey(for: record.devicePublicKey)
         let pin = try Self.bytes(record.mac.publicKey)
         let privateKey = key.rawRepresentation
         let publicKey = key.publicKey.rawRepresentation

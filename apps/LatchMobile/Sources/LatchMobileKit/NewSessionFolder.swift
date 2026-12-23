@@ -17,6 +17,19 @@ public struct UserDefaultsNewSessionFolderStore: NewSessionFolderStoring {
         self.key = key
     }
 
+    /// The store for one of several paired Macs. A folder saved before there
+    /// could be several belongs to the first Mac asked about, which is the one
+    /// the phone was paired with when it was updated.
+    public static func forMac(_ macPublicKey: String, defaults: UserDefaults = .standard) -> Self {
+        let earlier = Self(defaults: defaults)
+        let store = Self(defaults: defaults, key: "\(earlier.key).\(macPublicKey)")
+        if let folder = earlier.load() {
+            if store.load() == nil { store.save(folder) }
+            earlier.save(nil)
+        }
+        return store
+    }
+
     public func load() -> String? {
         guard let path = defaults.string(forKey: key), !path.isEmpty else { return nil }
         return path

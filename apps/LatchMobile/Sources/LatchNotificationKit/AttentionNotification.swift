@@ -12,6 +12,9 @@ public struct AttentionNotification: Equatable, Sendable {
     /// `userInfo` key carrying the incident id of an incident alert, so the
     /// app can check the incident's current state when the alert is opened.
     public static let incidentIDKey = "latchIncidentID"
+    /// `userInfo` key carrying the public key of the Mac that sent the alert,
+    /// known from which of this phone's notification keys opened it.
+    public static let macPublicKeyKey = "latchMacPublicKey"
     /// What an alert that arrives past its expiry says instead of naming the
     /// session: it has most likely been dealt with already.
     public static let expiredBody = "An earlier alert has expired. Open Latch to check."
@@ -102,5 +105,10 @@ public struct AttentionNotification: Equatable, Sendable {
     /// The incident a delivered alert is about, if the extension named one.
     public static func incidentID(in userInfo: [AnyHashable: Any]) -> String? {
         userInfo[incidentIDKey] as? String
+    }
+
+    /// The Mac a delivered alert came from, if the extension could tell.
+    public static func macPublicKey(in userInfo: [AnyHashable: Any]) -> String? {
+        userInfo[macPublicKeyKey] as? String
     }
 }

@@ -86,9 +86,33 @@ public protocol DeviceIdentityStoring: Sendable {
     func loadOrCreate() throws -> DeviceIdentity
     /// The private key, for the transport handshake.
     func privateKey() throws -> Curve25519.KeyAgreement.PrivateKey
+    /// The private half of `publicKey`, for the pairing enrolled with it. A
+    /// store that owns one identity answers with that one.
+    func privateKey(for publicKey: String) throws -> Curve25519.KeyAgreement.PrivateKey
     /// Removes the identity. The phone is unpairable afterwards until a new
     /// one is created, which is the point: it is the local half of a revoke.
     func destroy() throws
+}
+
+extension DeviceIdentityStoring {
+    public func privateKey(for publicKey: String) throws -> Curve25519.KeyAgreement.PrivateKey {
+        try privateKey()
+    }
+}
+
+/// One identity per pairing, for a phone paired with several Macs.
+///
+/// The inherited members act on the identity the *next* pairing will enroll.
+/// Once a Mac approves it, `claim` files it under its own public key and a
+/// fresh one is made for the pairing after that. Separate keys are what let
+/// one Mac be unpaired, its key destroyed, and paired again while the others
+/// keep working: a Mac refuses to enroll a key it already holds.
+public protocol DeviceIdentityRing: DeviceIdentityStoring {
+    /// Files the next pairing's identity under `publicKey`. Does nothing when
+    /// it was already filed.
+    func claim(publicKey: String) throws
+    /// Removes the identity one pairing was made with.
+    func destroy(publicKey: String) throws
 }
 
 /// The app's identity store: keychain-resident, Secure-Enclave-wrapped when
@@ -221,7 +245,7 @@ public struct KeychainDeviceIdentityStore: DeviceIdentityStoring {
         try item.delete()
     }
 
-    private func read() throws -> StoredIdentity? {
+    fileprivate func read() throws -> StoredIdentity? {
         guard let data = try item.readData() else { return nil }
         do {
             return try JSONDecoder().decode(StoredIdentity.self, from: data)
@@ -230,11 +254,112 @@ public struct KeychainDeviceIdentityStore: DeviceIdentityStoring {
         }
     }
 
-    private func write(_ stored: StoredIdentity) throws {
+    fileprivate func write(_ stored: StoredIdentity) throws {
         // The identity is worthless on another phone and must not sync: it is
         // one half of a pairing the Mac pinned to this hardware. `KeychainItem`
         // stores it this-device-only.
         try item.write(JSONEncoder().encode(stored))
+    }
+}
+
+/// The app's identities, one keychain item per pairing.
+///
+/// The next pairing's identity stays in the item a single-pairing build used,
+/// so an upgraded phone finds its existing identity there and `claim` files it.
+public struct KeychainDeviceIdentityRing: DeviceIdentityRing {
+    private let service: String
+    private let account: String
+    private let next: KeychainDeviceIdentityStore
+
+    public init(
+        service: String = "dev.cooperativ.latch.mobile",
+        account: String = "device-identity"
+    ) {
+        self.service = service
+        self.account = account
+        self.next = KeychainDeviceIdentityStore(service: service, account: account)
+    }
+
+    private func slot(_ publicKey: String) -> KeychainDeviceIdentityStore {
+        KeychainDeviceIdentityStore(service: service, account: "\(account).\(publicKey)")
+    }
+
+    public func load() throws -> DeviceIdentity? { try next.load() }
+
+    @discardableResult
+    public func loadOrCreate() throws -> DeviceIdentity { try next.loadOrCreate() }
+
+    public func privateKey() throws -> Curve25519.KeyAgreement.PrivateKey { try next.privateKey() }
+
+    public func destroy() throws { try next.destroy() }
+
+    public func privateKey(for publicKey: String) throws -> Curve25519.KeyAgreement.PrivateKey {
+        let filed = slot(publicKey)
+        if try filed.load() != nil { return try filed.privateKey() }
+        // Approved, but not filed yet.
+        guard try next.load()?.publicKey == publicKey else {
+            throw DeviceIdentityError.corruptedIdentity("the identity for this pairing is missing")
+        }
+        return try next.privateKey()
+    }
+
+    public func claim(publicKey: String) throws {
+        guard let stored = try next.read(), stored.publicKey == publicKey else { return }
+        // Written before the original is removed, so an interruption leaves
+        // two copies rather than none.
+        try slot(publicKey).write(stored)
+        try next.destroy()
+    }
+
+    public func destroy(publicKey: String) throws {
+        try slot(publicKey).destroy()
+        if try next.load()?.publicKey == publicKey { try next.destroy() }
+    }
+}
+
+/// Per-pairing identities held only in memory, for tests and previews.
+public final class MemoryDeviceIdentityRing: DeviceIdentityRing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var next: MemoryDeviceIdentityStore
+    private var filed: [String: MemoryDeviceIdentityStore] = [:]
+
+    /// `next` can carry an identity made by a single-pairing build.
+    public init(next: MemoryDeviceIdentityStore = MemoryDeviceIdentityStore()) { self.next = next }
+
+    public func load() throws -> DeviceIdentity? { try lock.withLock { try next.load() } }
+
+    @discardableResult
+    public func loadOrCreate() throws -> DeviceIdentity { try lock.withLock { try next.loadOrCreate() } }
+
+    public func privateKey() throws -> Curve25519.KeyAgreement.PrivateKey {
+        try lock.withLock { try next.privateKey() }
+    }
+
+    public func destroy() throws { try lock.withLock { try next.destroy() } }
+
+    public func privateKey(for publicKey: String) throws -> Curve25519.KeyAgreement.PrivateKey {
+        try lock.withLock {
+            if let store = filed[publicKey] { return try store.privateKey() }
+            guard try next.load()?.publicKey == publicKey else {
+                throw DeviceIdentityError.corruptedIdentity("the identity for this pairing is missing")
+            }
+            return try next.privateKey()
+        }
+    }
+
+    public func claim(publicKey: String) throws {
+        try lock.withLock {
+            guard try next.load()?.publicKey == publicKey else { return }
+            filed[publicKey] = next
+            next = MemoryDeviceIdentityStore()
+        }
+    }
+
+    public func destroy(publicKey: String) throws {
+        try lock.withLock {
+            filed[publicKey] = nil
+            if try next.load()?.publicKey == publicKey { try next.destroy() }
+        }
     }
 }
 

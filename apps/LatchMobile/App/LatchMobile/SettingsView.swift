@@ -194,14 +194,17 @@ struct SettingsView: View {
         } footer: {
             Text("""
             Pairing links this phone to your Mac's identity directly, using a code \
-            your Mac shows for five minutes.
+            your Mac shows for five minutes. You can pair more than one Mac and \
+            switch between them.
             """)
         }
     }
 
     private var pairingSummary: String {
         switch pairing.state {
-        case .paired(let record): return record.mac.displayName
+        case .paired(let record):
+            let others = pairing.records.count - 1
+            return others > 0 ? "\(record.mac.displayName) + \(others) more" : record.mac.displayName
         case .revoked: return "Revoked"
         case .confirming, .comparing, .enrolling, .scanning: return "Pairing…"
         case .idle, .failed: return "Not paired"

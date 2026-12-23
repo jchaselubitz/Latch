@@ -226,4 +226,23 @@ final class AttentionPayloadTests: XCTestCase {
         let refusing = NotificationKeyStore(storage: .init(read: { nil }, write: { _ in false }))
         XCTAssertNil(refusing.loadOrCreate(), "a key that could not be stored must not be registered")
     }
+
+    /// Nothing in an alert names its Mac: the key that opens it does.
+    func testTheKeyThatOpensAnAlertSaysWhichMacSentIt() throws {
+        let keys = ["studio", "laptop"].map {
+            NotificationKeyRing.Candidate(macPublicKey: $0, key: Curve25519.KeyAgreement.PrivateKey())
+        }
+        let event = String(repeating: "ab", count: 16)
+        var sender = try HPKE.Sender(
+            recipientKey: keys[1].key.publicKey, ciphersuite: .Curve25519_SHA256_ChachaPoly, info: AttentionPayload.info
+        )
+        let plaintext = Data(#"{"v":2,"s":"ses_1","n":"shell","k":"approval"}"#.utf8)
+        let sealed = try sender.seal(plaintext, authenticating: Data(event.utf8))
+        let hex = (sender.encapsulatedKey + sealed).lowercaseHex
+
+        let opened = try XCTUnwrap(AttentionPayload.open(sealedHex: hex, eventID: event, candidates: keys))
+        XCTAssertEqual(opened.macPublicKey, "laptop")
+        XCTAssertEqual(opened.payload.sessionID, "ses_1")
+        XCTAssertNil(AttentionPayload.open(sealedHex: hex, eventID: event, candidates: [keys[0]]))
+    }
 }

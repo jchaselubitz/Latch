@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Pairing this phone with a Mac, and what the pairing looks like afterwards.
+/// Pairing this phone with Macs, and the ones it is paired with.
 ///
 /// Every state on this screen is a security decision the person has to be able
 /// to read: which Mac, which transcript comparison, what this phone may do, and how to take
@@ -13,7 +13,6 @@ import UIKit
 /// view shows what it is given rather than inventing its own wording.
 struct PairingView: View {
     @Environment(PairingModel.self) private var model
-    @State private var confirmingRevoke = false
 
     var body: some View {
         @Bindable var model = model
@@ -29,10 +28,8 @@ struct PairingView: View {
                 comparisonSections(proposal, code: code)
             case .enrolling:
                 busySection("Pairing with your Mac…")
-            case .paired(let record):
-                pairedSections(record, revoked: false)
-            case .revoked(let record):
-                pairedSections(record, revoked: true)
+            case .paired, .revoked:
+                pairedSections(name: $model.deviceName)
             case .failed(let reason):
                 failureSection(reason)
             }
@@ -43,7 +40,7 @@ struct PairingView: View {
             // The Mac may have revoked this phone or narrowed what it may do
             // while the app was closed, so the stored answer is re-read rather
             // than trusted.
-            await model.refreshPermission()
+            await model.refreshAllPermissions()
         }
     }
 
@@ -67,7 +64,7 @@ struct PairingView: View {
             Text("Pair with your Mac")
         } footer: {
             Text("""
-            On your Mac, open Remote Access and choose Pair a phone. The code it shows \
+            On your Mac, open Remote Access and choose Pair a Device. The code it shows \
             lasts five minutes and can be used once.
             """)
         }
@@ -88,7 +85,7 @@ struct PairingView: View {
         } footer: {
             Text("""
             Your Mac pins this key when it pairs. It is created on this phone and never \
-            leaves it.
+            leaves it. Each Mac you pair gets a key of its own.
             """)
         }
     }
@@ -179,76 +176,46 @@ struct PairingView: View {
 
     // MARK: - Paired
 
+    /// Every paired Mac, and the way to add another.
     @ViewBuilder
-    private func pairedSections(_ record: PairedDeviceRecord, revoked: Bool) -> some View {
-        if revoked {
-            Section {
-                Label(
-                    """
-                    \(record.mac.displayName) revoked this phone. It can no longer connect. \
-                    Pair again from your Mac to restore access.
-                    """,
-                    systemImage: "hand.raised.fill"
-                )
-                .font(.footnote)
-                .foregroundStyle(.orange)
-            }
-        }
-
+    private func pairedSections(name: Binding<String>) -> some View {
         Section {
-            LabeledContent("Name", value: record.mac.displayName)
-            LabeledContent("Identity", value: record.mac.shortFingerprint)
-                .monospaced()
-            LabeledContent("Confirmed with", value: record.comparison)
-                .font(.footnote.monospaced())
-            LabeledContent("Paired", value: record.pairedAt.formatted(date: .abbreviated, time: .shortened))
+            ForEach(model.records, id: \.mac.publicKey) { record in
+                NavigationLink {
+                    PairedMacView(macPublicKey: record.mac.publicKey)
+                } label: {
+                    LabeledContent(record.mac.displayName, value: status(of: record))
+                }
+            }
         } header: {
-            Text("Paired Mac")
+            Text(model.records.count == 1 ? "Paired Mac" : "Paired Macs")
+        } footer: {
+            if model.records.count > 1 {
+                Text("Latch shows one Mac at a time. Every paired Mac can still send this phone alerts.")
+            }
         }
 
         Section {
-            LabeledContent("This phone", value: record.name)
-            LabeledContent("Access", value: revoked ? "Revoked" : record.permission.label)
-            Button("Check for changes") {
-                Task { await model.refreshPermission() }
+            TextField("This phone's name", text: name)
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+            Button("Pair another Mac") {
+                Task { await model.beginScanning() }
             }
-            .disabled(model.isBusy)
+            .accessibilityIdentifier("pairing.addMac")
         } header: {
-            Text("What this phone may do")
+            Text("Add a Mac")
         } footer: {
-            // The grant is stated even when it is narrow, because it is the
-            // reason a control is missing elsewhere in the app.
-            Text(revoked ? "Access is revoked." : record.permission.explanation)
+            Text("""
+            On the other Mac, open Remote Access and choose Pair a Device. Macs already \
+            paired stay paired. The name is how this phone appears there.
+            """)
         }
+    }
 
-        Section {
-            if revoked {
-                Button("Remove from this phone", role: .destructive) {
-                    model.forget()
-                }
-            } else {
-                Button("Unpair this phone", role: .destructive) {
-                    confirmingRevoke = true
-                }
-                .disabled(model.isBusy)
-                .confirmationDialog(
-                    "Unpair this phone?",
-                    isPresented: $confirmingRevoke,
-                    titleVisibility: .visible
-                ) {
-                    Button("Unpair", role: .destructive) {
-                        Task { await model.revoke() }
-                    }
-                } message: {
-                    Text("""
-                    This phone stops being able to connect, and its identity key is \
-                    destroyed. Pairing again enrolls it as a new device.
-                    """)
-                }
-            }
-        } footer: {
-            Text("Your Mac can also revoke this phone with `latch remote-access revoke`.")
-        }
+    private func status(of record: PairedDeviceRecord) -> String {
+        if record.revoked { return "Revoked" }
+        return record.mac.publicKey == model.record?.mac.publicKey ? "In use" : ""
     }
 
     // MARK: - Waiting and failure
@@ -302,6 +269,106 @@ private struct ManualCodeEntry: View {
             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } header: {
             Text("Or enter it by hand")
+        }
+    }
+}
+
+/// One paired Mac: which it is, what this phone may do there, and how to
+/// leave it.
+private struct PairedMacView: View {
+    let macPublicKey: String
+    @Environment(PairingModel.self) private var pairing
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingRevoke = false
+
+    var body: some View {
+        Form {
+            // Gone for the moment between unpairing and leaving the screen.
+            if let record = pairing.records.first(where: { $0.mac.publicKey == macPublicKey }) {
+                sections(record)
+            }
+        }
+        .navigationTitle("Paired Mac")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func sections(_ record: PairedDeviceRecord) -> some View {
+        if record.revoked {
+            Section {
+                Label(
+                    """
+                    \(record.mac.displayName) revoked this phone. It can no longer connect. \
+                    Pair again from your Mac to restore access.
+                    """,
+                    systemImage: "hand.raised.fill"
+                )
+                .font(.footnote)
+                .foregroundStyle(.orange)
+            }
+        }
+
+        Section {
+            LabeledContent("Name", value: record.mac.displayName)
+            LabeledContent("Identity", value: record.mac.shortFingerprint)
+                .monospaced()
+            LabeledContent("Confirmed with", value: record.comparison)
+                .font(.footnote.monospaced())
+            LabeledContent("Paired", value: record.pairedAt.formatted(date: .abbreviated, time: .shortened))
+            if !record.revoked, pairing.record?.mac.publicKey != macPublicKey {
+                Button("Use this Mac") { model.use(macPublicKey, from: pairing) }
+                    .accessibilityIdentifier("pairing.useMac")
+            }
+        }
+
+        Section {
+            LabeledContent("This phone", value: record.name)
+            LabeledContent("Access", value: record.revoked ? "Revoked" : record.permission.label)
+            Button("Check for changes") {
+                Task { await pairing.refreshAllPermissions() }
+            }
+            .disabled(pairing.isBusy)
+        } header: {
+            Text("What this phone may do")
+        } footer: {
+            // The grant is stated even when it is narrow, because it is the
+            // reason a control is missing elsewhere in the app.
+            Text(record.revoked ? "Access is revoked." : record.permission.explanation)
+        }
+
+        Section {
+            if record.revoked {
+                Button("Remove from this phone", role: .destructive) {
+                    pairing.forget(macPublicKey)
+                    dismiss()
+                }
+            } else {
+                Button("Unpair this Mac", role: .destructive) {
+                    confirmingRevoke = true
+                }
+                .disabled(pairing.isBusy)
+                .confirmationDialog(
+                    "Unpair \(record.mac.displayName)?",
+                    isPresented: $confirmingRevoke,
+                    titleVisibility: .visible
+                ) {
+                    Button("Unpair", role: .destructive) {
+                        Task {
+                            await pairing.revoke(macPublicKey)
+                            dismiss()
+                        }
+                    }
+                } message: {
+                    Text("""
+                    This phone stops being able to connect to it, and the identity key made \
+                    for it is destroyed. Pairing again enrolls this phone as a new device. \
+                    Other paired Macs are not affected.
+                    """)
+                }
+            }
+        } footer: {
+            Text("Your Mac can also revoke this phone with `latch remote-access revoke`.")
         }
     }
 }

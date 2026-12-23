@@ -211,6 +211,9 @@ public actor RemoteLinkCoordinator {
     private var observers: [UUID: AsyncStream<RemoteLinkSnapshot>.Continuation] = [:]
     private var attempts = 0
     private var probe: (@Sendable () async -> Bool)?
+    /// Counts start, suspend and stop. Each waits for the old link to close,
+    /// and one that was overtaken meanwhile must not finish.
+    private var lifecycle = 0
 
     public init(
         connector: any RemoteLinkConnecting,
@@ -255,8 +258,11 @@ public actor RemoteLinkCoordinator {
     /// Begins owning the link for `record`. Restarting with a new record
     /// closes the previous link.
     public func start(record: PairedDeviceRecord) async {
-        await stopSupervisor()
         self.record = record
+        lifecycle &+= 1
+        let request = lifecycle
+        await stopSupervisor()
+        guard request == lifecycle else { return }
         attempts = 0
         publish(RemoteLinkSnapshot(state: .connecting(attempt: 0), generation: snapshot.generation))
         supervisor = Task { [weak self] in await self?.supervise() }
@@ -264,14 +270,23 @@ public actor RemoteLinkCoordinator {
 
     /// Releases the link and everything behind it before the app suspends.
     public func suspend() async {
+        lifecycle &+= 1
+        let request = lifecycle
         await stopSupervisor()
+        guard request == lifecycle else { return }
         publish(RemoteLinkSnapshot(state: .suspended, generation: snapshot.generation))
     }
 
-    /// Foreground: one immediate attempt on the same owner.
-    public func resume() async {
+    /// Foreground: one immediate attempt on the same owner. Naming the
+    /// expected record starts over if the owner holds a different Mac's, which
+    /// happens when the app was suspended partway through a switch.
+    public func resume(record expected: PairedDeviceRecord? = nil) async {
         LinkTrace.shared.mark("coordinator.resume")
-        guard let record else { return }
+        if let expected, expected.mac.publicKey != record?.mac.publicKey {
+            await start(record: expected)
+            return
+        }
+        guard record != nil else { return }
         if supervisor == nil {
             attempts = 0
             publish(RemoteLinkSnapshot(state: .connecting(attempt: 0), generation: snapshot.generation))
@@ -283,8 +298,11 @@ public actor RemoteLinkCoordinator {
 
     /// Stops owning the link entirely.
     public func stop() async {
-        await stopSupervisor()
         record = nil
+        lifecycle &+= 1
+        let request = lifecycle
+        await stopSupervisor()
+        guard request == lifecycle else { return }
         publish(RemoteLinkSnapshot(state: .disabled, generation: snapshot.generation))
     }
 
@@ -318,7 +336,18 @@ public actor RemoteLinkCoordinator {
 
     /// Opens one gateway stream on the current link, waiting briefly for a
     /// link that is still connecting. Never opens a connection of its own.
-    public func openGatewayChannel() async throws -> any AuthenticatedGatewayChannel {
+    ///
+    /// `macPublicKey` is the Mac the caller means. A request that outlived a
+    /// switch to another Mac is refused rather than delivered to that one.
+    public func openGatewayChannel(
+        toMac macPublicKey: String? = nil
+    ) async throws -> any AuthenticatedGatewayChannel {
+        func checkMac() throws {
+            guard macPublicKey == nil || macPublicKey == record?.mac.publicKey else {
+                throw ChannelError.notRunning
+            }
+        }
+        try checkMac()
         if record == nil || supervisor == nil { throw ChannelError.notRunning }
         if snapshot.state.isTerminal { throw ChannelError.unavailable(snapshot.state) }
         if connection == nil {
@@ -328,6 +357,7 @@ public actor RemoteLinkCoordinator {
                 throw ChannelError.timedOut
             }
         }
+        try checkMac()
         guard let connection else { throw ChannelError.timedOut }
         return try await connection.openGatewayChannel()
     }

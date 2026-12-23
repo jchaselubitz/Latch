@@ -1,8 +1,8 @@
 # Latch Mobile
 
 Latch Mobile is the native iOS client for Latch's schema-first `/v2` gateway.
-It discovers, creates, observes, and controls sessions on one explicitly paired
-Mac without storing session state in the cloud. Creation starts a shell in a
+It discovers, creates, observes, and controls sessions on explicitly paired
+Macs, one Mac at a time, without storing session state in the cloud. Creation starts a shell in a
 chosen folder on the Mac, or — when the Mac lists it under
 `features.sessionAgents` — Claude Code or Codex launched there with a
 structured agent identity, which then opens through its conversation connector.
@@ -88,6 +88,11 @@ such as “Overlord on iPhone”. The HTTP enrollment client registers it as
 entry in `NSBonjourServices`, plus the camera and Face ID usage descriptions if
 the app uses those features.
 
+A host app that shows one Mac at a time, as Latch Mobile does, can instead use
+the several-Mac `PairingModel(identities:devices:notificationKeys:…)` with a
+`KeychainDeviceIdentityRing` and one `AppModel`; see "Several Macs" below. The
+rest of this section is for hosts that keep a model per Mac.
+
 Use a separate `KeychainPairedDeviceStore(service:account:)` whose account
 includes the verified Mac public key for each saved host. A new pairing can
 start with a `MemoryPairedDeviceStore`, then move the confirmed record to the
@@ -157,6 +162,24 @@ Camera permission is optional because the same new Remote Link code can be
 pasted. The app never accepts an old phrase, gateway bearer, or caller-supplied
 network destination.
 
+### Several Macs
+
+Settings → Remote access lists every paired Mac and adds another. With more
+than one, the Mac's name at the top of the session list switches between them.
+There is one live link, to the Mac in use: `AppModel.prepareToSwitch(to:)` drops
+the first Mac's sessions, conversations, terminals, and gateway before the
+second connects, and a request made for one Mac is refused a channel to
+another. Unsent messages stay saved with the Mac they were written for.
+
+Each pairing is separate: its own record (keyed by the Mac's pinned public key),
+Noise identity, control-plane credential, alert key, and default folder.
+Unpairing or a revoke therefore affects that Mac alone. Pairing the same Mac
+again replaces its record and revokes the earlier enrollment. A phone upgraded
+from a one-Mac build keeps its pairing, identity, and alert key.
+
+A `latch://sessions/<id>` link does not say which Mac it is for. When the Mac in
+use has no such session, the app offers to look on the other paired Macs.
+
 ## Connectivity and authorization
 
 The native provider races authenticated LAN with WSS and keeps the first
@@ -212,20 +235,22 @@ the gateway no longer holds is reviewed rather than resent. Session creation
 retries reuse the same request id, which the Mac scopes to this device.
 
 Attention notifications name the session without the cloud learning it. After
-each discovery the app registers a dedicated X25519 notification key with the
-Mac (`PUT /v2/notifications/key`). When an agent session finishes a turn or
+each discovery the app registers a dedicated X25519 notification key, a
+different one for each paired Mac, with the Mac (`PUT /v2/notifications/key`). When an agent session finishes a turn or
 needs input, the Mac seals `{session id, name, what happened}` to that key with
 HPKE and the control plane forwards the opaque blob with a fixed generic
 sentence and `mutable-content`. The `LatchNotificationService` extension opens
 it locally and rewrites the alert ("auth-refactor · Needs your input");
-anything it cannot open is shown as the generic sentence. Tapping an alert
-opens that session through the same request a `latch://` link makes.
+anything it cannot open is shown as the generic sentence. The blob does not name
+its Mac; the key that opens it does. Every paired Mac can alert the phone, and
+tapping an alert switches to the Mac it came from and opens that session through
+the same request a `latch://` link makes.
 
-The notification key lives in the `dev.cooperativ.latch.shared` keychain
+The notification keys live in the `dev.cooperativ.latch.shared` keychain
 group, `AfterFirstUnlockThisDeviceOnly`, because the extension must read it
 while the phone is locked; the Noise identity and pairing record stay
 `WhenUnlocked` in the app's own group. A stolen notification key reveals only
-the names of sessions that asked for attention. The APNs token is removed on
+the names of sessions on its Mac that asked for attention. The APNs token is removed on
 revoke or unpair.
 
 Settings → Diagnostics runs real suspend/resume cycles through the owner and

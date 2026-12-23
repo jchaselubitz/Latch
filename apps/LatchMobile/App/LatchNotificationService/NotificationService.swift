@@ -35,13 +35,17 @@ final class NotificationService: UNNotificationServiceExtension {
 
     private static func rewrite(_ content: UNNotificationContent) -> UNNotificationContent? {
         guard let fields = AttentionNotification.sealedFields(in: content.userInfo),
-              let key = NotificationKeyStore.keychain(accessGroup: accessGroup).load(),
-              let payload = try? AttentionPayload.open(sealedHex: fields.sealed, eventID: fields.eventID, privateKey: key),
+              let (payload, macPublicKey) = AttentionPayload.open(
+                  sealedHex: fields.sealed,
+                  eventID: fields.eventID,
+                  candidates: NotificationKeyRing.keychain(accessGroup: accessGroup).candidates()
+              ),
               let mutable = content.mutableCopy() as? UNMutableNotificationContent
         else { return nil }
         var userInfo = mutable.userInfo
         // The blob has served its purpose; what the app needs is the session.
         userInfo.removeValue(forKey: "latch")
+        if let macPublicKey { userInfo[AttentionNotification.macPublicKeyKey] = macPublicKey }
         if payload.isExpired(now: UInt64(Date().timeIntervalSince1970)) {
             // Stale: whatever it was about has likely been answered. An
             // extension cannot withhold an alert, so it says nothing about

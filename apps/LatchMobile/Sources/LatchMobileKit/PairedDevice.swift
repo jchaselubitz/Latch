@@ -207,3 +207,112 @@ public final class MemoryPairedDeviceStore: PairedDeviceStoring, @unchecked Send
         record = nil
     }
 }
+
+// MARK: - Several Macs
+
+/// Every Mac this phone is paired with, and the one it is using.
+///
+/// A pairing is identified by the Mac's pinned public key, so there is at most
+/// one per Mac.
+public struct PairedDeviceCollection: Codable, Equatable, Sendable {
+    /// In the order they were paired.
+    public private(set) var records: [PairedDeviceRecord]
+    private var selectedMacKey: String?
+
+    public init(records: [PairedDeviceRecord] = [], selectedMacKey: String? = nil) {
+        self.records = records
+        self.selectedMacKey = selectedMacKey
+    }
+
+    /// The pairing in use. There is always one while any pairing is saved.
+    public var selected: PairedDeviceRecord? {
+        selectedMacKey.flatMap { self[$0] } ?? records.first(where: \.isActive) ?? records.first
+    }
+
+    public subscript(macPublicKey: String) -> PairedDeviceRecord? {
+        records.first { $0.mac.publicKey == macPublicKey }
+    }
+
+    /// Returns whether there is a pairing with that Mac to select.
+    @discardableResult
+    public mutating func select(_ macPublicKey: String) -> Bool {
+        guard self[macPublicKey] != nil else { return false }
+        selectedMacKey = macPublicKey
+        return true
+    }
+
+    /// Adds a pairing, or replaces the one with the same Mac in place.
+    public mutating func save(_ record: PairedDeviceRecord) {
+        if let index = records.firstIndex(where: { $0.mac.publicKey == record.mac.publicKey }) {
+            records[index] = record
+        } else {
+            records.append(record)
+        }
+    }
+
+    public mutating func remove(_ macPublicKey: String) {
+        records.removeAll { $0.mac.publicKey == macPublicKey }
+        if selectedMacKey == macPublicKey { selectedMacKey = nil }
+    }
+}
+
+/// Where the paired Macs live between launches.
+public protocol PairedDeviceCollectionStoring: Sendable {
+    func load() throws -> PairedDeviceCollection
+    func save(_ collection: PairedDeviceCollection) throws
+}
+
+/// Keychain-backed storage for several Macs, used by the app. One item holds
+/// them all, so the list and the selection always change together.
+public struct KeychainPairedDeviceCollectionStore: PairedDeviceCollectionStoring {
+    private let item: KeychainItem
+    /// The record a build that kept one pairing left behind.
+    private let single: KeychainPairedDeviceStore
+
+    public init(
+        service: String = "dev.cooperativ.latch.mobile",
+        account: String = "paired-devices"
+    ) {
+        item = KeychainItem(service: service, account: account)
+        single = KeychainPairedDeviceStore(service: service)
+    }
+
+    public func load() throws -> PairedDeviceCollection {
+        guard let data = try item.readData() else {
+            return PairedDeviceCollection(records: try single.load().map { [$0] } ?? [])
+        }
+        return (try? JSONDecoder().decode(PairedDeviceCollection.self, from: data)) ?? PairedDeviceCollection()
+    }
+
+    public func save(_ collection: PairedDeviceCollection) throws {
+        try item.write(JSONEncoder().encode(collection))
+        // Superseded. Left behind, it would keep a bearer token on the phone
+        // after that Mac was unpaired.
+        try single.clear()
+    }
+}
+
+/// In-memory storage for several Macs, for tests and previews.
+public final class MemoryPairedDeviceCollectionStore: PairedDeviceCollectionStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var collection: PairedDeviceCollection
+
+    public init(_ collection: PairedDeviceCollection = PairedDeviceCollection()) { self.collection = collection }
+
+    public func load() throws -> PairedDeviceCollection { lock.withLock { collection } }
+    public func save(_ collection: PairedDeviceCollection) throws { lock.withLock { self.collection = collection } }
+}
+
+/// A one-pairing store seen as a collection, for callers that keep one
+/// `PairingModel` per Mac.
+struct SinglePairedDeviceCollectionStore: PairedDeviceCollectionStoring {
+    let store: any PairedDeviceStoring
+
+    func load() throws -> PairedDeviceCollection {
+        PairedDeviceCollection(records: try store.load().map { [$0] } ?? [])
+    }
+
+    func save(_ collection: PairedDeviceCollection) throws {
+        if let record = collection.selected { try store.save(record) } else { try store.clear() }
+    }
+}

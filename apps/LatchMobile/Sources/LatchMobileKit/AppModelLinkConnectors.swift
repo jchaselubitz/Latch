@@ -1,13 +1,18 @@
 import Foundation
 
-/// Bridges the loopback adapter's channel requests to the one link owner.
+/// Bridges the loopback adapter's channel requests to the one link owner,
+/// for the one Mac the adapter was built for.
 final class CoordinatorChannelProvider: AuthenticatedGatewayChannelProvider, @unchecked Sendable {
     private let coordinator: RemoteLinkCoordinator
+    private let macPublicKey: String
 
-    init(coordinator: RemoteLinkCoordinator) { self.coordinator = coordinator }
+    init(coordinator: RemoteLinkCoordinator, macPublicKey: String) {
+        self.coordinator = coordinator
+        self.macPublicKey = macPublicKey
+    }
 
     func openGatewayChannel() async throws -> any AuthenticatedGatewayChannel {
-        try await coordinator.openGatewayChannel()
+        try await coordinator.openGatewayChannel(toMac: macPublicKey)
     }
 }
 

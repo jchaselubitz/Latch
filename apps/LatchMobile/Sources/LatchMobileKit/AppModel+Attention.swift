@@ -4,6 +4,8 @@ import Foundation
 struct PendingAttentionOpen: Equatable {
     let sessionID: String
     let incidentID: String?
+    /// The Mac the alert came from. Nil means whichever is linked.
+    var macPublicKey: String?
     let token: Int
 }
 
@@ -88,7 +90,9 @@ extension AppModel {
         attentionError = nil
         let stale = DeliveredAlert.stale(
             delivered,
-            openIncidentIDs: Set(attentionIncidents.map(\.incidentId))
+            openIncidentIDs: Set(attentionIncidents.map(\.incidentId)),
+            macPublicKey: macPublicKey,
+            hasOtherMacs: hasOtherPairedMacs
         )
         if !stale.isEmpty { await deliveredAlerts?.removeDeliveredAlerts(identifiers: stale) }
     }
@@ -239,13 +243,17 @@ extension AppModel {
     /// acted on: the session list and the incident are read again first, and
     /// the screen that follows offers only what that fresh state allows. It
     /// never takes the session's terminal by itself.
-    public func openAttention(sessionID: String, incidentID: String?) async {
+    ///
+    /// An alert from a Mac that is not the linked one waits: the app switches
+    /// to that Mac, and it opens after the discovery that follows.
+    public func openAttention(sessionID: String, incidentID: String?, macPublicKey: String? = nil) async {
         guard SessionDeepLink.url(forSession: sessionID) != nil else { return }
         attentionNotice = nil
         attentionOpenToken &+= 1
         pendingAttentionOpen = PendingAttentionOpen(
-            sessionID: sessionID, incidentID: incidentID, token: attentionOpenToken
+            sessionID: sessionID, incidentID: incidentID, macPublicKey: macPublicKey, token: attentionOpenToken
         )
+        guard macPublicKey == nil || macPublicKey == self.macPublicKey else { return }
         switch linkState {
         case .revoked, .pairingRequired:
             failPendingAttentionOpen(.accessRevoked)
@@ -254,6 +262,12 @@ extension AppModel {
         default:
             await resolvePendingAttentionOpen()
         }
+    }
+
+    /// The alert came from a Mac this phone is no longer paired with.
+    public func refuseAttentionOpen(sessionID: String) {
+        pendingAttentionOpen = nil
+        attentionNotice = AttentionNotice(kind: .accessRevoked, sessionID: sessionID)
     }
 
     /// Dismissing "waiting" also gives up the open it was waiting to make.
@@ -289,7 +303,8 @@ extension AppModel {
     /// Runs when the link can answer: at once, or after the discovery that
     /// follows a cold launch or a reconnect.
     func resolvePendingAttentionOpen() async {
-        guard let pending = pendingAttentionOpen, linkState.isUsable, let gateway else { return }
+        guard let pending = pendingAttentionOpen, linkState.isUsable, let gateway,
+              pending.macPublicKey == nil || pending.macPublicKey == macPublicKey else { return }
         func isCurrent() -> Bool {
             pendingAttentionOpen?.token == pending.token && self.gateway === gateway && linkState.isUsable
         }

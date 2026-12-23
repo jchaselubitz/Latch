@@ -48,19 +48,25 @@ extension AppModel {
         if let existing = terminalSessions[session.id] { return existing }
         let id = session.id
         let connector = terminalConnector
+        let macKey = pairedDevice?.mac.publicKey
         let created = TerminalSession(sessionID: id) { [weak self] cols, rows, resume in
             if let connector {
                 return try await connector(id, cols, rows)
             }
             // The gateway of the moment, not the one captured at creation: a
             // resume after transport loss goes through the replacement link.
-            guard let current = await self?.gateway else {
+            // Another Mac's gateway is not a replacement.
+            guard let current = await self?.gateway(forMac: macKey) else {
                 throw LatchError.transport("Not linked to a computer.")
             }
             return try await current.openTerminal(sessionID: id, cols: cols, rows: rows, resume: resume)
         }
         terminalSessions[id] = created
         return created
+    }
+
+    private func gateway(forMac macPublicKey: String?) -> LatchGateway? {
+        pairedDevice?.mac.publicKey == macPublicKey ? gateway : nil
     }
 
     /// After a link comes back: terminals whose attach was interrupted and

@@ -3,17 +3,56 @@ import Foundation
 // MARK: - PairedLink
 
 extension AppModel {
+    /// The pinned key of the Mac this model is on, whatever its link is doing.
+    public var macPublicKey: String? { pairedDevice?.mac.publicKey }
+
     /// Forgets the computer and everything fetched from it.
     public func unlink() {
+        setConversationWriteAccess(false)
+        releaseLink()
+        pairedDevice = nil
+        linkState = .unlinked
+    }
+
+    /// Leaves the current Mac for another this phone is paired with. At once
+    /// nothing of the first is on screen or reachable; `connectPairedDevice`
+    /// then makes the new link.
+    ///
+    /// Unlike `unlink`, this is not a loss of access. Unsent messages stay in
+    /// each conversation's storage and are there on return.
+    public func prepareToSwitch(to record: PairedDeviceRecord) {
+        guard let current = pairedDevice, current.mac.publicKey != record.mac.publicKey else { return }
+        let opening = pendingAttentionOpen.flatMap { $0.macPublicKey == record.mac.publicKey ? $0 : nil }
+        releaseLink()
+        pendingAttentionOpen = opening
+        guard record.isActive else {
+            pairedDevice = nil
+            linkState = .unlinked
+            return
+        }
+        pairedDevice = record
+        linkState = .connecting
+    }
+
+    /// Closes the link and drops what it supplied.
+    private func releaseLink() {
         coordinatorObservation?.cancel()
         coordinatorObservation = nil
-        Task { [coordinator] in await coordinator.stop() }
+        // Queued like a suspension, so the next link starts after this one is
+        // down and is never stopped by it.
+        let coordinator = self.coordinator
+        let previous = pendingSuspension
+        pendingSuspension = Task {
+            await previous?.value
+            await coordinator.stop()
+        }
+        if let gateway { Task { await gateway.stopTransport() } }
         gateway = nil
         hasPairedLink = false
-        pairedDevice = nil
         pairedConnectionGeneration &+= 1
         discoveredGeneration = 0
         gatewayInstanceID = nil
+        linkSnapshot = RemoteLinkSnapshot()
         sessions = []
         savedChatCatalog = nil
         sessionsStale = false
@@ -24,12 +63,10 @@ extension AppModel {
         pendingAttentionOpen = nil
         attentionNotice = nil
         quietSessionID = nil
-        setConversationWriteAccess(false)
         conversationStores.values.forEach { $0.stop() }
         conversationStores = [:]
         detachAllTerminals()
         pathReporter.clear()
-        linkState = .unlinked
     }
 
     /// Establishes the paired route: starts the one link owner for this
@@ -39,6 +76,7 @@ extension AppModel {
         guard let record, record.isActive else {
             // An alert may have launched an app that is no longer paired.
             let unopened = pendingAttentionOpen
+            if let record { prepareToSwitch(to: record) }
             if pairedDevice != nil || hasPairedLink { unlink() }
             if let unopened {
                 attentionNotice = AttentionNotice(kind: .accessRevoked, sessionID: unopened.sessionID)
@@ -48,6 +86,7 @@ extension AppModel {
         // Keep the paired identity even if the current network route cannot
         // be established. It is the authority to retry on foreground, while
         // the listener and Noise sockets themselves are strictly ephemeral.
+        prepareToSwitch(to: record)
         coordinatorObservation?.cancel()
         coordinatorObservation = nil
         linkState = .connecting
@@ -63,7 +102,7 @@ extension AppModel {
             await self?.probeGateway() ?? false
         }
         do {
-            let provider = CoordinatorChannelProvider(coordinator: coordinator)
+            let provider = CoordinatorChannelProvider(coordinator: coordinator, macPublicKey: record.mac.publicKey)
             let recorder: LinkStageRecorder = { [weak self] sample in
                 Task { @MainActor in self?.record(sample) }
             }
@@ -72,12 +111,15 @@ extension AppModel {
             self.gateway = gateway
             hasPairedLink = true
         } catch let error as LatchError {
+            guard generation == pairedConnectionGeneration else { return }
             linkState = Self.linkFailure(error)
             return
         } catch let error as RemoteLinkTransportError {
+            guard generation == pairedConnectionGeneration else { return }
             linkState = .failed(error.message)
             return
         } catch {
+            guard generation == pairedConnectionGeneration else { return }
             linkState = .failed(error.localizedDescription)
             return
         }
@@ -170,7 +212,9 @@ extension AppModel {
         pairedConnectionGeneration &+= 1
         let generation = pairedConnectionGeneration
         do {
-            let provider = CoordinatorChannelProvider(coordinator: coordinator)
+            let provider = CoordinatorChannelProvider(
+                coordinator: coordinator, macPublicKey: pairedDevice.mac.publicKey
+            )
             let recorder: LinkStageRecorder = { [weak self] sample in
                 Task { @MainActor in self?.record(sample) }
             }
@@ -179,11 +223,12 @@ extension AppModel {
             self.gateway = gateway
             hasPairedLink = true
         } catch {
+            guard generation == pairedConnectionGeneration else { return }
             linkState = .failed(error.localizedDescription)
             return
         }
         if coordinatorObservation == nil { observeCoordinator() }
-        await coordinator.resume()
+        await coordinator.resume(record: pairedDevice)
     }
 
     /// Restores a usable route and repeats discovery before any conversation
