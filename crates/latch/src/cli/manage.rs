@@ -4,6 +4,7 @@ mod process_directory;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -337,6 +338,7 @@ impl PruneOptions {
 
 /// Reclaims lost metadata and dead panes older than the retention window.
 pub fn prune(options: PruneOptions) -> anyhow::Result<PruneReport> {
+    let ids = session_ids_or_empty(&options.home)?;
     let live = engine::list(&options.home)?
         .into_iter()
         .map(|session| (session.id.clone(), session))
@@ -344,7 +346,7 @@ pub fn prune(options: PruneOptions) -> anyhow::Result<PruneReport> {
     let now = SystemTime::now();
     let mut reclaimed = Vec::new();
     let mut retained = Vec::new();
-    for id in session_ids_or_empty(&options.home)? {
+    for id in ids {
         let info = live.get(id.as_str());
         let age = info
             .map(|value| now.duration_since(value.activity).unwrap_or_default())
@@ -359,13 +361,26 @@ pub fn prune(options: PruneOptions) -> anyhow::Result<PruneReport> {
             });
             continue;
         }
-        reclaimed.push(id.to_string());
+        let paths = options.home.session(&id);
+        match fs::symlink_metadata(paths.meta()) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                if info.is_none() && reclaim_empty_directory(&options, paths.dir())? {
+                    reclaimed.push(id.to_string());
+                }
+                continue;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot check metadata for {id}"))
+            }
+        }
         if !options.dry_run {
             if info.is_some() {
                 engine::kill_session(&options.home, &id)?;
             }
             remove_session_files(&options.home, &id)?;
         }
+        reclaimed.push(id.to_string());
     }
     reclaimed.sort();
     retained.sort_by(|left, right| left.id.cmp(&right.id));
@@ -374,6 +389,45 @@ pub fn prune(options: PruneOptions) -> anyhow::Result<PruneReport> {
         retained,
         dry_run: options.dry_run,
     })
+}
+
+fn reclaim_empty_directory(options: &PruneOptions, dir: &Path) -> anyhow::Result<bool> {
+    if options.dry_run {
+        return match fs::read_dir(dir) {
+            Ok(mut entries) => Ok(entries.next().transpose()?.is_none()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error).with_context(|| format!("cannot read {}", dir.display())),
+        };
+    }
+
+    // A launch creates its directory before publishing meta.json. Take the
+    // exclusive side of its creation gate before removing an empty directory.
+    let gate = options
+        .home
+        .root()
+        .canonicalize()
+        .and_then(|root| crate::session::lifecycle::directory_lock(&root, libc::LOCK_EX));
+    let _gate = match gate {
+        Ok(gate) => gate,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::WouldBlock) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error).context("cannot take the session creation gate"),
+    };
+    // Use rmdir so a directory that contains a chat sidecar or any other
+    // file is left intact, even if it changed since the metadata check.
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error).with_context(|| format!("cannot prune {}", dir.display())),
+    }
 }
 
 /// Doctor options.
@@ -698,7 +752,35 @@ fn unquote(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::codex_queue_findings;
+    use super::*;
+
+    #[test]
+    fn prune_reclaims_empty_session_directories_and_keeps_sidecars() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = LatchHome::new(temp.path());
+        let empty = home.session(&SessionId::parse("ses_empty").unwrap());
+        let partial = home.session(&SessionId::parse("ses_partial").unwrap());
+        empty.ensure().unwrap();
+        partial.ensure().unwrap();
+        let binding = partial.conversation_source_binding();
+        fs::write(&binding, b"chat binding").unwrap();
+
+        let mut options = PruneOptions::new(home.clone());
+        options.dry_run = true;
+        assert_eq!(prune(options.clone()).unwrap().reclaimed, ["ses_empty"]);
+        assert!(empty.dir().is_dir());
+
+        options.dry_run = false;
+        let creation = crate::session::lifecycle::creation_guard(&home).unwrap();
+        assert!(prune(options.clone()).unwrap().reclaimed.is_empty());
+        assert!(empty.dir().is_dir());
+        drop(creation);
+
+        assert_eq!(prune(options.clone()).unwrap().reclaimed, ["ses_empty"]);
+        assert!(!empty.dir().exists());
+        assert_eq!(fs::read(binding).unwrap(), b"chat binding");
+        assert!(prune(options).unwrap().reclaimed.is_empty());
+    }
 
     #[test]
     fn each_unqualified_codex_version_is_reported_once() {
