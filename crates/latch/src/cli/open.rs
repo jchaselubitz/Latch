@@ -276,7 +276,9 @@ fn open_iterm(request: ViewerRequest<'_>) -> anyhow::Result<ViewerArrival> {
     let shell = std::env::var_os("SHELL")
         .filter(|value| std::path::Path::new(value).is_absolute())
         .unwrap_or_else(|| "/bin/zsh".into());
-    let command = host_attach_command(shell, request.id.as_str());
+    // A noninteractive login shell may omit the CLI install directory from PATH.
+    let latch = std::env::current_exe().context("cannot locate Latch for iTerm")?;
+    let command = host_attach_command(shell, &latch, request.id.as_str());
     // osascript keeps running after this command returns on the pending path,
     // so its diagnostics go to a file rather than a pipe this process owns:
     // a failure that happens later is still readable beside the session, and
@@ -340,8 +342,16 @@ fn viewer_diagnostic(paths: &SessionPaths) -> String {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn host_attach_command(shell: impl AsRef<std::ffi::OsStr>, session_id: &str) -> String {
-    let attach = format!("exec latch attach {}", shell_quote(session_id));
+fn host_attach_command(
+    shell: impl AsRef<std::ffi::OsStr>,
+    latch: &std::path::Path,
+    session_id: &str,
+) -> String {
+    let attach = format!(
+        "exec {} attach {}",
+        shell_quote(latch),
+        shell_quote(session_id)
+    );
     // iTerm's AppleScript `command` replaces the profile's login command; it
     // is not itself a shell script. Put the real executable first so iTerm's
     // launcher can exec it directly. The login shell interprets the inner
@@ -538,36 +548,50 @@ mod tests {
         // reaches `latch attach` as a corrupted session id, which resolves to
         // no session and exits — an immediately-closing window, not an error
         // anyone can read.
-        let argv = split_shell_words(&host_attach_command("/bin/zsh", "ses_01JTEST"));
+        let argv = split_shell_words(&host_attach_command(
+            "/bin/zsh",
+            std::path::Path::new("/opt/Jake's Tools/latch"),
+            "ses_01JTEST",
+        ));
 
         assert_eq!(argv.len(), 3, "iTerm should see exactly `shell -lc script`");
         assert_eq!(argv[0], "/bin/zsh");
         assert_eq!(argv[1], "-lc");
         assert_eq!(
             split_shell_words(&argv[2]),
-            ["exec", "latch", "attach", "ses_01JTEST"]
+            ["exec", "/opt/Jake's Tools/latch", "attach", "ses_01JTEST"]
         );
     }
 
     #[test]
     fn a_shell_path_with_a_space_and_an_apostrophe_stays_one_word() {
-        let argv = split_shell_words(&host_attach_command("/opt/jake's tools/zsh", "ses_01JTEST"));
+        let argv = split_shell_words(&host_attach_command(
+            "/opt/jake's tools/zsh",
+            std::path::Path::new("/opt/Jake's Tools/latch"),
+            "ses_01JTEST",
+        ));
 
         assert_eq!(argv[0], "/opt/jake's tools/zsh");
         assert_eq!(
             split_shell_words(&argv[2]),
-            ["exec", "latch", "attach", "ses_01JTEST"]
+            ["exec", "/opt/Jake's Tools/latch", "attach", "ses_01JTEST"]
         );
     }
 
     #[test]
-    fn iterm_attach_resolves_latch_from_the_host_login_shell() {
-        let command = host_attach_command("/bin/zsh", "ses_01JTEST");
-
-        assert!(command.starts_with("'/bin/zsh' -lc "));
-        assert!(!command.starts_with("exec "));
-        assert!(command.contains("exec latch attach"));
-        assert!(!command.contains(std::env::current_exe().unwrap().to_string_lossy().as_ref()));
+    fn iterm_attach_works_without_latch_on_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let latch = directory.path().join("Jake's latch");
+        std::os::unix::fs::symlink("/bin/echo", &latch).unwrap();
+        let argv = split_shell_words(&host_attach_command("/bin/sh", &latch, "ses_01JTEST"));
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&argv[2])
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"attach ses_01JTEST\n");
     }
 
     #[cfg(not(target_os = "macos"))]

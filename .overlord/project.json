@@ -3,22 +3,34 @@
   "version": 3,
   "projectId": "677bf8c4-a45e-44e0-a84a-da1f8ca84a94",
   "resourceId": "3aa5f7e0-93bd-49d6-aaba-187b85e057b6",
-  "resourceKey": "latch",
+  "resourceKey": "latch-m1",
   "resourceIdsByExecutionTarget": {
-    "cf857924-0eb4-447d-b999-307c1411f094": "3aa5f7e0-93bd-49d6-aaba-187b85e057b6"
+    "cf857924-0eb4-447d-b999-307c1411f094": "3aa5f7e0-93bd-49d6-aaba-187b85e057b6",
+    "2566059c-163c-4469-8bf2-613af493656c": "3aa5f7e0-93bd-49d6-aaba-187b85e057b6"
   },
   "isPrimary": true,
-  "linkedAt": "2026-08-22T13:07:37.595Z",
+  "linkedAt": "2026-12-24T14:52:20.170Z",
   "projects": [
+    {
+      "projectId": "49763405-008f-4267-89e4-c57f5a234c91",
+      "resourceId": "7bce7d95-673f-4181-925c-c6eda8d40897",
+      "resourceKey": "latch",
+      "resourceIdsByExecutionTarget": {
+        "2566059c-163c-4469-8bf2-613af493656c": "7bce7d95-673f-4181-925c-c6eda8d40897"
+      },
+      "isPrimary": false,
+      "linkedAt": "2026-12-24T14:51:22.003Z"
+    },
     {
       "projectId": "677bf8c4-a45e-44e0-a84a-da1f8ca84a94",
       "resourceId": "3aa5f7e0-93bd-49d6-aaba-187b85e057b6",
-      "resourceKey": "latch",
+      "resourceKey": "latch-m1",
       "resourceIdsByExecutionTarget": {
-        "cf857924-0eb4-447d-b999-307c1411f094": "3aa5f7e0-93bd-49d6-aaba-187b85e057b6"
+        "cf857924-0eb4-447d-b999-307c1411f094": "3aa5f7e0-93bd-49d6-aaba-187b85e057b6",
+        "2566059c-163c-4469-8bf2-613af493656c": "3aa5f7e0-93bd-49d6-aaba-187b85e057b6"
       },
       "isPrimary": true,
-      "linkedAt": "2026-08-22T13:07:37.595Z"
+      "linkedAt": "2026-12-24T14:52:20.170Z"
     }
   ]
 }

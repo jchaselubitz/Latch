@@ -32,33 +32,42 @@ actor LatchClient: AttentionCommands {
            !configured.isEmpty {
             return URL(fileURLWithPath: configured)
         }
-        if let discovered = try? discoverExecutablePaths(), let first = discovered.first {
+        if let first = discoverExecutablePaths().first {
             return URL(fileURLWithPath: first)
         }
-        return FileManager.default.homeDirectoryForCurrentUser
+        return installURL
+    }
+
+    private static var installURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/bin/latch")
     }
 
-    /// Ask the user's login shell to run `where latch`, preserving the order
-    /// it reports when more than one independently installed CLI is present.
-    static func discoverExecutablePaths(shell: String? = nil) throws -> [String] {
+    // Finder-launched apps can have a PATH that omits the installer's directory.
+    static func discoverExecutablePaths(
+        shell: String? = nil, activePath: String? = nil, installedPath: String = installURL.path
+    ) -> [String] {
+        let output = (try? shellLookup(shell ?? loginShell())) ?? ""
+        return executablePaths(in: output, additionalPaths: [installedPath, activePath].compactMap { $0 })
+    }
+
+    private static func shellLookup(_ shell: String) throws -> String {
         let process = Process()
         let stdout = Pipe()
-        process.executableURL = URL(fileURLWithPath: shell ?? loginShell())
+        process.executableURL = URL(fileURLWithPath: shell)
         process.arguments = ["-lc", "where latch"]
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
         try process.run()
-        process.waitUntilExit()
-
-        guard process.terminationStatus == 0 else { return [] }
         let output = stdout.fileHandleForReading.readDataToEndOfFile()
-        return executablePaths(in: String(decoding: output, as: UTF8.self))
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? String(decoding: output, as: UTF8.self) : ""
     }
 
-    static func executablePaths(in whereOutput: String) -> [String] {
+    static func executablePaths(in whereOutput: String, additionalPaths: [String] = []) -> [String] {
         var seen = Set<String>()
-        return whereOutput.split(whereSeparator: \.isNewline).compactMap { line in
+        let paths = whereOutput.split(whereSeparator: \.isNewline).map(String.init)
+        return (paths + additionalPaths).compactMap { line in
             let path = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard path.hasPrefix("/"),
                   FileManager.default.isExecutableFile(atPath: path),

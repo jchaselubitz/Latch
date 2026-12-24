@@ -118,7 +118,7 @@ struct SettingsView: View {
                         .truncationMode(.middle)
                 }
                 HStack(spacing: 10) {
-                    Button(store.isDiscoveringCLI ? "Searching…" : "Run `where latch`") {
+                    Button(store.isDiscoveringCLI ? "Searching…" : "Find Latch CLI") {
                         Task { await store.discoverCLI() }
                     }
                     .disabled(store.isDiscoveringCLI)
@@ -168,16 +168,16 @@ struct SettingsView: View {
                     .disabled(path == store.activeCLIPath)
                 }
             } header: {
-                SettingsSectionHeader("Found by `where latch`")
+                SettingsSectionHeader("Available CLIs")
             }
-        } else {
+        } else if !store.isDiscoveringCLI {
             Section {
                 CopyableCodeBlock(store.cliInstallCommand)
                 Button("Run Install Command in Terminal…") { store.runCLIInstaller() }
             } header: {
                 SettingsSectionHeader("Install the CLI")
             } footer: {
-                SettingsFootnote("No standalone Latch CLI was found on this Mac.")
+                SettingsFootnote("If Latch is installed elsewhere, enter its executable path above.")
             }
         }
     }

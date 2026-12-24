@@ -88,8 +88,8 @@ The report contains recovery identifiers and contains no credentials.
 
 Open `Package.swift` in Xcode 27 or newer and run the `LatchDesktop` scheme on
 macOS 27 or newer. On first launch the app asks the user's login shell to run
-`where latch`, presents every executable path it returns, and saves the path the
-user chooses. When no CLI is found, the setup flow presents the standalone CLI
+`where latch` and also checks `~/.local/bin/latch` and the active CLI path.
+It lists executable paths in shell order first and saves the user’s selection. When no CLI is found, the setup flow presents the standalone CLI
 install command and can run it in Terminal. The same discovery, selection, and
 installation controls remain available in Settings. Settings also shows the
 selected CLI and latchd versions, reports `latch doctor` findings, and can

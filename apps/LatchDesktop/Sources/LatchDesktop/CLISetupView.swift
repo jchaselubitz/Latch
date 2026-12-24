@@ -10,9 +10,9 @@ struct CLISetupView: View {
                 .font(.title2)
                 .fontWeight(.semibold)
             if store.isDiscoveringCLI {
-                ProgressView("Running `where latch`…")
+                ProgressView("Looking for the Latch CLI…")
             } else if store.discoveredLatchExecutables.isEmpty {
-                Text("Latch Desktop does not bundle the CLI, and `where latch` returned no paths. Run this verified-release installer in Terminal:")
+                Text("Latch Desktop couldn’t find the CLI. If it’s installed elsewhere, choose Not Now and enter its path in Settings. To install it, run this command in Terminal.")
                 CopyableCodeBlock(
                     store.cliInstallCommand, style: .callout, padding: 10, cornerRadius: 8, fillsWidth: false
                 )
@@ -24,7 +24,7 @@ struct CLISetupView: View {
                     }
                 }
             } else {
-                Text("`where latch` found the following executables. Choose the one Latch Desktop should use:")
+                Text("Choose the CLI that Latch Desktop should use.")
                 ForEach(store.discoveredLatchExecutables, id: \.self) { path in
                     Button {
                         store.selectCLI(path)

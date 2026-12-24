@@ -7,39 +7,33 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		ABCDEF0123456789ABCD0502 /* PreviewConversations.json in Resources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0501 /* PreviewConversations.json */; };
 		ABCDEF0123456789ABCD0015 /* LatchMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0010 /* LatchMobileApp.swift */; };
 		ABCDEF0123456789ABCD0016 /* SessionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0011 /* SessionsView.swift */; };
+		ABCDEF0123456789ABCD0017 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0012 /* ChatView.swift */; };
+		ABCDEF0123456789ABCD0018 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0013 /* SettingsView.swift */; };
+		ABCDEF0123456789ABCD001B /* LatchMobileKit in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD001A /* LatchMobileKit */; };
+		ABCDEF0123456789ABCD001D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD001C /* Assets.xcassets */; };
+		ABCDEF0123456789ABCD0021 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD001E /* PairingView.swift */; };
+		ABCDEF0123456789ABCD0022 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD001F /* QRScannerView.swift */; };
+		ABCDEF0123456789ABCD0024 /* LatchTransportNative in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0023 /* LatchTransportNative */; };
+		ABCDEF0123456789ABCD0032 /* SessionTerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0030 /* SessionTerminalSurface.swift */; };
+		ABCDEF0123456789ABCD0033 /* TerminalKeyBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0031 /* TerminalKeyBar.swift */; };
+		ABCDEF0123456789ABCD0035 /* SwiftTermSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0034 /* SwiftTermSurface.swift */; };
+		ABCDEF0123456789ABCD0038 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0037 /* SwiftTerm */; };
+		ABCDEF0123456789ABCD0041 /* TerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0040 /* TerminalView.swift */; };
+		ABCDEF0123456789ABCD0051 /* FolderPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0050 /* FolderPickerView.swift */; };
+		ABCDEF0123456789ABCD0072 /* ConversationScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0071 /* ConversationScreen.swift */; };
+		ABCDEF0123456789ABCD0084 /* ConversationPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */; };
+		ABCDEF0123456789ABCD00E1 /* SessionChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD00E0 /* SessionChrome.swift */; };
+		ABCDEF0123456789ABCD00F1 /* AttachmentPickers.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD00F0 /* AttachmentPickers.swift */; };
 		ABCDEF0123456789ABCD0111 /* ChatUnavailableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0110 /* ChatUnavailableView.swift */; };
 		ABCDEF0123456789ABCD0113 /* SessionUnavailableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0112 /* SessionUnavailableView.swift */; };
 		ABCDEF0123456789ABCD0115 /* SessionRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0114 /* SessionRow.swift */; };
-		ABCDEF0123456789ABCD0A11 /* AttentionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0A10 /* AttentionViews.swift */; };
 		ABCDEF0123456789ABCD0117 /* SessionListHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0116 /* SessionListHeader.swift */; };
 		ABCDEF0123456789ABCD0119 /* LinkStatusPill.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0118 /* LinkStatusPill.swift */; };
 		ABCDEF0123456789ABCD011B /* UnlinkedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD011A /* UnlinkedView.swift */; };
 		ABCDEF0123456789ABCD011D /* MessageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD011C /* MessageView.swift */; };
 		ABCDEF0123456789ABCD011F /* BannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD011E /* BannerView.swift */; };
-		ABCDEF0123456789ABCD0017 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0012 /* ChatView.swift */; };
-		ABCDEF0123456789ABCD0018 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0013 /* SettingsView.swift */; };
-		ABCDEF0123456789ABCD0021 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD001E /* PairingView.swift */; };
-		ABCDEF0123456789ABCD0022 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD001F /* QRScannerView.swift */; };
-		ABCDEF0123456789ABCD001D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD001C /* Assets.xcassets */; };
-		ABCDEF0123456789ABCD001B /* LatchMobileKit in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD001A /* LatchMobileKit */; };
-		ABCDEF0123456789ABCD0024 /* LatchTransportNative in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0023 /* LatchTransportNative */; };
-		ABCDEF0123456789ABCD0032 /* SessionTerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0030 /* SessionTerminalSurface.swift */; };
-		ABCDEF0123456789ABCD0033 /* TerminalKeyBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0031 /* TerminalKeyBar.swift */; };
-		ABCDEF0123456789ABCD0035 /* SwiftTermSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0034 /* SwiftTermSurface.swift */; };
-		ABCDEF0123456789ABCD0041 /* TerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0040 /* TerminalView.swift */; };
-		ABCDEF0123456789ABCD0051 /* FolderPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0050 /* FolderPickerView.swift */; };
-		ABCDEF0123456789ABCD00E1 /* SessionChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD00E0 /* SessionChrome.swift */; };
-		ABCDEF0123456789ABCD0038 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0037 /* SwiftTerm */; };
-		ABCDEF0123456789ABCD0072 /* ConversationScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0071 /* ConversationScreen.swift */; };
-		ABCDEF0123456789ABCD00F1 /* AttachmentPickers.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD00F0 /* AttachmentPickers.swift */; };
-		ABCDEF0123456789ABCD0084 /* ConversationPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */; };
-		ABCDEF0123456789ABCD0412 /* LatchDictation in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0411 /* LatchDictation */; };
-		ABCDEF0123456789ABCD0422 /* ChatCore in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0421 /* ChatCore */; };
-		ABCDEF0123456789ABCD0424 /* ChatUI in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0423 /* ChatUI */; };
-		ABCDEF0123456789ABCD0426 /* LatchChatAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0425 /* LatchChatAdapter */; };
 		ABCDEF0123456789ABCD0205 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0200 /* NotificationService.swift */; };
 		ABCDEF0123456789ABCD020E /* LatchNotificationKit in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD020D /* LatchNotificationKit */; };
 		ABCDEF0123456789ABCD0210 /* LatchNotificationKit in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD020F /* LatchNotificationKit */; };
@@ -51,6 +45,12 @@
 		ABCDEF0123456789ABCD030A /* GitChangeSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0309 /* GitChangeSheets.swift */; };
 		ABCDEF0123456789ABCD030C /* GitSyncSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD030B /* GitSyncSheet.swift */; };
 		ABCDEF0123456789ABCD030E /* GitPushView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD030D /* GitPushView.swift */; };
+		ABCDEF0123456789ABCD0412 /* LatchDictation in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0411 /* LatchDictation */; };
+		ABCDEF0123456789ABCD0422 /* ChatCore in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0421 /* ChatCore */; };
+		ABCDEF0123456789ABCD0424 /* ChatUI in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0423 /* ChatUI */; };
+		ABCDEF0123456789ABCD0426 /* LatchChatAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = ABCDEF0123456789ABCD0425 /* LatchChatAdapter */; };
+		ABCDEF0123456789ABCD0502 /* PreviewConversations.json in Resources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0501 /* PreviewConversations.json */; };
+		ABCDEF0123456789ABCD0A11 /* AttentionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF0123456789ABCD0A10 /* AttentionViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -78,35 +78,33 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		ABCDEF0123456789ABCD0501 /* PreviewConversations.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = PreviewConversations.json; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0003 /* Latch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Latch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		ABCDEF0123456789ABCD0010 /* LatchMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LatchMobileApp.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0011 /* SessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionsView.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0110 /* ChatUnavailableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatUnavailableView.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0112 /* SessionUnavailableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionUnavailableView.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0114 /* SessionRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRow.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0A10 /* AttentionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttentionViews.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0116 /* SessionListHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionListHeader.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0118 /* LinkStatusPill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkStatusPill.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD011A /* UnlinkedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnlinkedView.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD011C /* MessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageView.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD011E /* BannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BannerView.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0012 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0013 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD001C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD001E /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD001F /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD0060 /* LatchMobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LatchMobile.entitlements; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD001C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0030 /* SessionTerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionTerminalSurface.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0031 /* TerminalKeyBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalKeyBar.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0034 /* SwiftTermSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftTermSurface.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0040 /* TerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalView.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0050 /* FolderPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderPickerView.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD00E0 /* SessionChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionChrome.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0060 /* LatchMobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LatchMobile.entitlements; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0071 /* ConversationScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationScreen.swift; sourceTree = "<group>"; };
-		ABCDEF0123456789ABCD00F0 /* AttachmentPickers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentPickers.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0083 /* ConversationPreviews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationPreviews.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD00E0 /* SessionChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionChrome.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD00F0 /* AttachmentPickers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentPickers.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0110 /* ChatUnavailableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatUnavailableView.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0112 /* SessionUnavailableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionUnavailableView.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0114 /* SessionRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRow.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0116 /* SessionListHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionListHeader.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0118 /* LinkStatusPill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkStatusPill.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD011A /* UnlinkedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnlinkedView.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD011C /* MessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageView.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD011E /* BannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BannerView.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0200 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0201 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD0202 /* LatchNotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LatchNotificationService.entitlements; sourceTree = "<group>"; };
@@ -118,6 +116,8 @@
 		ABCDEF0123456789ABCD0309 /* GitChangeSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitChangeSheets.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD030B /* GitSyncSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitSyncSheet.swift; sourceTree = "<group>"; };
 		ABCDEF0123456789ABCD030D /* GitPushView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitPushView.swift; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0501 /* PreviewConversations.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = PreviewConversations.json; sourceTree = "<group>"; };
+		ABCDEF0123456789ABCD0A10 /* AttentionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttentionViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -209,20 +209,6 @@
 			path = Conversation;
 			sourceTree = "<group>";
 		};
-		ABCDEF0123456789ABCD0300 /* Git */ = {
-			isa = PBXGroup;
-			children = (
-				ABCDEF0123456789ABCD0301 /* GitComponents.swift */,
-				ABCDEF0123456789ABCD0303 /* RepositoryView.swift */,
-				ABCDEF0123456789ABCD0305 /* GitDiffView.swift */,
-				ABCDEF0123456789ABCD0307 /* RepositoriesSheet.swift */,
-				ABCDEF0123456789ABCD0309 /* GitChangeSheets.swift */,
-				ABCDEF0123456789ABCD030B /* GitSyncSheet.swift */,
-				ABCDEF0123456789ABCD030D /* GitPushView.swift */,
-			);
-			path = Git;
-			sourceTree = "<group>";
-		};
 		ABCDEF0123456789ABCD0100 /* Support */ = {
 			isa = PBXGroup;
 			children = (
@@ -239,6 +225,20 @@
 				ABCDEF0123456789ABCD0202 /* LatchNotificationService.entitlements */,
 			);
 			path = LatchNotificationService;
+			sourceTree = "<group>";
+		};
+		ABCDEF0123456789ABCD0300 /* Git */ = {
+			isa = PBXGroup;
+			children = (
+				ABCDEF0123456789ABCD0301 /* GitComponents.swift */,
+				ABCDEF0123456789ABCD0303 /* RepositoryView.swift */,
+				ABCDEF0123456789ABCD0305 /* GitDiffView.swift */,
+				ABCDEF0123456789ABCD0307 /* RepositoriesSheet.swift */,
+				ABCDEF0123456789ABCD0309 /* GitChangeSheets.swift */,
+				ABCDEF0123456789ABCD030B /* GitSyncSheet.swift */,
+				ABCDEF0123456789ABCD030D /* GitPushView.swift */,
+			);
+			path = Git;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -304,12 +304,12 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					ABCDEF0123456789ABCD0002 = {
+						CreatedOnToolsVersion = 16.0;
 						SystemCapabilities = {
 							com.apple.Push = {
 								enabled = 1;
 							};
 						};
-						CreatedOnToolsVersion = 16.0;
 					};
 					ABCDEF0123456789ABCD0209 = {
 						CreatedOnToolsVersion = 16.0;

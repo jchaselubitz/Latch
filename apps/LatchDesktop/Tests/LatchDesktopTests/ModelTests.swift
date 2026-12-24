@@ -68,6 +68,19 @@ final class ModelTests: XCTestCase {
         )
     }
 
+    func testDiscoveryChecksInstalledAndActiveCLIWhenShellLookupFails() {
+        XCTAssertEqual(
+            LatchClient.discoverExecutablePaths(
+                shell: "/usr/bin/false", activePath: "/bin/sh", installedPath: "/bin/zsh"
+            ),
+            ["/bin/zsh", "/bin/sh"]
+        )
+        XCTAssertEqual(
+            LatchClient.executablePaths(in: "/bin/sh", additionalPaths: ["/bin/zsh", "/bin/sh", "/missing/latch"]),
+            ["/bin/sh", "/bin/zsh"]
+        )
+    }
+
     func testListDecodesEverySessionStateAndUnknownFields() throws {
         let states = ["running", "exited", "lost"]
         let sessions = states.enumerated().map { index, state in

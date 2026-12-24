@@ -243,8 +243,8 @@ final class SessionStore: ObservableObject {
 
     func discoverCLI(present: Bool = false) async {
         isDiscoveringCLI = true
-        let paths = await Task.detached(priority: .userInitiated) {
-            (try? LatchClient.discoverExecutablePaths()) ?? []
+        let paths = await Task.detached(priority: .userInitiated) { [activeCLIPath] in
+            LatchClient.discoverExecutablePaths(activePath: activeCLIPath)
         }.value
         discoveredLatchExecutables = paths
         isDiscoveringCLI = false
