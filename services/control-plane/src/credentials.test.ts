@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
-  bearerToken,
   digestOf,
   digestsMatch,
   issueCredential,
@@ -10,6 +9,7 @@ import {
   newSecret,
   subjectOf,
 } from './credentials.ts';
+import { bearerSecretMatches, bearerToken } from '../../bearer.ts';
 import { RateLimiter } from './rate-limit.ts';
 
 describe('credentials', () => {
@@ -37,6 +37,14 @@ describe('credentials', () => {
     assert.equal(bearerToken('Basic abc'), null);
     assert.equal(bearerToken('Bearer has space'), null);
     assert.equal(bearerToken('Bearer dev_1.abc'), 'dev_1.abc');
+  });
+
+  it('matches a shared secret only behind a well-formed Bearer prefix', () => {
+    assert.equal(bearerSecretMatches('s3cret', 'Bearer s3cret'), true);
+    assert.equal(bearerSecretMatches('a+b/c==', 'Bearer a+b/c=='), true);
+    for (const header of [undefined, 's3cret', 'bearer s3cret', 'Bearer other', 'Bearer s3cret extra']) {
+      assert.equal(bearerSecretMatches('s3cret', header), false, String(header));
+    }
   });
 
   it('compares digests without leaking length mismatches as exceptions', () => {

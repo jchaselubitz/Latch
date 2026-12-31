@@ -21,6 +21,7 @@ import type {
   RemoteLink,
   RelayRevocation,
 } from '../domain.ts';
+import { LEASE_TTL_SECONDS } from '../../../admission-contract.ts';
 import { digestsMatch } from '../credentials.ts';
 import type {
   CreateAccountInput,
@@ -470,7 +471,7 @@ export class MemoryStore implements Store {
   #enqueueRevocation(roomId: string): void {
     const id = `rev_${roomId}_${this.#relayRevocations.size + 1}`;
     this.#relayRevocations.set(id, {
-      id, roomId, notAfter: Math.floor(Date.now() / 1000) + 600, attempts: 0,
+      id, roomId, notAfter: Math.floor(Date.now() / 1000) + LEASE_TTL_SECONDS, attempts: 0,
       acknowledgedAt: null, createdAt: new Date().toISOString(),
     });
   }

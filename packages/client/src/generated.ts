@@ -1,6 +1,7 @@
 // Generated from schemas/remote-access/v2/*.schema.json; do not edit by hand.
 // Canonical schema set SHA-256: 9fe2cc0a56460a9f7104462308005bb1ef5f0cb4bc355a5ba206639d7a6fae94
 
+import type { AttentionSessionSummary } from './generated-attention.ts';
 
 export type TerminalCloseReason =
   | 'detached'
@@ -439,6 +440,46 @@ export type ConversationClientMessage =
   | { type: "cancel_turn"; operationEpoch: string; operationId: string; requester?: "overlord"; }
   | { type: "operation_status"; operationId: string; }
   | { type: "history_request"; requestId: string; beforeOrdinal: number; limit: number; };
+
+/** One row of `GET /v2/sessions` (and `latch list --json`). */
+export type SessionSummary = {
+  id: string;
+  name: string;
+  title?: string | null;
+  state: string;
+  cwd: string;
+  command_label: string;
+  created_at: string;
+  last_activity_at?: string | null;
+  idle_ms?: number | null;
+  connector?: string | null;
+  agent_phase?: string | null;
+  /** The most urgent open attention incident on this session. Absent when there is none, and on a gateway that predates attention. */
+  attention?: AttentionSessionSummary;
+  /** Visible with session-list access. Missing or null means unknown provenance. Correlate only within the exact stored kind. */
+  source?: {
+    kind: string;
+    externalRunId?: string | null;
+  } | null;
+};
+export type ListReport = { sessions: SessionSummary[] };
+/** `GET /v2/capabilities`: the protocol-major-2 discovery document. */
+export type GatewayCapabilities = {
+  protocolVersion: 2;
+  productVersion: string;
+  capabilities: {
+    create: boolean;
+    openViewer: boolean;
+    localAttach: boolean;
+    cloudAttach: boolean;
+    selfUpdate: boolean;
+    extensions: string[];
+  };
+  endpoints: GatewayEndpoints;
+  features: GatewayFeatures;
+  gatewayInstanceId: string;
+  operationRetentionSeconds: number;
+};
 
 // Cloud draft contracts; capability advertisement determines availability.
 export type GitDraftExpected = {

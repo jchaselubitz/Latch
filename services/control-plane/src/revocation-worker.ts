@@ -1,3 +1,4 @@
+import { RELAY_INVALIDATE_PATH, type RelayInvalidationRequest } from '../../relay-private-contract.ts';
 import type { Store } from './store/types.ts';
 
 export interface RevocationWorkerOptions {
@@ -14,7 +15,7 @@ export async function deliverRelayRevocations(options: RevocationWorkerOptions):
   const now = options.now ?? (() => Date.now());
   const endpoint = new URL(options.relayUrl);
   endpoint.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:';
-  endpoint.pathname = '/private/v1/invalidate';
+  endpoint.pathname = RELAY_INVALIDATE_PATH;
   endpoint.search = '';
   const pending = await options.store.listPendingRelayRevocations(32);
   let delivered = 0;
@@ -29,7 +30,7 @@ export async function deliverRelayRevocations(options: RevocationWorkerOptions):
       const response = await request(endpoint, {
         method: 'POST',
         headers: { authorization: `Bearer ${options.secret}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ roomId: entry.roomId, notAfter: entry.notAfter }),
+        body: JSON.stringify({ roomId: entry.roomId, notAfter: entry.notAfter } satisfies RelayInvalidationRequest),
       });
       if (!response.ok) continue;
       await options.store.acknowledgeRelayRevocation(entry.id, new Date(now()).toISOString());
