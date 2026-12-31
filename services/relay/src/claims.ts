@@ -1,20 +1,25 @@
 import { createPublicKey, verify } from 'node:crypto';
 import {
   ADMISSION_AUDIENCE,
+  ADMISSION_CLAIM_KEYS,
+  ADMISSION_PURPOSES,
+  ADMISSION_ROLES,
   ADMISSION_TTL_SECONDS,
   CLAIM_CLOCK_SKEW_SECONDS,
+  CLAIM_ID_PATTERN,
+  LEASE_EXTENSION_KEYS,
   LEASE_TTL_SECONDS,
   REMOTE_LINK_LIMITS,
+  ROOM_ID_PATTERN,
   type AdmissionClaims,
+  type LeaseExtensionClaims,
 } from '../../admission-contract.ts';
 
 export type { AdmissionRole as RelayRole } from '../../admission-contract.ts';
 export type { AdmissionPurpose as RoomPurpose } from '../../admission-contract.ts';
 export type AdmissionClaim = AdmissionClaims;
 
-export interface LeaseExtensionClaim extends AdmissionClaim {
-  readonly leaseId: string;
-}
+export type LeaseExtensionClaim = LeaseExtensionClaims;
 
 const text = (value: string): Buffer => Buffer.from(value, 'base64url');
 
@@ -24,6 +29,9 @@ function object(value: unknown): Record<string, unknown> {
   }
   return value as Record<string, unknown>;
 }
+
+const hasExactKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
+  Object.keys(value).sort().join(',') === [...keys].sort().join(',');
 
 /** Verifies the compact Ed25519 claim and its privacy-preserving v1 shape. */
 function verifiedObject(
@@ -52,10 +60,10 @@ function verifiedObject(
 
 function validateCommon(claim: Record<string, unknown>, nowSeconds: number, maximumLifetime: number): void {
   if (
-    !/^[A-Za-z0-9_-]{43}$/.test(String(claim.roomId)) ||
-    !/^[A-Za-z0-9_-]{16,96}$/.test(String(claim.jti)) ||
-    !['host', 'controller'].includes(String(claim.role)) ||
-    !['enrollment', 'session'].includes(String(claim.purpose)) ||
+    !ROOM_ID_PATTERN.test(String(claim.roomId)) ||
+    !CLAIM_ID_PATTERN.test(String(claim.jti)) ||
+    !(ADMISSION_ROLES as readonly string[]).includes(String(claim.role)) ||
+    !(ADMISSION_PURPOSES as readonly string[]).includes(String(claim.purpose)) ||
     !Number.isSafeInteger(claim.generation) || Number(claim.generation) < 1 ||
     !Number.isSafeInteger(claim.nbf) || !Number.isSafeInteger(claim.exp) ||
     Number(claim.nbf) > nowSeconds + CLAIM_CLOCK_SKEW_SECONDS || Number(claim.exp) <= nowSeconds ||
@@ -78,8 +86,7 @@ export function verifyAdmissionClaim(
   nowSeconds: number,
 ): AdmissionClaim {
   const { claim } = verifiedObject(token, publicKeys, issuer);
-  const exact = ['aud', 'exp', 'generation', 'iss', 'jti', 'kid', 'limits', 'nbf', 'purpose', 'role', 'roomId'];
-  if (Object.keys(claim).sort().join(',') !== exact.join(',')) {
+  if (!hasExactKeys(claim, ADMISSION_CLAIM_KEYS)) {
     throw new Error('unexpected admission fields');
   }
   validateCommon(claim, nowSeconds, ADMISSION_TTL_SECONDS + CLAIM_CLOCK_SKEW_SECONDS);
@@ -94,9 +101,7 @@ export function verifyLeaseExtensionClaim(
   nowSeconds: number,
 ): LeaseExtensionClaim {
   const { claim } = verifiedObject(token, publicKeys, issuer);
-  const exact = ['aud', 'exp', 'generation', 'iss', 'jti', 'kid', 'leaseId', 'limits', 'nbf', 'purpose', 'role', 'roomId'];
-  if (Object.keys(claim).sort().join(',') !== exact.join(',') ||
-      !/^[A-Za-z0-9_-]{16,96}$/.test(String(claim.leaseId))) {
+  if (!hasExactKeys(claim, LEASE_EXTENSION_KEYS) || !CLAIM_ID_PATTERN.test(String(claim.leaseId))) {
     throw new Error('unexpected lease extension fields');
   }
   validateCommon(claim, nowSeconds, LEASE_TTL_SECONDS + CLAIM_CLOCK_SKEW_SECONDS);

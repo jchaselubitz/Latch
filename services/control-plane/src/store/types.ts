@@ -7,6 +7,7 @@
  * there is no method here that could accept terminal content.
  */
 
+import type { AdmissionPurpose, AdmissionRole } from '../../../admission-contract.ts';
 import type {
   Account,
   AccessEvent,
@@ -59,8 +60,8 @@ export interface CreateRemoteAdmissionInput {
   readonly linkId: string | null;
   readonly enrollmentId: string | null;
   readonly roomId: string;
-  readonly role: 'host' | 'controller';
-  readonly purpose: 'enrollment' | 'session';
+  readonly role: AdmissionRole;
+  readonly purpose: AdmissionPurpose;
   readonly generation: number;
   readonly expiresAt: number;
 }

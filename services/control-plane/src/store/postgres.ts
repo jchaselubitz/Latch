@@ -23,6 +23,7 @@ import type {
   RemoteLink,
   RelayRevocation,
 } from '../domain.ts';
+import { LEASE_TTL_SECONDS } from '../../../admission-contract.ts';
 import { digestsMatch } from '../credentials.ts';
 import type {
   CreateAccountInput,
@@ -229,7 +230,7 @@ export class PostgresStore implements Store {
        ), revoked AS (
          INSERT INTO relay_revocation_outbox (id, room_id, not_after)
          SELECT 'rev_' || md5(room_id || clock_timestamp()::TEXT || random()::TEXT), room_id,
-                EXTRACT(EPOCH FROM NOW())::BIGINT + 600
+                EXTRACT(EPOCH FROM NOW())::BIGINT + ${LEASE_TTL_SECONDS}
          FROM remote_links WHERE account_id = $1 AND $2 = FALSE
        ) SELECT * FROM updated`,
       [accountId, enabled],
@@ -356,7 +357,7 @@ export class PostgresStore implements Store {
       await client.query(
         `INSERT INTO relay_revocation_outbox (id, room_id, not_after)
          SELECT 'rev_' || md5(room_id || clock_timestamp()::TEXT || random()::TEXT), room_id,
-                EXTRACT(EPOCH FROM NOW())::BIGINT + 600
+                EXTRACT(EPOCH FROM NOW())::BIGINT + ${LEASE_TTL_SECONDS}
          FROM remote_links WHERE host_device_id = $1 OR client_device_id = $1`,
         [deviceId],
       );
@@ -367,7 +368,7 @@ export class PostgresStore implements Store {
          )
          INSERT INTO relay_revocation_outbox (id, room_id, not_after)
          SELECT 'rev_' || md5(room_id || clock_timestamp()::TEXT || random()::TEXT), room_id,
-                EXTRACT(EPOCH FROM NOW())::BIGINT + 600 FROM cancelled`,
+                EXTRACT(EPOCH FROM NOW())::BIGINT + ${LEASE_TTL_SECONDS} FROM cancelled`,
         [deviceId, revokedAt],
       );
       await client.query('DELETE FROM push_registrations WHERE device_id = $1', [deviceId]);
@@ -446,7 +447,7 @@ export class PostgresStore implements Store {
       await client.query(
         `INSERT INTO relay_revocation_outbox (id, room_id, not_after)
          SELECT 'rev_' || md5(room_id || clock_timestamp()::TEXT || random()::TEXT), room_id,
-                EXTRACT(EPOCH FROM NOW())::BIGINT + 600
+                EXTRACT(EPOCH FROM NOW())::BIGINT + ${LEASE_TTL_SECONDS}
          FROM remote_links WHERE host_device_id = $1 AND client_device_id = $2`,
         [hostDeviceId, clientDeviceId]);
       // Push registration is controller-scoped, not pairing-scoped.
@@ -546,7 +547,7 @@ export class PostgresStore implements Store {
        ), queued AS (
          INSERT INTO relay_revocation_outbox (id, room_id, not_after)
          SELECT 'rev_' || md5(room_id || clock_timestamp()::TEXT || random()::TEXT), room_id,
-                EXTRACT(EPOCH FROM NOW())::BIGINT + 600 FROM cancelled
+                EXTRACT(EPOCH FROM NOW())::BIGINT + ${LEASE_TTL_SECONDS} FROM cancelled
        ) SELECT room_id FROM cancelled`, [id, cancelledAt]);
     return rows.length === 1;
   }

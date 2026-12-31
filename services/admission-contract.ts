@@ -9,8 +9,15 @@ export const LEASE_TTL_SECONDS = 600;
 /** Clock skew the relay tolerates on top of a token's nominal lifetime, in seconds. */
 export const CLAIM_CLOCK_SKEW_SECONDS = 5;
 
-export type AdmissionRole = 'host' | 'controller';
-export type AdmissionPurpose = 'enrollment' | 'session';
+export const ADMISSION_ROLES = ['host', 'controller'] as const;
+export type AdmissionRole = (typeof ADMISSION_ROLES)[number];
+export const ADMISSION_PURPOSES = ['enrollment', 'session'] as const;
+export type AdmissionPurpose = (typeof ADMISSION_PURPOSES)[number];
+
+/** Opaque relay room id: 32 random bytes, base64url. */
+export const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+/** Ticket, lease and redemption-attempt ids carried by or alongside claims. */
+export const CLAIM_ID_PATTERN = /^[A-Za-z0-9_-]{16,96}$/;
 
 export interface AdmissionClaims {
   readonly iss: string;
@@ -25,6 +32,23 @@ export interface AdmissionClaims {
   readonly exp: number;
   readonly limits: typeof REMOTE_LINK_LIMITS;
 }
+
+/** A renewal of an existing lease: admission claims bound to that lease. */
+export interface LeaseExtensionClaims extends AdmissionClaims {
+  readonly leaseId: string;
+}
+
+// Keyed records so the compiler rejects a missing or unknown claim name.
+/** Exactly the fields of an admission token. */
+export const ADMISSION_CLAIM_KEYS: readonly string[] = Object.keys({
+  iss: true, aud: true, kid: true, roomId: true, role: true, purpose: true,
+  jti: true, generation: true, nbf: true, exp: true, limits: true,
+} satisfies Record<keyof AdmissionClaims, true>);
+/** Exactly the fields of a lease extension. */
+export const LEASE_EXTENSION_KEYS: readonly string[] = [
+  ...ADMISSION_CLAIM_KEYS,
+  ...Object.keys({ leaseId: true } satisfies Record<Exclude<keyof LeaseExtensionClaims, keyof AdmissionClaims>, true>),
+];
 
 export const REMOTE_LINK_LIMITS = {
   maxStreams: 32,

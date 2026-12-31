@@ -17,12 +17,21 @@
 
 import type { Config } from './config.ts';
 import type { Device, Permission } from './domain.ts';
-import { randomBytes } from 'node:crypto';
 
-import { ADMISSION_AUDIENCE, ADMISSION_TTL_SECONDS, LEASE_TTL_SECONDS } from '../../admission-contract.ts';
-import { REMOTE_LINK_LIMITS, signAdmission } from './admission.ts';
+import {
+  ADMISSION_AUDIENCE,
+  ADMISSION_TTL_SECONDS,
+  CLAIM_ID_PATTERN,
+  LEASE_TTL_SECONDS,
+  REMOTE_LINK_LIMITS,
+  type AdmissionPurpose,
+  type AdmissionRole,
+} from '../../admission-contract.ts';
+import { signAdmission, type AdmissionPayload } from '../../admission-token.ts';
+import { bearerSecretMatches, bearerToken } from '../../bearer.ts';
+import { RELAY_REDEMPTIONS_PATH, type RelayLease } from '../../relay-private-contract.ts';
 import type { ApnsSender } from './apns.ts';
-import { bearerToken, digestOf, digestsMatch, issueCredential, newId, subjectOf } from './credentials.ts';
+import { digestOf, issueCredential, newId, newRoomId, subjectOf } from './credentials.ts';
 import { HttpError, Router } from './http/router.ts';
 import type { Handler, RequestContext } from './http/router.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -118,8 +127,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
 
   /** Requires the bearer token to equal a configured shared secret. */
   function requireSecret(context: RequestContext, secret: string | null | undefined): void {
-    const token = bearerToken(context.headers.authorization);
-    if (!token || !secret || !digestsMatch(token, secret)) throw unauthorized();
+    if (!secret || !bearerSecretMatches(secret, context.headers.authorization)) throw unauthorized();
   }
 
   /** Authenticates an account credential (`Authorization: Bearer <token>`). */
@@ -201,24 +209,33 @@ export function createRouter(dependencies: ApiDependencies): Router {
   const requireOperator = (context: RequestContext): void => requireSecret(context, config.operatorSecret);
   const requireRelayService = (context: RequestContext): void => requireSecret(context, config.relayServiceToken);
 
+  /** Signs a relay token, adding the fields every admission and extension shares. */
+  function signRelayClaim(
+    privateKey: string,
+    claim: Omit<AdmissionPayload, 'iss' | 'aud' | 'kid' | 'limits'>,
+  ): string {
+    return signAdmission({
+      iss: config.admissionIssuer, aud: ADMISSION_AUDIENCE, kid: config.admissionKeyId,
+      ...claim, limits: REMOTE_LINK_LIMITS,
+    }, privateKey);
+  }
+
   async function issueRemoteAdmission(input: {
     linkId: string | null;
     enrollmentId: string | null;
     roomId: string;
-    role: 'host' | 'controller';
-    purpose: 'enrollment' | 'session';
+    role: AdmissionRole;
+    purpose: AdmissionPurpose;
     generation: number;
   }) {
     if (!config.admissionPrivateKeyPem) throw new HttpError(503, 'relay_not_configured', 'relay admission signing is not configured');
     const at = unixSeconds(now);
     const id = newId('adm');
     await store.createRemoteAdmission({ ...input, id, expiresAt: at + ADMISSION_TTL_SECONDS });
-    const claim = signAdmission({
-      iss: config.admissionIssuer, aud: ADMISSION_AUDIENCE, kid: config.admissionKeyId,
+    const claim = signRelayClaim(config.admissionPrivateKeyPem, {
       roomId: input.roomId, role: input.role, purpose: input.purpose, jti: id,
       generation: input.generation, nbf: at, exp: at + ADMISSION_TTL_SECONDS,
-      limits: REMOTE_LINK_LIMITS,
-    }, config.admissionPrivateKeyPem);
+    });
     return { claim, expiresAt: at + ADMISSION_TTL_SECONDS };
   }
 
@@ -553,7 +570,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
     if (!account?.relayEnabled) throw forbidden('remote access is disabled for this account');
     requireAdmissionBudget(context, host.accountId, host.id);
     const id = newId('enr');
-    const roomId = randomBytes(32).toString('base64url');
+    const roomId = newRoomId();
     const admissionCode = issueCredential('enrollment', id);
     const expiresAt = unixSeconds(now) + ENROLLMENT_TTL_SECONDS;
     await store.createRemoteEnrollment({
@@ -634,7 +651,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
     }
     const link = await store.finalizeRemoteEnrollment({
       id: enrollmentId, hostDeviceId: host.id, controllerPublicKey, permission,
-      linkId: newId('link'), linkRoomId: randomBytes(32).toString('base64url'),
+      linkId: newId('link'), linkRoomId: newRoomId(),
       completedAt: new Date(now()).toISOString(), now: unixSeconds(now),
       maxDevices: config.maxDevicesPerAccount,
     });
@@ -666,7 +683,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
     const links = [];
     for (const pairing of pairings) {
       const link = await store.getOrCreateRemoteLink(
-        pairing.accountId, pairing.hostDeviceId, pairing.clientDeviceId, randomBytes(32).toString('base64url'),
+        pairing.accountId, pairing.hostDeviceId, pairing.clientDeviceId, newRoomId(),
       );
       const peerId = caller.id === pairing.hostDeviceId ? pairing.clientDeviceId : pairing.hostDeviceId;
       const peer = await store.getDevice(peerId);
@@ -695,7 +712,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
     const hostId = caller.role === 'host' ? caller.id : peer.id;
     const clientId = caller.role === 'client' ? caller.id : peer.id;
     const link = await store.getOrCreateRemoteLink(
-      caller.accountId, hostId, clientId, randomBytes(32).toString('base64url'),
+      caller.accountId, hostId, clientId, newRoomId(),
     );
     const role = caller.role === 'host' ? 'host' : 'controller';
     const generation = role === 'host' ? link.hostGeneration + 1 : link.controllerGeneration + 1;
@@ -836,11 +853,11 @@ export function createRouter(dependencies: ApiDependencies): Router {
     };
   });
 
-  router.post('/private/v1/relay/redemptions', async (context) => {
+  router.post(RELAY_REDEMPTIONS_PATH, async (context) => {
     requireRelayService(context);
     const input = body(context, ['ticketId', 'attemptId']);
     const ticketId = validate.opaqueId(input, 'ticketId');
-    const attemptId = validate.requiredString(input, 'attemptId', /^[A-Za-z0-9_-]{16,96}$/);
+    const attemptId = validate.requiredString(input, 'attemptId', CLAIM_ID_PATTERN);
     const admission = await store.getRemoteAdmission(ticketId);
     if (!admission) throw forbidden('admission is unavailable');
     const nowSeconds = unixSeconds(now);
@@ -867,7 +884,7 @@ export function createRouter(dependencies: ApiDependencies): Router {
       ticketId, attemptId, leaseId, nowSeconds + LEASE_TTL_SECONDS, nowSeconds,
     );
     if (!redeemed?.leaseId || !redeemed.leaseExpiresAt) throw forbidden('admission was already spent');
-    return { status: 200, body: { leaseId: redeemed.leaseId, expiresAt: redeemed.leaseExpiresAt } };
+    return { status: 200, body: { leaseId: redeemed.leaseId, expiresAt: redeemed.leaseExpiresAt } satisfies RelayLease };
   });
 
   router.post('/v1/relay-leases/:leaseId/renew', async (context) => {
@@ -889,12 +906,11 @@ export function createRouter(dependencies: ApiDependencies): Router {
     const expiresAt = at + LEASE_TTL_SECONDS;
     const extended = await store.extendRemoteLease(leaseId, expiresAt, at);
     if (!extended) throw forbidden('lease is unavailable');
-    const claim = signAdmission({
-      iss: config.admissionIssuer, aud: ADMISSION_AUDIENCE, kid: config.admissionKeyId,
+    const claim = signRelayClaim(config.admissionPrivateKeyPem, {
       roomId: current.roomId, role: current.role, purpose: current.purpose,
       jti: newId('ext'), generation: current.generation, nbf: at, exp: expiresAt,
-      limits: REMOTE_LINK_LIMITS, leaseId: current.leaseId,
-    }, config.admissionPrivateKeyPem);
+      leaseId: current.leaseId,
+    });
     return { status: 200, body: { leaseId, expiresAt, extension: claim } };
   });
 
