@@ -778,23 +778,14 @@ public actor LatchGateway {
         resume: String? = nil
     ) async throws -> any TerminalSocketConnection {
         try await require(.terminal)
-        guard var components = URLComponents(url: link.url, resolvingAgainstBaseURL: false) else {
-            throw LatchError.invalidURL(link.url.absoluteString)
-        }
-        components.scheme = components.scheme == "https" ? "wss" : "ws"
-        components.path = "/v2/sessions/\(sessionID)/terminal"
-        components.queryItems = [
-            URLQueryItem(name: "cols", value: String(max(1, cols))),
-            URLQueryItem(name: "rows", value: String(max(1, rows))),
-            resume.map { URLQueryItem(name: "resume", value: $0) }
-        ].compactMap { $0 }
-        guard let url = components.url else {
-            throw LatchError.invalidURL(link.url.absoluteString)
-        }
-        var request = URLRequest(url: url)
-        if !link.token.isEmpty {
-            request.setValue("Bearer \(link.token)", forHTTPHeaderField: "Authorization")
-        }
+        let request = try webSocketRequest(
+            path: "/v2/sessions/\(sessionID)/terminal",
+            query: [
+                URLQueryItem(name: "cols", value: String(max(1, cols))),
+                URLQueryItem(name: "rows", value: String(max(1, rows))),
+                resume.map { URLQueryItem(name: "resume", value: $0) }
+            ].compactMap { $0 }
+        )
         return URLSessionTerminalSocketConnection(task: session.webSocketTask(with: request))
     }
 
@@ -805,16 +796,26 @@ public actor LatchGateway {
         position: ConversationResumePosition
     ) async throws -> any ConversationSocketConnection {
         try await require(.conversation)
+        let request = try webSocketRequest(
+            path: "/v2/sessions/\(sessionID)/conversation",
+            query: [
+                position.generation.map { URLQueryItem(name: "generation", value: $0) },
+                position.afterRevision.map { URLQueryItem(name: "afterRevision", value: String($0)) },
+                position.operationEpoch.map { URLQueryItem(name: "operationEpoch", value: $0) }
+            ].compactMap { $0 }
+        )
+        return URLSessionConversationSocketConnection(task: session.webSocketTask(with: request))
+    }
+
+    /// The upgrade request for one of the session's sockets: the link's
+    /// address with `ws`/`wss` in place of `http`/`https`, and its bearer token.
+    private func webSocketRequest(path: String, query: [URLQueryItem]) throws -> URLRequest {
         guard var components = URLComponents(url: link.url, resolvingAgainstBaseURL: false) else {
             throw LatchError.invalidURL(link.url.absoluteString)
         }
         components.scheme = components.scheme == "https" ? "wss" : "ws"
-        components.path = "/v2/sessions/\(sessionID)/conversation"
-        components.queryItems = [
-            position.generation.map { URLQueryItem(name: "generation", value: $0) },
-            position.afterRevision.map { URLQueryItem(name: "afterRevision", value: String($0)) },
-            position.operationEpoch.map { URLQueryItem(name: "operationEpoch", value: $0) }
-        ].compactMap { $0 }
+        components.path = path
+        components.queryItems = query
         guard let url = components.url else {
             throw LatchError.invalidURL(link.url.absoluteString)
         }
@@ -822,7 +823,7 @@ public actor LatchGateway {
         if !link.token.isEmpty {
             request.setValue("Bearer \(link.token)", forHTTPHeaderField: "Authorization")
         }
-        return URLSessionConversationSocketConnection(task: session.webSocketTask(with: request))
+        return request
     }
 
     private func get<T: Decodable>(path: String) async throws -> T {

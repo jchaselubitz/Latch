@@ -1,4 +1,5 @@
 import Foundation
+import LatchRemoteLinkCore
 
 // The `schemas/attention/v1` documents the CLI prints, and the fixed sentences
 // Desktop shows for their codes.
@@ -247,10 +248,9 @@ enum AttentionText {
         }
     }
 
+    /// RFC 3339 as the contract writes it, with or without a fraction of any length.
     static func date(_ timestamp: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp)
+        ContractDate.parse(timestamp)
     }
 
     static func duration(of incident: AttentionIncident, now: Date) -> String {

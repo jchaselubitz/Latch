@@ -1,4 +1,5 @@
 import Foundation
+import LatchRemoteLinkCore
 
 /// Words and letters the repository screens show, kept out of the views so
 /// every one of them is checked without a simulator. Nothing here decides
