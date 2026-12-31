@@ -582,7 +582,11 @@ mod tests {
     fn iterm_attach_works_without_latch_on_path() {
         let directory = tempfile::tempdir().unwrap();
         let latch = directory.path().join("Jake's latch");
-        std::os::unix::fs::symlink("/bin/echo", &latch).unwrap();
+        // A script stub rather than a symlink to /bin/echo: multi-call
+        // coreutils builds dispatch on argv[0] and reject an unknown name.
+        std::fs::write(&latch, "#!/bin/sh\nprintf '%s\\n' \"$*\"\n").unwrap();
+        std::fs::set_permissions(&latch, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let argv = split_shell_words(&host_attach_command("/bin/sh", &latch, "ses_01JTEST"));
         let output = std::process::Command::new("/bin/sh")
             .arg("-c")
