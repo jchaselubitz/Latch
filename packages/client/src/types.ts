@@ -1,13 +1,15 @@
 import type {
-  GatewayEndpoints, GatewayFeatures, SharedDirectoryPage, SharedFilePreview, SharedRoots, TerminalCloseReason
+  GatewayCapabilities, ListReport, SharedDirectoryPage, SharedFilePreview, SharedRoots, TerminalCloseReason
 } from './generated.ts';
-import type { AttentionSessionSummary } from './generated-attention.ts';
 import { TERMINAL_CLOSE_CODES } from './generated.ts';
 
 export type {
+  GatewayCapabilities,
   GatewayEndpointName,
   GatewayEndpoints,
   GatewayFeatures,
+  ListReport,
+  SessionSummary,
   TerminalCloseReason
 } from './generated.ts';
 export { TERMINAL_CLOSE_CODES } from './generated.ts';
@@ -29,24 +31,6 @@ export type LatchClientOptions = {
   retry?: RetryPolicy;
 };
 
-export type SessionSummary = {
-  id: string;
-  name: string;
-  title?: string;
-  state: string;
-  /** Kernel that owns this session, independent of the caller's selector. */
-  kernel: string;
-  cwd: string;
-  command_label: string;
-  created_at: string;
-  last_activity_at?: string;
-  idle_ms?: number;
-  source?: { kind: string; externalRunId?: string | null } | null;
-  /** The most urgent open attention incident. Absent when there is none. */
-  attention?: AttentionSessionSummary;
-};
-
-export type ListReport = { sessions: SessionSummary[] };
 export type TerminalSize = { cols: number; rows: number };
 export type InspectReport = {
   id: string;
@@ -92,23 +76,6 @@ export type TerminalHandle = {
   onState(handler: (state: TerminalState) => void): () => void;
   onClose(handler: (info: TerminalCloseInfo) => void): () => void;
   close(): void;
-};
-
-export type GatewayCapabilities = {
-  protocolVersion: 2;
-  productVersion: string;
-  capabilities: {
-    create: boolean;
-    openViewer: boolean;
-    localAttach: boolean;
-    cloudAttach: boolean;
-    selfUpdate: boolean;
-    extensions: string[];
-  };
-  endpoints: GatewayEndpoints;
-  features: GatewayFeatures;
-  gatewayInstanceId: string;
-  operationRetentionSeconds: number;
 };
 
 export type LatchClient = {
