@@ -10,8 +10,15 @@ export function bearerToken(header: string | undefined): string | null {
   return match?.[1] ?? null;
 }
 
-/** Whether the header carries exactly the expected shared secret, compared in constant time. */
+/**
+ * Whether the header is `Bearer <expected>`, compared in constant time.
+ *
+ * Shared secrets are operator-chosen and may hold any non-space characters
+ * (for example base64 `+`, `/` and `=`), so this does not apply the
+ * credential-token character set that `bearerToken` enforces.
+ */
 export function bearerSecretMatches(expected: string, header: string | undefined): boolean {
-  const token = bearerToken(header);
-  return token !== null && constantTimeEqual(token, expected);
+  const match = header ? /^Bearer\s+(\S+)$/.exec(header.trim()) : null;
+  const secret = match?.[1];
+  return secret !== undefined && constantTimeEqual(secret, expected);
 }

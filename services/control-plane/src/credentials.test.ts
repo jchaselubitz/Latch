@@ -41,6 +41,7 @@ describe('credentials', () => {
 
   it('matches a shared secret only behind a well-formed Bearer prefix', () => {
     assert.equal(bearerSecretMatches('s3cret', 'Bearer s3cret'), true);
+    assert.equal(bearerSecretMatches('a+b/c==', 'Bearer a+b/c=='), true);
     for (const header of [undefined, 's3cret', 'bearer s3cret', 'Bearer other', 'Bearer s3cret extra']) {
       assert.equal(bearerSecretMatches('s3cret', header), false, String(header));
     }
