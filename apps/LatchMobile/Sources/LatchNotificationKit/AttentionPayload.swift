@@ -103,7 +103,7 @@ public struct AttentionPayload: Decodable, Equatable, Sendable {
         eventID: String,
         privateKey: Curve25519.KeyAgreement.PrivateKey
     ) throws -> AttentionPayload {
-        guard sealedHex.count <= maxSealedHexLength, let wire = Data(hex: sealedHex), wire.count > 32 + 16 else {
+        guard sealedHex.count <= maxSealedHexLength, let wire = HexCoding.decode(sealedHex), wire.count > 32 + 16 else {
             throw AttentionPayloadError.malformed
         }
         let encapsulatedKey = wire.prefix(32)
@@ -137,23 +137,4 @@ public struct AttentionPayload: Decodable, Equatable, Sendable {
 public enum AttentionPayloadError: Error, Equatable {
     case malformed
     case unsupportedVersion
-}
-
-extension Data {
-    /// Lowercase or uppercase hex, even length; nil otherwise.
-    init?(hex: String) {
-        guard hex.count % 2 == 0 else { return nil }
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(hex.count / 2)
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2)
-            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
-            bytes.append(byte)
-            index = next
-        }
-        self.init(bytes)
-    }
-
-    var lowercaseHex: String { map { String(format: "%02x", $0) }.joined() }
 }

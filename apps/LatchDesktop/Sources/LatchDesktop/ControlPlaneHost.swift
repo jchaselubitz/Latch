@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 import LatchRemoteLinkCore
-import Security
 
 /// Credentials for this Mac at one control-plane deployment.
 struct HostEnrollment: Codable, Equatable, Sendable {
@@ -24,23 +23,13 @@ protocol HostEnrollmentStoring: Sendable {
 struct KeychainHostEnrollmentStore: HostEnrollmentStoring {
     private static let queue = DispatchQueue(label: "co.cooperativ.latch.control-plane.keychain")
 
-    private let service: String
-    private let account: String
+    private let item: KeychainItem
 
     init(
         service: String = "co.cooperativ.latch.control-plane",
         account: String = "host-enrollment"
     ) {
-        self.service = service
-        self.account = account
-    }
-
-    private var query: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
+        item = KeychainItem(service: service, account: account)
     }
 
     func load() async throws -> HostEnrollment? { try await perform { try self.read() } }
@@ -54,15 +43,7 @@ struct KeychainHostEnrollmentStore: HostEnrollmentStoring {
     }
 
     private func read() throws -> HostEnrollment? {
-        var request = query
-        request[kSecReturnData as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else {
-            throw ControlPlaneHostError.storage("could not read this Mac's control-plane credentials (\(status))")
-        }
+        guard let data = try storage({ try item.readData() }) else { return nil }
         do {
             return try JSONDecoder().decode(HostEnrollment.self, from: data)
         } catch {
@@ -72,20 +53,22 @@ struct KeychainHostEnrollmentStore: HostEnrollmentStoring {
 
     private func write(_ enrollment: HostEnrollment) throws {
         let data = try JSONEncoder().encode(enrollment)
-        SecItemDelete(query as CFDictionary)
-        var request = query
-        request[kSecValueData as String] = data
-        request[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(request as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw ControlPlaneHostError.storage("could not save this Mac's control-plane credentials (\(status))")
-        }
+        try storage { try item.write(data) }
     }
 
     private func delete() throws {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw ControlPlaneHostError.storage("could not remove this Mac's control-plane credentials (\(status))")
+        try storage { try item.delete() }
+    }
+
+    /// Words a keychain failure as this store always has: "could not read",
+    /// "could not save" or "could not remove", with the keychain's status.
+    private func storage<T>(_ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch let error as KeychainError {
+            throw ControlPlaneHostError.storage(
+                "could not \(error.operation) this Mac's control-plane credentials (\(error.status))"
+            )
         }
     }
 }
@@ -294,22 +277,17 @@ actor HTTPControlPlaneHostAPI: ControlPlaneHostAPI {
     }
 
     func remoteLinks(deviceToken: String) async throws -> [RemoteLinkDirectoryEntry] {
-        struct Response: Decodable { let links: [RemoteLinkDirectoryEntry] }
-        let response: Response = try await send(path: "/v1/remote-links", method: "GET", token: deviceToken, body: nil)
-        return response.links
+        try await transport.remoteLinks(token: deviceToken).mapError(ControlPlaneHostError.init).get()
     }
 
     func relayAdmission(deviceToken: String, peerDeviceID: String) async throws -> RelayAdmission {
-        try await send(
-            path: "/v1/relay-admissions", method: "POST", token: deviceToken,
-            body: ["peerDeviceId": peerDeviceID]
-        )
+        try await transport.relayAdmission(peerDeviceId: peerDeviceID, token: deviceToken)
+            .mapError(ControlPlaneHostError.init).get()
     }
 
     func renewRelayLease(deviceToken: String, leaseID: String) async throws -> RelayLeaseExtension {
-        try await send(
-            path: "/v1/relay-leases/\(ControlPlaneTransport.escape(leaseID))/renew", method: "POST", token: deviceToken, body: [:]
-        )
+        try await transport.renewRelayLease(leaseId: leaseID, token: deviceToken)
+            .mapError(ControlPlaneHostError.init).get()
     }
 
     func notifyAttention(deviceToken: String, clientDeviceID: String, eventID: String, sealed: String?, incidentID: String?) async throws -> Bool {
@@ -421,18 +399,8 @@ final class ControlPlaneHost {
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
         var stripped = candidate
         while stripped.hasSuffix("/") { stripped.removeLast() }
-        guard let url = URL(string: stripped),
-              ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-              let host = url.host, !host.isEmpty else {
+        guard let url = URL(string: stripped), ControlPlaneAddress.isPermitted(url) else {
             throw ControlPlaneHostError.invalidAddress(trimmed)
-        }
-        if url.scheme?.lowercased() == "http" {
-            let octets = host.split(separator: ".", omittingEmptySubsequences: false)
-            let isIPv4Loopback = octets.count == 4 && octets.first == "127"
-                && octets.allSatisfy { UInt8($0) != nil }
-            guard host.lowercased() == "localhost" || host == "::1" || isIPv4Loopback else {
-                throw ControlPlaneHostError.invalidAddress(trimmed)
-            }
         }
         return url
     }
