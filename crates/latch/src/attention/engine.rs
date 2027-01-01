@@ -56,7 +56,7 @@ use super::store::{
     parse_cursor, valid_destination_id, Draft, IncidentMeta, LoadReport, OpenIncident, PruneReport,
     Store,
 };
-use crate::attention::contract::AttentionAcknowledgement;
+use crate::attention::contract::{valid_actor, valid_session_ref, AttentionAcknowledgement};
 use crate::watchdog::rules::Agent;
 use crate::watchdog::{
     AgentPhase, ClearReason, Evidence, RetryInstant, SessionView, UnwatchReason, WatchChange,
@@ -310,22 +310,6 @@ fn digest(parts: &[&str]) -> String {
         hasher.update(part.as_bytes());
     }
     crate::hex::encode(&hasher.finalize()[..16])
-}
-
-/// `ses_` followed by 1–64 ASCII letters or digits: the contract's
-/// session reference.
-fn valid_session(session: &str) -> bool {
-    session.strip_prefix("ses_").is_some_and(|rest| {
-        !rest.is_empty() && rest.len() <= 64 && rest.bytes().all(|b| b.is_ascii_alphanumeric())
-    })
-}
-
-fn valid_actor(actor: &str) -> bool {
-    !actor.is_empty()
-        && actor.len() <= 64
-        && actor
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn alertable(urgency: AttentionUrgency) -> bool {
@@ -645,7 +629,7 @@ impl Engine {
 
     /// Applies one observation-stream event.
     pub fn apply(&mut self, event: &WatchEvent) {
-        if !valid_session(&event.session) {
+        if !valid_session_ref(&event.session) {
             return;
         }
         let at = event.at_unix_ms;
@@ -775,7 +759,7 @@ impl Engine {
     }
 
     fn adopt_view(&mut self, view: &SessionView, now: u64) {
-        if !valid_session(&view.session) {
+        if !valid_session_ref(&view.session) {
             return;
         }
         let track = self
@@ -1804,7 +1788,7 @@ impl Engine {
                     .iter()
                     .map(|watch| &watch.session_ref),
             )
-            .all(|session| valid_session(session))
+            .all(|session| valid_session_ref(session))
         {
             return Err(EngineError::Invalid("sessionRef"));
         }

@@ -273,9 +273,7 @@ fn open_iterm(request: ViewerRequest<'_>) -> anyhow::Result<ViewerArrival> {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
-    let shell = std::env::var_os("SHELL")
-        .filter(|value| std::path::Path::new(value).is_absolute())
-        .unwrap_or_else(|| "/bin/zsh".into());
+    let shell = crate::util::login_shell_path();
     // A noninteractive login shell may omit the CLI install directory from PATH.
     let latch = std::env::current_exe().context("cannot locate Latch for iTerm")?;
     let command = host_attach_command(shell, &latch, request.id.as_str());

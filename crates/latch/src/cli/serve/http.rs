@@ -946,10 +946,13 @@ fn map_remote_session_error(error: RemoteSessionError) -> ApiError {
 }
 
 fn agent_display_name(agent: SessionAgent) -> &'static str {
+    use crate::watchdog::rules::Agent;
+
     match agent {
-        SessionAgent::Claude => "Claude Code",
-        SessionAgent::Codex => "Codex",
+        SessionAgent::Claude => Agent::ClaudeCode,
+        SessionAgent::Codex => Agent::Codex,
     }
+    .display_name()
 }
 
 fn map_browse_error(error: BrowseError) -> ApiError {

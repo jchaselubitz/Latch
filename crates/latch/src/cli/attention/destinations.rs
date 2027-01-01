@@ -41,10 +41,10 @@ use super::ipc::Request;
 use super::service::{Service, ServiceError};
 use super::{emit, say, Failure};
 use crate::attention::contract::{
-    AttentionCategory, AttentionDeliveryFailure, AttentionDeliveryOutcome, AttentionDeliveryStage,
-    AttentionDestination, AttentionDestinationFilters, AttentionDestinationKind,
-    AttentionDestinationState, AttentionEvent, AttentionEventType, AttentionEventsResponse,
-    AttentionGrants, AttentionUrgency, ATTENTION_SCHEMA_VERSION,
+    valid_session_ref, AttentionCategory, AttentionDeliveryFailure, AttentionDeliveryOutcome,
+    AttentionDeliveryStage, AttentionDestination, AttentionDestinationFilters,
+    AttentionDestinationKind, AttentionDestinationState, AttentionEvent, AttentionEventType,
+    AttentionEventsResponse, AttentionGrants, AttentionUrgency, ATTENTION_SCHEMA_VERSION,
 };
 use crate::attention::delivery::{self, files as delivery_files, webhook};
 use crate::attention::Clock;
@@ -270,12 +270,6 @@ fn remove_digest(store: &Path, destination: &str) -> std::io::Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
-}
-
-pub(crate) fn valid_session_ref(session: &str) -> bool {
-    session.strip_prefix("ses_").is_some_and(|rest| {
-        !rest.is_empty() && rest.len() <= 64 && rest.bytes().all(|b| b.is_ascii_alphanumeric())
-    })
 }
 
 /// Event filters an MCP destination is created with. An empty list means

@@ -21,10 +21,7 @@ pub(super) fn sanitize_summary(text: &str) -> String {
 /// secret-shaped tokens, environment assignments, and home directories
 /// redacted. Idempotent, so an already-sanitized part may be sanitized again.
 pub(super) fn sanitize_part(text: &str, max_chars: usize) -> String {
-    let mut end = text.len().min(MAX_SUMMARY_SCAN_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = crate::util::floor_char_boundary(text, MAX_SUMMARY_SCAN_BYTES);
     let mut out = String::new();
     let mut redact_next = false;
     for token in text[..end].split(|c: char| c.is_whitespace() || c.is_control()) {

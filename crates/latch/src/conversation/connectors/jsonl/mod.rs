@@ -528,14 +528,9 @@ fn bounded_message_text(text: String) -> String {
     }
     let mut available = MAX_MESSAGE_TEXT_BYTES.min(text.len()) - OMITTED.len();
     loop {
-        let mut prefix_end = available / 2;
-        while !text.is_char_boundary(prefix_end) {
-            prefix_end -= 1;
-        }
-        let mut suffix_start = text.len() - (available - prefix_end);
-        while !text.is_char_boundary(suffix_start) {
-            suffix_start += 1;
-        }
+        let prefix_end = crate::util::floor_char_boundary(&text, available / 2);
+        let suffix_start =
+            crate::util::ceil_char_boundary(&text, text.len() - (available - prefix_end));
         let shortened = format!(
             "{}{}{}",
             &text[..prefix_end],

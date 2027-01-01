@@ -217,10 +217,7 @@ pub fn read(paths: &SessionPaths) -> Result<SessionMeta, MetaError> {
 
 /// Sanitizes untrusted display text.
 pub fn sanitize_display(raw: &str) -> String {
-    raw.chars()
-        .filter(|character| !character.is_control())
-        .take(MAX_DISPLAY_CHARS)
-        .collect()
+    crate::util::display_text(raw, MAX_DISPLAY_CHARS)
 }
 
 /// Hosted harness a launch runs: the agent the launcher declared, or — for a

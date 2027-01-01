@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attention::clock::rfc3339;
 use crate::attention::contract::{
-    AttentionDestination, AttentionDestinationKind, AttentionDestinationState,
+    valid_session_ref, AttentionDestination, AttentionDestinationKind, AttentionDestinationState,
 };
 use crate::attention::delivery::files::{
     self as delivery_files, McpSubscription, SubscriptionArguments, SubscriptionStatus,
@@ -172,7 +172,7 @@ impl Service {
             )));
         }
         if let Some(session) = &request.arguments.session_ref {
-            if !super::super::destinations::valid_session_ref(session) {
+            if !valid_session_ref(session) {
                 return Err(ServiceError::Invalid(
                     "arguments.session_ref: not a session id".to_owned(),
                 ));

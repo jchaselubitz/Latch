@@ -1,6 +1,7 @@
 //! Generated from `schemas/remote-access/v2/*.schema.json`; do not edit by hand.
 //! Canonical schema set SHA-256: 9fe2cc0a56460a9f7104462308005bb1ef5f0cb4bc355a5ba206639d7a6fae94
 
+use crate::session::manifest::AgentKind;
 use serde::{Deserialize, Serialize};
 
 pub const REMOTE_ACCESS_SCHEMA_VERSION: u8 = 2;
@@ -99,12 +100,17 @@ pub enum SessionAgent {
 }
 
 impl SessionAgent {
+    /// The hosted agent kind Latch observes for this agent.
+    pub(crate) const fn kind(self) -> AgentKind {
+        match self {
+            Self::Claude => AgentKind::Claude,
+            Self::Codex => AgentKind::Codex,
+        }
+    }
+
     /// The harness marker Latch records for sessions running this agent.
     pub const fn harness(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
+        self.kind().harness()
     }
 }
 

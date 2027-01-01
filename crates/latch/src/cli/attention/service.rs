@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::attention::contract::{
-    AttentionActorKind, AttentionCursor, AttentionEventsResponse, AttentionExplicitWatch,
-    AttentionHistory, AttentionIncident, AttentionList, AttentionNoteCode, AttentionPreferences,
-    AttentionSessionSummary, AttentionStatus, AttentionUrgency, AttentionWatchAgent,
-    ATTENTION_SCHEMA_VERSION,
+    valid_actor, AttentionActorKind, AttentionCursor, AttentionEventsResponse,
+    AttentionExplicitWatch, AttentionHistory, AttentionIncident, AttentionList, AttentionNoteCode,
+    AttentionPreferences, AttentionSessionSummary, AttentionStatus, AttentionUrgency,
+    AttentionWatchAgent, ATTENTION_SCHEMA_VERSION,
 };
 use crate::attention::{Attention, EngineError, ListFilter, WatchdogMode};
 use crate::cli::json::{
@@ -339,11 +339,7 @@ impl Service {
             }
         }
         for watch in after {
-            let agent = match watch.agent {
-                AttentionWatchAgent::Claude => crate::watchdog::rules::Agent::ClaudeCode,
-                AttentionWatchAgent::Codex => crate::watchdog::rules::Agent::Codex,
-            };
-            runtime.set_watch(&watch.session_ref, WatchSetting::Agent(agent));
+            runtime.set_watch(&watch.session_ref, WatchSetting::Agent(watch.agent.into()));
         }
     }
 
@@ -461,12 +457,7 @@ pub fn session_summary(incident: &AttentionIncident) -> AttentionSessionSummary 
 /// one (at most 64 characters of letters, digits, `_` and `-`).
 pub fn actor_ref_for_device(device: &str) -> String {
     use sha2::{Digest, Sha256};
-    let plain = !device.is_empty()
-        && device.len() <= 64
-        && device
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
-    if plain {
+    if valid_actor(device) {
         return device.to_owned();
     }
     let digest = Sha256::digest(device.as_bytes());

@@ -1013,7 +1013,7 @@ pub(crate) fn resume(
             },
         },
     );
-    manifest.launch.agent = Some(hosted_agent_kind(chat.agent));
+    manifest.launch.agent = Some(chat.agent.kind());
     manifest.launch.login_shell = Some(LoginShell {
         path: login_shell_path(),
         prelude: None,
