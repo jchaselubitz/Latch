@@ -9,7 +9,7 @@ pub mod cli;
 pub(crate) mod conversation;
 pub mod engine;
 mod fsio;
-mod hex;
+pub mod hex;
 pub mod observer;
 pub mod session;
 mod time;

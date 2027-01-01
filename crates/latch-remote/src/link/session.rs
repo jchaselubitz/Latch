@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use super::acceptors::{
     advertise_lan, run_lan_acceptor, run_wss_acceptor, Admission, EstablishedLink, LanLink,
 };
-use super::config::decode_key;
+use super::config::{decode_key, validate_admission};
 use super::ipc::{emit_json, emit_status, ipc_reader, shutdown_signal, HelperCommand, HostStatus};
 use super::RemoteLinkHostConfig;
 
@@ -194,9 +194,7 @@ pub(super) async fn run_session(
                         }
                     }
                     HelperCommand::Admission { version, relay_url, admission } => {
-                        if version != 1 || !relay_url.starts_with("wss://") || admission.is_empty()
-                            || admission.len() > 4096
-                        {
+                        if version != 1 || validate_admission(&relay_url, &admission).is_err() {
                             break Err(anyhow!("invalid admission command"));
                         }
                         let _ = admissions_tx.send(Admission { relay_url, admission }).await;

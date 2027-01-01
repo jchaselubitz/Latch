@@ -205,14 +205,10 @@ pub fn authorize_enrollment(
     let paths = Paths::new(home);
     ensure_enabled(&paths)?;
     decode_static_key(device_public_key)?;
-    if !valid_prefixed_id(enrollment_id, "enr") {
-        bail!("invalid enrollment id");
-    }
+    validate_enrollment_id(enrollment_id)?;
     validate_device_name(name)?;
     let control_plane_device_id = control_plane_device_id.trim();
-    if !valid_prefixed_id(control_plane_device_id, "dev") {
-        bail!("invalid control-plane device id");
-    }
+    validate_control_plane_device_id(control_plane_device_id)?;
     let mut store: DeviceStore = read_json_or_default(&paths.devices())?;
     if let Some(existing) = store
         .devices
@@ -689,6 +685,24 @@ fn load_identity_secret(paths: &Paths, _account: &str) -> anyhow::Result<String>
     let path = paths.identity_secret();
     String::from_utf8(read_private_bytes(&path)?)
         .context("stored remote-access identity is not UTF-8")
+}
+
+/// Checks a control-plane enrollment id: `enr_` followed by 32 lowercase hex
+/// characters.
+pub fn validate_enrollment_id(value: &str) -> anyhow::Result<()> {
+    if !valid_prefixed_id(value, "enr") {
+        bail!("invalid enrollment id");
+    }
+    Ok(())
+}
+
+/// Checks a control-plane device id: `dev_` followed by 32 lowercase hex
+/// characters. No surrounding whitespace is accepted.
+pub fn validate_control_plane_device_id(value: &str) -> anyhow::Result<()> {
+    if !valid_prefixed_id(value, "dev") {
+        bail!("invalid control-plane device id");
+    }
+    Ok(())
 }
 
 fn valid_prefixed_id(value: &str, prefix: &str) -> bool {

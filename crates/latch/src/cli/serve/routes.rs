@@ -35,7 +35,9 @@ impl Grant {
         )
     }
 
-    pub(crate) const fn as_header_value(self) -> &'static str {
+    /// The grant's wire name (`observe`, `interact` or `control`), as sent in
+    /// the device-grant header and bound into the enrollment comparison.
+    pub const fn as_header_value(self) -> &'static str {
         match self {
             Self::Observe => "observe",
             Self::Interact => "interact",

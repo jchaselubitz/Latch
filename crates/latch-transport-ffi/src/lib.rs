@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use latch_transport::link::{
-    LanRecordIo, LinkConfig as CoreLinkConfig, LinkError, LinkPurpose as CoreLinkPurpose,
-    LinkRole as CoreLinkRole, LinkTimings, LogicalStream, RelayStatus as CoreRelayStatus,
-    SecureLink, Service as CoreLinkService, WssControl, WssRecordIo,
+    is_shareable_lan_address, LanRecordIo, LinkConfig as CoreLinkConfig, LinkError,
+    LinkPurpose as CoreLinkPurpose, LinkRole as CoreLinkRole, LinkTimings, LogicalStream,
+    RelayStatus as CoreRelayStatus, SecureLink, Service as CoreLinkService, WssControl,
+    WssRecordIo,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
@@ -400,21 +401,13 @@ fn failure(error: LinkError) -> TransportError {
     }
 }
 
-/// Parses a LAN target, accepting only an IP literal in a range a phone and
-/// Mac can share without routing: IPv4 private (RFC 1918) or link-local, and
-/// IPv6 unique-local (`fc00::/7`) or link-local (`fe80::/10`). Names are
-/// refused so a Bonjour TXT record cannot point the phone at a resolver's
-/// choice, and public addresses are refused so it cannot point it off-LAN.
+/// Parses a LAN target, accepting only an IP literal the shared LAN rule
+/// allows ([`is_shareable_lan_address`]). Names are refused so a Bonjour TXT
+/// record cannot point the phone at a resolver's choice, and public addresses
+/// are refused so it cannot point it off-LAN.
 fn lan_address(host: &str) -> Option<std::net::IpAddr> {
     let address: std::net::IpAddr = host.parse().ok()?;
-    let shared = match address {
-        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
-        std::net::IpAddr::V6(ip) => {
-            let first = ip.segments()[0];
-            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
-    };
-    shared.then_some(address)
+    is_shareable_lan_address(address).then_some(address)
 }
 
 #[cfg(test)]
