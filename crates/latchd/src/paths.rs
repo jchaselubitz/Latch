@@ -17,6 +17,7 @@ use std::os::fd::FromRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Name of the record in a session directory.
@@ -47,13 +48,21 @@ impl KernelRecord {
 
     /// Reads the record from `session_dir`, or `None` when there is none.
     pub fn read(session_dir: &Path) -> io::Result<Option<Self>> {
-        match fs::read(session_dir.join(KERNEL_RECORD)) {
-            Ok(body) => serde_json::from_slice(&body)
-                .map(Some)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+        read_json(session_dir, KERNEL_RECORD)
+    }
+}
+
+/// Reads `session_dir/name` as JSON, or `None` when the file does not exist.
+///
+/// The counterpart of [`write_json`], used for the kernel and exit records.
+/// A body that does not parse is an [`io::ErrorKind::InvalidData`] error.
+pub fn read_json<T: DeserializeOwned>(session_dir: &Path, name: &str) -> io::Result<Option<T>> {
+    match fs::read(session_dir.join(name)) {
+        Ok(body) => serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -112,10 +121,21 @@ pub fn validate_session_id(id: &str) -> io::Result<()> {
 pub fn socket_dir() -> io::Result<PathBuf> {
     // SAFETY: getuid has no preconditions.
     let uid = unsafe { libc::getuid() };
-    let base = std::env::var_os("LATCHD_SOCKET_DIR")
+    socket_dir_at(&socket_base(), uid)
+}
+
+/// Where the per-user socket directory is, without creating or checking it:
+/// `LATCHD_SOCKET_DIR` when set, otherwise `/tmp/latchd-{uid}`.
+///
+/// Only [`socket_dir`] vouches for the directory; a caller that uses this
+/// path must do its own no-follow, ownership and mode checks before trusting
+/// anything found there.
+pub fn socket_base() -> PathBuf {
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    std::env::var_os("LATCHD_SOCKET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/latchd-{uid}")));
-    socket_dir_at(&base, uid)
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/latchd-{uid}")))
 }
 
 /// [`socket_dir`] for an explicit base and owner; the checkable core.
@@ -185,12 +205,21 @@ pub fn socket_path(home: &Path, id: &str) -> io::Result<PathBuf> {
 /// Computes the exact socket name without creating or changing any directory.
 pub fn socket_path_at(base: &Path, home: &Path, id: &str) -> io::Result<PathBuf> {
     validate_session_id(id)?;
+    Ok(base.join(format!("{}{id}.sock", socket_name_prefix(home))))
+}
+
+/// The file-name prefix every socket of the Latch home at `home` starts with:
+/// the 32-bit FNV-1a hash of the home path in hex, then `-`.
+///
+/// A socket name is this prefix, the session id and `.sock`, so the prefix
+/// alone picks out one home's sockets in a shared socket directory.
+pub fn socket_name_prefix(home: &Path) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in home.as_os_str().as_encoded_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    Ok(base.join(format!("{:08x}-{id}.sock", hash as u32)))
+    format!("{:08x}-", hash as u32)
 }
 
 #[cfg(test)]
@@ -209,6 +238,20 @@ mod tests {
         let b = socket_path(Path::new("/tmp/other"), "ses_1").unwrap();
         assert_ne!(a, b);
         assert!(a.as_os_str().len() < 100, "{}", a.display());
+    }
+
+    #[test]
+    fn socket_names_start_with_the_home_prefix() {
+        let home = Path::new("/Users/someone/.latch");
+        let prefix = socket_name_prefix(home);
+        assert_eq!(prefix.len(), 9);
+        assert!(prefix.ends_with('-'));
+        let path = socket_path_at(Path::new("/s"), home, "ses_1").unwrap();
+        assert_eq!(
+            path.file_name().unwrap().to_str().unwrap(),
+            format!("{prefix}ses_1.sock")
+        );
+        assert_ne!(prefix, socket_name_prefix(Path::new("/tmp/other")));
     }
 
     #[test]
