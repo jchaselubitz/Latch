@@ -18,6 +18,8 @@
 //! cargo build -p latchd && cargo test -p latch --test attention_cross_surface
 //! ```
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -29,66 +31,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jsonschema::{Registry, Validator};
+use common::{assert_valid, daemon_binary, repo_root};
 use serde_json::{json, Value};
-
-const ATTENTION: &str = "https://latch.cooperativ.dev/schemas/attention/v1";
 const PROTOCOL: &str = "2025-11-25";
 const SESSION_NAME: &str = "secret-session-name";
 const PROJECT_DIR: &str = "secret-project-dir";
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
-}
-
-fn daemon_binary() -> PathBuf {
-    let path = std::env::var_os("LATCH_E2E_LATCHD_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_BIN_EXE_latch"))
-                .parent()
-                .unwrap()
-                .join("latchd")
-        });
-    fs::canonicalize(&path).unwrap_or_else(|error| {
-        panic!(
-            "latchd {} unavailable: {error}; run `cargo build -p latchd`",
-            path.display()
-        )
-    })
-}
-
-fn wait_until(mut predicate: impl FnMut() -> bool, message: &str, within: Duration) {
-    let deadline = Instant::now() + within;
-    while !predicate() {
-        assert!(Instant::now() < deadline, "{message}");
-        thread::sleep(Duration::from_millis(50));
-    }
-}
-
-fn assert_valid(schema: &str, value: &Value) {
-    let mut registry = Registry::new();
-    for directory in ["schemas/attention/v1", "schemas/remote-access/v2"] {
-        for entry in fs::read_dir(repo_root().join(directory)).unwrap() {
-            let schema: Value =
-                serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap();
-            let id = schema["$id"].as_str().unwrap().to_owned();
-            registry = registry.add(id, schema).unwrap();
-        }
-    }
-    let registry = registry.prepare().unwrap();
-    let validator: Validator = jsonschema::options()
-        .with_registry(&registry)
-        .build(&json!({ "$ref": format!("{ATTENTION}/{schema}.schema.json") }))
-        .unwrap();
-    let errors: Vec<_> = validator
-        .iter_errors(value)
-        .map(|error| format!("{}: {error}", error.instance_path()))
-        .collect();
-    assert!(errors.is_empty(), "{schema}: {errors:?}\n{value}");
+fn wait_until(predicate: impl FnMut() -> bool, message: &str, within: Duration) {
+    common::wait_until_every(Duration::from_millis(50), predicate, message, within);
 }
 
 fn assert_ok(output: &Output) {

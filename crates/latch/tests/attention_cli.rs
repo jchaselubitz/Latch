@@ -9,6 +9,8 @@
 //! cargo build -p latchd && cargo test -p latch --test attention_cli -- --test-threads=1
 //! ```
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -16,83 +18,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
-use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jsonschema::{Registry, Validator};
+use common::{assert_valid, daemon_binary, repo_root, serial, wait_until};
 use latch::attention::contract::{AttentionCategory, AttentionKind, AttentionSource};
 use latch::attention::{Engine, EngineConfig, SystemClock, WatchdogMode};
 use latch::session::paths::LatchHome;
 use latch::watchdog::{ClearReason, Evidence, WatchChange, WatchEvent};
 use serde_json::{json, Value};
-
-const ATTENTION: &str = "https://latch.cooperativ.dev/schemas/attention/v1";
-static SERIAL: Mutex<()> = Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
-}
-
-fn daemon_binary() -> PathBuf {
-    let path = std::env::var_os("LATCH_E2E_LATCHD_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_BIN_EXE_latch"))
-                .parent()
-                .unwrap()
-                .join("latchd")
-        });
-    fs::canonicalize(&path).unwrap_or_else(|error| {
-        panic!(
-            "latchd {} unavailable: {error}; run `cargo build -p latchd`",
-            path.display()
-        )
-    })
-}
-
-fn wait_until(mut predicate: impl FnMut() -> bool, message: &str, within: Duration) {
-    let deadline = Instant::now() + within;
-    while !predicate() {
-        assert!(Instant::now() < deadline, "{message}");
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
-fn validator(schema: &str) -> Validator {
-    let mut registry = Registry::new();
-    for directory in ["schemas/attention/v1", "schemas/remote-access/v2"] {
-        for entry in fs::read_dir(repo_root().join(directory)).unwrap() {
-            let schema: Value =
-                serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap();
-            let id = schema["$id"].as_str().unwrap().to_owned();
-            registry = registry.add(id, schema).unwrap();
-        }
-    }
-    let registry = registry.prepare().unwrap();
-    jsonschema::options()
-        .with_registry(&registry)
-        .build(&json!({ "$ref": format!("{ATTENTION}/{schema}.schema.json") }))
-        .unwrap()
-}
-
-fn assert_valid(schema: &str, value: &Value) {
-    let errors: Vec<_> = validator(schema)
-        .iter_errors(value)
-        .map(|error| format!("{}: {error}", error.instance_path()))
-        .collect();
-    assert!(errors.is_empty(), "{schema}: {errors:?}\n{value}");
-}
-
 struct Harness {
     temp: tempfile::TempDir,
     home: PathBuf,

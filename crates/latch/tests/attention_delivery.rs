@@ -15,6 +15,8 @@
 //! machine. Backoff and rate run on a fake clock; every store lives in a
 //! temporary directory.
 
+mod common;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
@@ -25,7 +27,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use jsonschema::{Registry, Validator};
+use common::attention_validator;
+use jsonschema::Validator;
 use latch::attention::contract::{
     AttentionCategory, AttentionDeliveryFailure, AttentionDestinationKind,
     AttentionDestinationState, AttentionEventType, AttentionEventsResponse, AttentionKind,
@@ -289,35 +292,8 @@ impl Receiver {
 
 // ----- contract ---------------------------------------------------------------
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn validator(name: &str) -> Validator {
-    let mut registry = Registry::new();
-    for directory in ["schemas/attention/v1", "schemas/remote-access/v2"] {
-        for entry in fs::read_dir(root().join(directory)).unwrap() {
-            let schema: Value =
-                serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap();
-            let id = schema["$id"].as_str().unwrap().to_owned();
-            registry = registry.add(id, schema).unwrap();
-        }
-    }
-    let registry = registry.prepare().unwrap();
-    let id =
-        format!("https://latch.cooperativ.dev/schemas/attention/v1/attention-{name}.schema.json");
-    jsonschema::options()
-        .with_registry(&registry)
-        .build(&json!({ "$ref": id }))
-        .unwrap()
-}
-
 fn assert_valid(validator: &Validator, value: &Value) {
-    let errors: Vec<String> = validator
-        .iter_errors(value)
-        .map(|e| e.to_string())
-        .collect();
-    assert!(errors.is_empty(), "{errors:#?}\n{value:#}");
+    common::assert_matches(validator, value, "webhook body");
 }
 
 /// Content that must never leave the host in a webhook.
@@ -336,8 +312,8 @@ const FORBIDDEN: &[&str] = &[
 /// Every body is a contract document with nothing else in it, and no
 /// request carries the secret or captured content.
 fn scan(server: &Server, secret: &str) {
-    let event = validator("event");
-    let snapshot = validator("snapshot");
+    let event = attention_validator("event");
+    let snapshot = attention_validator("snapshot");
     for request in server.received() {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert!(request.body.len() <= 16 * 1024);
@@ -1322,7 +1298,7 @@ async fn a_local_stream_reads_its_filtered_events_from_its_own_cursor() {
     let page = harness.service.stream_read(&id, None, None).unwrap();
     assert_eq!(page.test.as_ref().unwrap().synthetic, Some(true));
     assert_valid(
-        &validator("event"),
+        &attention_validator("event"),
         &serde_json::to_value(page.test.unwrap()).unwrap(),
     );
     assert!(harness
@@ -1435,7 +1411,7 @@ async fn the_cli_adds_tests_shows_and_revokes_a_webhook() {
     .await;
     assert_eq!(code, 0, "{created}");
     assert_eq!(created["schema"], "latch.attention.destination-created/1");
-    assert_valid(&validator("destination"), &created["destination"]);
+    assert_valid(&attention_validator("destination"), &created["destination"]);
     assert_eq!(
         created["destination"]["filters"]["urgencies"],
         json!(["action_required", "advisory"])
@@ -1457,7 +1433,7 @@ async fn the_cli_adds_tests_shows_and_revokes_a_webhook() {
     let (code, shown) = run(args(&["destinations", "show", &id])).await;
     assert_eq!(code, 0, "{shown}");
     assert_eq!(shown["schema"], "latch.attention.destination/1");
-    assert_valid(&validator("destination"), &shown["destination"]);
+    assert_valid(&attention_validator("destination"), &shown["destination"]);
     assert!(
         !shown.to_string().contains(&key),
         "the secret is never shown again"
@@ -1475,7 +1451,7 @@ async fn the_cli_adds_tests_shows_and_revokes_a_webhook() {
     assert_eq!(requests.len(), 1);
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(body["synthetic"], true);
-    assert_valid(&validator("event"), &body);
+    assert_valid(&attention_validator("event"), &body);
     let now_s = SystemClock.now_ms() / 1000;
     assert_eq!(
         Receiver::default().accept(&requests[0], &secret, now_s),
