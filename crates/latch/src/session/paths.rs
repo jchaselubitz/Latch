@@ -185,6 +185,17 @@ impl LatchHome {
         ids.sort();
         Ok(ids)
     }
+
+    /// [`LatchHome::session_ids`], with a missing sessions directory (a fresh
+    /// install) read as no sessions.
+    pub fn session_ids_or_empty(&self) -> Result<Vec<SessionId>, PathsError> {
+        match self.session_ids() {
+            Err(PathsError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Vec::new())
+            }
+            result => result,
+        }
+    }
 }
 
 /// Files belonging to one session.

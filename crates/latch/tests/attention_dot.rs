@@ -17,6 +17,8 @@
 //! machine: callbacks are loopback, reached only because the test service
 //! is built with `allow_local_mcp_callbacks_for_testing`.
 
+mod common;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
@@ -27,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use jsonschema::{Registry, Validator};
+use common::attention_validator;
 use latch::attention::contract::{
     AttentionCategory, AttentionDestinationKind, AttentionDestinationState, AttentionEventType,
     AttentionKind, AttentionSource, AttentionUrgency,
@@ -281,35 +283,12 @@ impl Receiver {
 
 // ----- contract ----------------------------------------------------------------
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn validator(name: &str) -> Validator {
-    let mut registry = Registry::new();
-    for directory in ["schemas/attention/v1", "schemas/remote-access/v2"] {
-        for entry in fs::read_dir(root().join(directory)).unwrap() {
-            let schema: Value =
-                serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap();
-            let id = schema["$id"].as_str().unwrap().to_owned();
-            registry = registry.add(id, schema).unwrap();
-        }
-    }
-    let registry = registry.prepare().unwrap();
-    let id =
-        format!("https://latch.cooperativ.dev/schemas/attention/v1/attention-{name}.schema.json");
-    jsonschema::options()
-        .with_registry(&registry)
-        .build(&json!({ "$ref": id }))
-        .unwrap()
-}
-
 /// Every delivery is an MCP Events envelope around a contract document and
 /// nothing else, its `webhook-id` is the event id, and nothing carries the
 /// secret or captured content.
 fn scan(assistant: &Assistant, secret: &str) {
-    let event = validator("event");
-    let snapshot = validator("snapshot");
+    let event = attention_validator("event");
+    let snapshot = attention_validator("snapshot");
     let key = secret.strip_prefix("whsec_").unwrap();
     for request in assistant.received() {
         let text = String::from_utf8_lossy(&request.body).to_string();

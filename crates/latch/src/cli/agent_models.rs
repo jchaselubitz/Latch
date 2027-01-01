@@ -269,14 +269,8 @@ fn reasoning_options(entries: &Value, key: &str) -> Vec<String> {
 /// One line of display text: control characters dropped, whitespace folded,
 /// and bounded in characters rather than bytes.
 fn display_text(value: &str, max_chars: usize) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(max_chars)
-        .collect()
+    let folded = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::util::display_text(&folded, max_chars)
 }
 
 fn read_json(path: &Path) -> Option<Value> {

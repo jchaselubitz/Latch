@@ -541,20 +541,10 @@ fn resume_operation(home: &LatchHome, meta: &meta::SessionMeta) -> anyhow::Resul
     Ok(None)
 }
 
-fn lock_observation(path: &Path) -> anyhow::Result<File> {
-    let lock = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .mode(FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path.with_extension("lock"))?;
+fn lock_observation(path: &Path) -> anyhow::Result<crate::session::lifecycle::ExclusiveLock> {
     // Observer callbacks can overlap. This lock is independent of creation.
-    anyhow::ensure!(
-        crate::session::lifecycle::lock_blocking(&lock, libc::LOCK_EX).is_ok(),
-        "cannot lock chat observation"
-    );
-    Ok(lock)
+    crate::session::lifecycle::ExclusiveLock::acquire(&path.with_extension("lock"))
+        .context("cannot lock chat observation")
 }
 
 fn observation(home: &LatchHome, session_id: &str) -> anyhow::Result<Option<Observation>> {
@@ -726,33 +716,14 @@ fn qualified_program(agent: SessionAgent) -> Result<PathBuf, &'static str> {
         version_policy(agent).ok_or("Codex resume has not been verified by Latch.")?;
     let program =
         resolve_agent_program(agent).ok_or("The harness executable is unavailable on the host.")?;
-    let mut child = Command::new(&program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|_| UNKNOWN_VERSION)?;
-    let deadline = Instant::now() + AGENT_LOOKUP_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(UNKNOWN_VERSION);
-            }
-        }
-    }
-    let mut output = String::new();
-    child
-        .stdout
-        .take()
-        .ok_or(UNKNOWN_VERSION)?
-        .take(128)
-        .read_to_string(&mut output)
-        .map_err(|_| UNKNOWN_VERSION)?;
+    let output = run_bounded(
+        Command::new(&program).arg("--version"),
+        AGENT_LOOKUP_TIMEOUT,
+        128,
+    )
+    .filter(|(status, _)| status.success())
+    .and_then(|(_, output)| String::from_utf8(output).ok())
+    .ok_or(UNKNOWN_VERSION)?;
     let mut parts = output.split_whitespace();
     let version = match agent {
         SessionAgent::Claude => parts.next(),
@@ -1023,7 +994,7 @@ pub(crate) fn resume(
             },
         },
     );
-    manifest.launch.agent = Some(hosted_agent_kind(chat.agent));
+    manifest.launch.agent = Some(chat.agent.kind());
     manifest.launch.login_shell = Some(LoginShell {
         path: login_shell_path(),
         prelude: None,

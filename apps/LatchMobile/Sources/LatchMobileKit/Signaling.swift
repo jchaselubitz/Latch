@@ -28,46 +28,19 @@ extension HTTPControlPlaneClient {
         peerDeviceId: String,
         accessToken: String
     ) async throws -> RelayAdmission {
-        try await sendRemoteLink(
-            path: "/v1/relay-admissions",
-            method: "POST",
-            json: ["peerDeviceId": peerDeviceId],
-            accessToken: accessToken
-        )
+        try await transport.relayAdmission(peerDeviceId: peerDeviceId, token: accessToken)
+            .mapError(ControlPlaneError.init).get()
     }
 
     public func remoteLinks(accessToken: String) async throws -> [RemoteLinkDirectoryEntry] {
-        struct Response: Decodable { let links: [RemoteLinkDirectoryEntry] }
-        let response: Response = try await request(
-            path: "/v1/remote-links",
-            method: "GET",
-            body: nil,
-            accessToken: accessToken
-        )
-        return response.links
+        try await transport.remoteLinks(token: accessToken).mapError(ControlPlaneError.init).get()
     }
 
     public func renewRelayLease(
         leaseId: String,
         accessToken: String
     ) async throws -> RelayLeaseExtension {
-        try await sendRemoteLink(
-            path: "/v1/relay-leases/\(ControlPlaneTransport.escape(leaseId))/renew",
-            method: "POST",
-            json: [:],
-            accessToken: accessToken
-        )
-    }
-
-    private func sendRemoteLink<T: Decodable & Sendable>(
-        path: String,
-        method: String,
-        json: [String: Any],
-        accessToken: String
-    ) async throws -> T {
-        let result: Result<T, ControlPlaneFailure> = await transport.send(
-            path: path, method: method, token: accessToken, json: json
-        )
-        return try result.mapError(ControlPlaneError.init).get()
+        try await transport.renewRelayLease(leaseId: leaseId, token: accessToken)
+            .mapError(ControlPlaneError.init).get()
     }
 }

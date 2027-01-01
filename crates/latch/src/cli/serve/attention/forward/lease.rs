@@ -32,14 +32,13 @@
 //! and the control plane answers a repeated event id with `duplicate`
 //! without pushing again.
 
-use std::fs::{self, File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, File};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::paths::{LatchHome, FILE_MODE};
+use crate::session::paths::LatchHome;
 
 /// A lease not renewed for this long is free. Longer than any single
 /// control-plane request either forwarder makes, so a slow send never loses
@@ -138,13 +137,7 @@ fn open_lock(home: &LatchHome) -> std::io::Result<File> {
         return Err(std::io::ErrorKind::NotFound.into());
     }
     crate::fsio::ensure_private_dir(&dir(home))?;
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(FILE_MODE)
-        .open(lock_path(home))
+    crate::session::lifecycle::open_lock_file(&lock_path(home))
 }
 
 fn try_lock(file: &File) -> bool {

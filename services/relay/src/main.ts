@@ -1,24 +1,24 @@
+import { pem, required } from '../../env.ts';
+import {
+  RELAY_REDEMPTIONS_PATH,
+  type RelayLease,
+  type RelayRedemptionRequest,
+} from '../../relay-private-contract.ts';
 import { createRelayServer } from './server.ts';
 
-function required(name: string): string {
-  const value = process.env[name]?.trim();
-  if (!value) throw new Error(`${name} is required`);
-  return value;
-}
-
-const issuer = required('ADMISSION_ISSUER');
-const controlPlane = required('CONTROL_PLANE_URL').replace(/\/$/, '');
-const serviceToken = required('RELAY_SERVICE_TOKEN');
-const invalidationSecret = required('RELAY_INVALIDATION_SECRET');
-const kid = required('ADMISSION_KEY_ID');
-const publicKey = required('ADMISSION_PUBLIC_KEY_PEM').replace(/\\n/g, '\n');
+const issuer = required(process.env, 'ADMISSION_ISSUER');
+const controlPlane = required(process.env, 'CONTROL_PLANE_URL').replace(/\/$/, '');
+const serviceToken = required(process.env, 'RELAY_SERVICE_TOKEN');
+const invalidationSecret = required(process.env, 'RELAY_INVALIDATION_SECRET');
+const kid = required(process.env, 'ADMISSION_KEY_ID');
+const publicKey = pem(required(process.env, 'ADMISSION_PUBLIC_KEY_PEM'));
 const port = Number(process.env.PORT ?? '8080');
 
 // Key rotation keeps one previous verification key for the bounded overlap
 // during which admissions signed before the rotation are still unexpired.
 // Both values must be set together; drop them again once the overlap ends.
 const previousKid = process.env.ADMISSION_PREVIOUS_KEY_ID?.trim();
-const previousPublicKey = process.env.ADMISSION_PREVIOUS_PUBLIC_KEY_PEM?.replace(/\\n/g, '\n').trim();
+const previousPublicKey = pem(process.env.ADMISSION_PREVIOUS_PUBLIC_KEY_PEM);
 if (Boolean(previousKid) !== Boolean(previousPublicKey)) {
   throw new Error('ADMISSION_PREVIOUS_KEY_ID and ADMISSION_PREVIOUS_PUBLIC_KEY_PEM must be set together');
 }
@@ -33,14 +33,14 @@ const relay = createRelayServer({
   publicKeys,
   invalidationSecret,
   redeem: async (claim, attemptId, signal) => {
-    const response = await fetch(`${controlPlane}/private/v1/relay/redemptions`, {
+    const response = await fetch(`${controlPlane}${RELAY_REDEMPTIONS_PATH}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${serviceToken}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ ticketId: claim.jti, attemptId }),
+      body: JSON.stringify({ ticketId: claim.jti, attemptId } satisfies RelayRedemptionRequest),
       signal,
     });
     if (!response.ok) throw new Error('ticket redemption refused');
-    return await response.json() as { leaseId: string; expiresAt: number };
+    return await response.json() as RelayLease;
   },
   ...(process.env.TLS_CERT_PATH && process.env.TLS_KEY_PATH
     ? { tls: { certPath: process.env.TLS_CERT_PATH, keyPath: process.env.TLS_KEY_PATH } }

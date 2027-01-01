@@ -25,13 +25,16 @@ pub(crate) fn qualified_version(version: &str) -> bool {
             .any(|line| line.trim() == version)
 }
 
-/// What `program --version` prints, if it runs.
+/// What `program --version` prints, if it runs and answers in time.
 pub(crate) fn codex_version(program: &str) -> Option<String> {
-    let output = Command::new(program).arg("--version").output().ok()?;
-    output
-        .status
+    let (status, output) = crate::util::run_bounded(
+        Command::new(program).arg("--version"),
+        crate::observer::CLAUDE_VERSION_TIMEOUT,
+        64 * 1024,
+    )?;
+    status
         .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .then(|| String::from_utf8_lossy(&output).trim().to_owned())
 }
 
 pub(super) struct Proxy {
@@ -152,9 +155,7 @@ pub(crate) fn submit(
     }
     stream.set_write_timeout(Some(remaining))?;
     stream.set_read_timeout(Some(remaining))?;
-    let mut frame = (body.len() as u32).to_be_bytes().to_vec();
-    frame.extend(body);
-    stream.write_all(&frame)?;
+    latchd::protocol::write_frame_bytes(&mut stream, &body)?;
     let mut reply = [0];
     stream.read_exact(&mut reply)?;
     match reply[0] {

@@ -122,7 +122,7 @@ pub fn prepare_claude_launch(
 /// The version of the Claude this launch starts, or `None` when it cannot be
 /// told or does not answer in time.
 fn claude_version(launch: &crate::session::manifest::LaunchSpec) -> Option<(u32, u32, u32)> {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     let program = launch.argv.first()?;
     let mut command = match &launch.login_shell {
         // The shell's own PATH decides what a bare name means, so the shell is
@@ -137,41 +137,17 @@ fn claude_version(launch: &crate::session::manifest::LaunchSpec) -> Option<(u32,
     if !launch.inherit_env {
         command.env_clear();
     }
-    let mut child = command
+    command
         .arg("--version")
         .envs(&launch.env)
-        .current_dir(&launch.cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = std::time::Instant::now() + CLAUDE_VERSION_TIMEOUT;
-    // A short answer, so the pipe does not fill while the child is waited for;
-    // a login shell noisy enough to fill it runs into the deadline.
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
+        .current_dir(&launch.cwd);
+    // A login shell noisy enough to pass the cap loses the answer.
+    let (status, output) =
+        crate::util::run_bounded(&mut command, CLAUDE_VERSION_TIMEOUT, 64 * 1024)?;
     if !status.success() {
         return None;
     }
-    let mut output = String::new();
-    child
-        .stdout
-        .take()?
-        .take(64 * 1024)
-        .read_to_string(&mut output)
-        .ok()?;
+    let output = String::from_utf8(output).ok()?;
     // Last, after anything a login shell's startup files print.
     parse_claude_version(output.lines().rev().find(|line| !line.trim().is_empty())?)
 }
@@ -270,26 +246,22 @@ pub fn queue_claude_bridge_command(
     mut payload: serde_json::Map<String, Value>,
 ) -> anyhow::Result<PathBuf> {
     let inbox = paths.conversation_bridge_inbox();
-    fs::create_dir_all(&inbox)?;
-    fs::set_permissions(&inbox, fs::Permissions::from_mode(DIR_MODE))?;
+    crate::fsio::ensure_private_dir(&inbox)?;
     payload.insert("id".to_owned(), Value::from(id));
     payload.insert("kind".to_owned(), Value::from(kind));
     let nanos = crate::util::unix_nanos();
     let name = format!("{nanos:032}-{}", std::process::id());
     let path = inbox.join(format!("{name}.json"));
     // The module may take the command the instant it carries its final name,
-    // so everything, its mode included, is settled before the rename.
-    let staged = inbox.join(format!(".{name}.staged"));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(FILE_MODE)
-        .open(&staged)
-        .with_context(|| format!("cannot write {}", staged.display()))?;
-    file.write_all(&serde_json::to_vec(&Value::Object(payload))?)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&staged, &path)?;
+    // so everything, its mode included, is settled before the rename. The
+    // staged name ends in `.tmp`, which the module never takes.
+    let bytes = serde_json::to_vec(&Value::Object(payload))?;
+    let staged = crate::fsio::write_private_temp(&path, &bytes, FILE_MODE)
+        .with_context(|| format!("cannot stage {}", path.display()))?;
+    if let Err(error) = fs::rename(&staged, &path) {
+        let _ = fs::remove_file(&staged);
+        return Err(error.into());
+    }
     Ok(path)
 }
 

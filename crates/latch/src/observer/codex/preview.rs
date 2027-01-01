@@ -233,10 +233,7 @@ fn successful(item: &Value) -> bool {
 }
 
 fn redact_output(input: &str) -> (String, bool) {
-    let mut end = input.len().min(MAX_OUTPUT_BYTES);
-    while !input.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = crate::util::floor_char_boundary(input, MAX_OUTPUT_BYTES);
     let truncated = end < input.len();
     let prefix = &input[..end];
     // Never return the leading fragment of a cut path or credential.
@@ -277,10 +274,7 @@ fn redact_output(input: &str) -> (String, bool) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let mut cap = text.len().min(MAX_OUTPUT_BYTES);
-    while !text.is_char_boundary(cap) {
-        cap -= 1;
-    }
+    let cap = crate::util::floor_char_boundary(&text, MAX_OUTPUT_BYTES);
     (text[..cap].to_owned(), truncated || cap != text.len())
 }
 

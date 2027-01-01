@@ -8,6 +8,8 @@
  * boundary documented in docs/REMOTE_ACCESS_THREAT_MODEL.md.
  */
 
+import type { AdmissionPurpose, AdmissionRole } from '../../admission-contract.ts';
+
 /** A device that hosts sessions (a Mac) or consumes them (a phone/web client). */
 export type DeviceRole = 'host' | 'client';
 
@@ -102,8 +104,8 @@ export interface RemoteAdmission {
   readonly linkId: string | null;
   readonly enrollmentId: string | null;
   readonly roomId: string;
-  readonly role: 'host' | 'controller';
-  readonly purpose: 'enrollment' | 'session';
+  readonly role: AdmissionRole;
+  readonly purpose: AdmissionPurpose;
   readonly generation: number;
   readonly expiresAt: number;
   readonly attemptId: string | null;

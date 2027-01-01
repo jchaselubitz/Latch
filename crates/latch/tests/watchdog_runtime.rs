@@ -12,6 +12,8 @@
 //! cargo build -p latchd && cargo test -p latch --test watchdog_runtime -- --test-threads=1
 //! ```
 
+mod common;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::{daemon_binary, repo_root, serial};
 use latch::attention::contract::{
     AttentionCategory, AttentionCoverage, AttentionCoverageReason, AttentionKind,
     AttentionObservation, AttentionSource,
@@ -34,33 +37,6 @@ use tokio::sync::broadcast::{self, error::TryRecvError};
 
 const TRUST_RULE: &str = "claude.workspace_trust";
 const TRUST_TEXT: &str = "Yes, I trust this folder";
-
-/// The suite measures latency and holds real PTYs: one case at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repository root")
-}
-
-fn daemon_binary() -> PathBuf {
-    let path = std::env::var_os("LATCH_E2E_LATCHD_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_BIN_EXE_latch"))
-                .parent()
-                .expect("latch test binary has a parent")
-                .join("latchd")
-        });
-    fs::canonicalize(&path).unwrap_or_else(|error| {
-        panic!(
-            "latchd binary {} is unavailable: {error}; run `cargo build -p latchd` or set LATCH_E2E_LATCHD_BIN",
-            path.display()
-        )
-    })
-}
 
 fn trust_fixture() -> PathBuf {
     repo_root().join("fixtures/vt/claude-code-trust-prompt/input.bin")
@@ -330,18 +306,8 @@ fn assert_success(output: &Output) {
     );
 }
 
-fn wait_until(mut predicate: impl FnMut() -> bool, message: &str, within: Duration) {
-    let deadline = Instant::now() + within;
-    while !predicate() {
-        assert!(Instant::now() < deadline, "{message}");
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn wait_until(predicate: impl FnMut() -> bool, message: &str, within: Duration) {
+    common::wait_until_every(Duration::from_millis(5), predicate, message, within);
 }
 
 /// The central claim: a session started with no viewer, showing a blocking

@@ -48,7 +48,8 @@ final class RemoteEnrollmentTests: XCTestCase {
             "hostPublicKey": hostKey,
             "admissionCode": admissionCode ?? "\(id).\(String(repeating: "3", count: 64))",
             "enrollmentSecret": secret ?? String(repeating: "4", count: 64),
-            "expiresAt": now.addingTimeInterval(expiresIn).timeIntervalSince1970,
+            // The Mac writes whole seconds (`PairingDocument.expiresAt` is a UInt64).
+            "expiresAt": UInt64(now.addingTimeInterval(expiresIn).timeIntervalSince1970),
             "macName": "Studio Mac",
         ]
         return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
@@ -65,6 +66,28 @@ final class RemoteEnrollmentTests: XCTestCase {
         let old = #"{"formatVersion":1,"pairingId":"0123456789abcdef0123456789abcdef"}"#
         XCTAssertThrowsError(try PairingPayload.parse(old, now: now)) {
             XCTAssertEqual($0 as? PairingPayloadError, .notPairingMaterial)
+        }
+    }
+
+    func testParsesTheSharedPairingDocumentFixture() throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // LatchMobileKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // LatchMobile
+            .deletingLastPathComponent() // apps
+            .deletingLastPathComponent()
+            .appendingPathComponent("fixtures/remote-link/v1/pairing-document.json")
+        let text = String(decoding: try Data(contentsOf: fixture), as: UTF8.self)
+        let payload = try PairingPayload.parse(text, now: Date(timeIntervalSince1970: 1_788_768_060))
+        XCTAssertEqual(payload.enrollmentId, "enr_00000000000000000000000000000001")
+        XCTAssertEqual(payload.controlPlane.absoluteString, "https://control.example")
+        XCTAssertEqual(payload.macName, "Studio Mac")
+        XCTAssertEqual(payload.remainingLifetime(now: Date(timeIntervalSince1970: 1_788_768_060)), 240, accuracy: 1)
+    }
+
+    func testAControlPlaneOnThisMachineMayUsePlainHTTP() throws {
+        for address in ["http://127.0.0.1:8080", "http://127.0.0.2", "http://LOCALHOST:3000"] {
+            XCTAssertEqual(try PairingPayload.parse(code(controlPlane: address), now: now).controlPlane.absoluteString, address)
         }
     }
 

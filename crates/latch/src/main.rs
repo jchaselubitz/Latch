@@ -10,7 +10,7 @@
 //!
 //! Behaviour behind each arm lives in [`latch::cli`].
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -986,7 +986,7 @@ fn run_command(command: Option<Command>) -> Result<()> {
             let home = LatchHome::from_env()?;
             let request_id = match request_id {
                 Some(id) => id,
-                None => new_operation_id()?,
+                None => create::new_operation_id()?,
             };
             let outcome = create::resume_saved_chat(&home, &chat_id, &request_id)
                 .with_context(|| format!("resume operation {request_id}"))?;
@@ -1656,22 +1656,6 @@ fn refuse_nested_create() -> Result<()> {
              run `latch attach` or exit the enclosing session first"
         ),
     }
-}
-
-fn new_operation_id() -> Result<String> {
-    let mut bytes = [0; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let mut id = String::with_capacity(36);
-    for (index, byte) in bytes.iter().enumerate() {
-        use std::fmt::Write;
-        if matches!(index, 4 | 6 | 8 | 10) {
-            id.push('-');
-        }
-        write!(id, "{byte:02x}")?;
-    }
-    Ok(id)
 }
 
 fn attach_created_session(session: &str) -> Result<()> {

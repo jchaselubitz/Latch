@@ -12,78 +12,25 @@
 //! for itself. The HTTP case runs `latch serve` and a scripted fake agent
 //! that paints the recorded workspace-trust prompt.
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc;
-use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use jsonschema::{Registry, Validator};
+use common::{assert_valid, daemon_binary, repo_root, serial, wait_until};
 use latch::attention::contract::{AttentionCategory, AttentionKind, AttentionSource};
 use latch::attention::{Engine, EngineConfig, SystemClock, WatchdogMode};
 use latch::session::paths::LatchHome;
 use latch::watchdog::{ClearReason, Evidence, WatchChange, WatchEvent};
 use serde_json::{json, Value};
-
-const ATTENTION: &str = "https://latch.cooperativ.dev/schemas/attention/v1";
 const PROTOCOL: &str = "2025-11-25";
-static SERIAL: Mutex<()> = Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
-}
-
-fn wait_until(mut predicate: impl FnMut() -> bool, message: &str, within: Duration) {
-    let deadline = Instant::now() + within;
-    while !predicate() {
-        assert!(Instant::now() < deadline, "{message}");
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
-/// Validates `value` against `schema` (`attention-list`, or a `$defs`
-/// pointer such as `attention-incident.schema.json#/$defs/AttentionCoverage`).
-fn assert_valid(schema: &str, value: &Value) {
-    let mut registry = Registry::new();
-    for directory in ["schemas/attention/v1", "schemas/remote-access/v2"] {
-        for entry in fs::read_dir(repo_root().join(directory)).unwrap() {
-            let schema: Value =
-                serde_json::from_slice(&fs::read(entry.unwrap().path()).unwrap()).unwrap();
-            let id = schema["$id"].as_str().unwrap().to_owned();
-            registry = registry.add(id, schema).unwrap();
-        }
-    }
-    let registry = registry.prepare().unwrap();
-    let target = if schema.contains('#') {
-        format!("{ATTENTION}/{schema}")
-    } else {
-        format!("{ATTENTION}/{schema}.schema.json")
-    };
-    let validator: Validator = jsonschema::options()
-        .with_registry(&registry)
-        .build(&json!({ "$ref": target }))
-        .unwrap();
-    let errors: Vec<_> = validator
-        .iter_errors(value)
-        .map(|error| format!("{}: {error}", error.instance_path()))
-        .collect();
-    assert!(errors.is_empty(), "{schema}: {errors:?}\n{value}");
-}
-
 /// A row of `list_sessions` holds contract values and nothing else.
 fn assert_session_row(row: &Value) {
     let keys: Vec<_> = row.as_object().unwrap().keys().cloned().collect();
@@ -144,23 +91,6 @@ impl Harness {
             home,
             children: Vec::new(),
         }
-    }
-
-    fn daemon() -> PathBuf {
-        let path = std::env::var_os("LATCH_E2E_LATCHD_BIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_BIN_EXE_latch"))
-                    .parent()
-                    .unwrap()
-                    .join("latchd")
-            });
-        fs::canonicalize(&path).unwrap_or_else(|error| {
-            panic!(
-                "latchd {} unavailable: {error}; run `cargo build -p latchd`",
-                path.display()
-            )
-        })
     }
 
     fn command(&self) -> Command {
@@ -334,7 +264,7 @@ impl Harness {
         });
         let mut child = self
             .command()
-            .env("LATCH_LATCHD_BIN", Self::daemon())
+            .env("LATCH_LATCHD_BIN", daemon_binary())
             .args(["create", "--manifest-file", "-", "--json"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -357,7 +287,7 @@ impl Harness {
             let id = entry.file_name().into_string().unwrap();
             let _ = self
                 .command()
-                .env("LATCH_LATCHD_BIN", Self::daemon())
+                .env("LATCH_LATCHD_BIN", daemon_binary())
                 .args(["stop", &id, "--force"])
                 .output();
         }
@@ -768,7 +698,7 @@ fn the_owner_serves_mcp_on_loopback_http_with_a_token_and_a_metadata_only_client
     let ready = harness.temp.path().join("serve.ready.json");
     let child = harness
         .command()
-        .env("LATCH_LATCHD_BIN", Harness::daemon())
+        .env("LATCH_LATCHD_BIN", daemon_binary())
         .args(["serve", "--bind", "127.0.0.1:0", "--token-file"])
         .arg(harness.temp.path().join("serve.token"))
         .arg("--ready-file")

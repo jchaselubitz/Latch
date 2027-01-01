@@ -19,46 +19,27 @@
 //!     cargo test -p latch --test latchd_kernel_e2e -- --test-threads=1
 //! ```
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::{mpsc, Mutex};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::{daemon_binary, serial};
 use serde_json::{json, Value};
 
 const EXIT_STOLEN: i32 = 75;
 const EXIT_SESSION_EXITED: i32 = 77;
 const WS_CLOSE_STOLEN: u16 = 4409;
 
-static KERNEL_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-fn daemon_binary() -> PathBuf {
-    let path = if let Some(path) = std::env::var_os("LATCH_E2E_LATCHD_BIN") {
-        PathBuf::from(path)
-    } else {
-        let latch = PathBuf::from(env!("CARGO_BIN_EXE_latch"));
-        latch
-            .parent()
-            .expect("latch test binary has no parent")
-            .join("latchd")
-    };
-    fs::canonicalize(&path).unwrap_or_else(|error| {
-        panic!(
-            "latchd parity binary {} is unavailable: {error}; run `cargo build -p latchd` or set LATCH_E2E_LATCHD_BIN",
-            path.display()
-        )
-    })
-}
-
 fn with_kernel(name: &str, body: impl FnOnce(&Harness)) {
-    let _serial = KERNEL_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _serial = serial();
     let daemon = daemon_binary();
     eprintln!("latchd parity case: {name}");
     let harness = Harness::new(daemon);
@@ -365,12 +346,8 @@ fn assert_success(output: &Output) {
     );
 }
 
-fn wait_until(mut predicate: impl FnMut() -> bool, message: &str, within: Duration) {
-    let deadline = Instant::now() + within;
-    while !predicate() {
-        assert!(Instant::now() < deadline, "{message}");
-        thread::sleep(Duration::from_millis(20));
-    }
+fn wait_until(predicate: impl FnMut() -> bool, message: &str, within: Duration) {
+    common::wait_until_every(Duration::from_millis(20), predicate, message, within);
 }
 
 struct Gateway {

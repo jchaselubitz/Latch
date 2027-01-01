@@ -59,7 +59,7 @@ pub(crate) fn list_with_directory(
         .collect::<HashMap<_, _>>();
     let now = SystemTime::now();
     let mut sessions = Vec::new();
-    for id in session_ids_or_empty(&options.home)? {
+    for id in options.home.session_ids_or_empty()? {
         let paths = options.home.session(&id);
         let metadata = match meta::read(&paths) {
             Ok(metadata) => metadata,
@@ -338,7 +338,7 @@ impl PruneOptions {
 
 /// Reclaims lost metadata and dead panes older than the retention window.
 pub fn prune(options: PruneOptions) -> anyhow::Result<PruneReport> {
-    let ids = session_ids_or_empty(&options.home)?;
+    let ids = options.home.session_ids_or_empty()?;
     let live = engine::list(&options.home)?
         .into_iter()
         .map(|session| (session.id.clone(), session))
@@ -524,7 +524,9 @@ fn doctor_common(
         .map(|session| session.id)
         .collect::<std::collections::HashSet<_>>();
     // A session may run a different Codex from the one on PATH.
-    let (running, gone): (Vec<_>, Vec<_>) = session_ids_or_empty(&options.home)?
+    let (running, gone): (Vec<_>, Vec<_>) = options
+        .home
+        .session_ids_or_empty()?
         .into_iter()
         .partition(|id| live.contains(id.as_str()));
     codex_versions.extend(running.iter().filter_map(|id| {
@@ -654,18 +656,6 @@ pub fn resolve_existing(home: &LatchHome, session: &str) -> anyhow::Result<Sessi
         });
     }
     Ok(id)
-}
-
-fn session_ids_or_empty(home: &LatchHome) -> anyhow::Result<Vec<SessionId>> {
-    match home.session_ids() {
-        Ok(ids) => Ok(ids),
-        Err(crate::session::paths::PathsError::Io { source, .. })
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            Ok(Vec::new())
-        }
-        Err(error) => Err(error.into()),
-    }
 }
 
 struct ModeCheck<'a> {

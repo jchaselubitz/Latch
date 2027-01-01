@@ -27,7 +27,7 @@ pub use config::{
     RELAY_CONNECT_TIMEOUT, RELAY_INACTIVITY_TIMEOUT, RELAY_WRITE_TIMEOUT, WRITE_QUANTUM_BYTES,
 };
 pub use error::LinkError;
-pub use lan::LanRecordIo;
+pub use lan::{is_shareable_lan_address, LanRecordIo};
 pub use secure::SecureLink;
 pub use stream::LogicalStream;
 pub use wss::{RelayStatus, WssControl, WssRecordIo};

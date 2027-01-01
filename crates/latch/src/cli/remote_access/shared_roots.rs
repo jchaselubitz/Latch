@@ -1,7 +1,5 @@
 //! Host-owner administration of durable, per-pairing read scopes.
 
-use std::fs::{File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context};
@@ -10,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use super::control_grant_revision;
 use super::devices::{ensure_private_directory, read_json_or_default, write_json};
 use crate::cli::serve::{directory, shared_files};
-use crate::session::paths::{LatchHome, FILE_MODE};
+use crate::session::lifecycle::ExclusiveLock;
+use crate::session::paths::LatchHome;
 use crate::util::random_hex;
 
 const MAX_GRANTS: usize = 128;
@@ -33,18 +32,10 @@ fn store_path(home: &LatchHome) -> PathBuf {
     home.remote_access_dir().join("shared-roots.json")
 }
 
-fn lock_store(home: &LatchHome) -> anyhow::Result<File> {
+fn lock_store(home: &LatchHome) -> anyhow::Result<ExclusiveLock> {
     let dir = home.remote_access_dir();
     ensure_private_directory(&dir)?;
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join("shared-roots.lock"))?;
-    crate::session::lifecycle::lock_blocking(&lock, libc::LOCK_EX).context("lock shared roots")?;
-    Ok(lock)
+    ExclusiveLock::acquire(&dir.join("shared-roots.lock")).context("lock shared roots")
 }
 
 /// Share a specific directory with one currently authorized Control pairing.

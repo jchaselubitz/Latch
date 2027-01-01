@@ -7,13 +7,15 @@
 //! Every timing decision runs on a fake clock; no test sleeps for a
 //! threshold. Every store lives in a temporary directory.
 
+mod common;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jsonschema::{Registry, Validator};
+use common::{assert_matches, attention_validator, repo_root};
 use latch::attention::clock::rfc3339;
 use latch::attention::contract::{
     AttentionActorKind, AttentionCapacity, AttentionCategory, AttentionCoverage,
@@ -274,10 +276,6 @@ fn view(session: &str, evidence: Vec<Evidence>, phase: Option<AgentPhase>) -> Se
         agent_from_foreground: false,
         activity: 0,
     }
-}
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 // ----- timeline fixtures ----------------------------------------------------
@@ -545,7 +543,7 @@ fn run_timeline(name: &str, timeline: &Value) -> Harness {
 }
 
 fn timelines() -> Vec<(String, Value)> {
-    let mut timelines: Vec<(String, Value)> = fs::read_dir(root().join("fixtures/watchdog"))
+    let mut timelines: Vec<(String, Value)> = fs::read_dir(repo_root().join("fixtures/watchdog"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
@@ -595,40 +593,6 @@ fn every_timeline_fixture_produces_its_expected_incidents() {
 
 // ----- schema validation and privacy ---------------------------------------
 
-fn json_files(directory: &Path) -> Vec<Value> {
-    fs::read_dir(directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .map(|path| serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap())
-        .collect()
-}
-
-fn validator(name: &str) -> Validator {
-    let mut registry = Registry::new();
-    for directory in ["schemas/attention/v1", "schemas/remote-access/v2"] {
-        for schema in json_files(&root().join(directory)) {
-            let id = schema["$id"].as_str().unwrap().to_owned();
-            registry = registry.add(id, schema).unwrap();
-        }
-    }
-    let registry = registry.prepare().unwrap();
-    let id =
-        format!("https://latch.cooperativ.dev/schemas/attention/v1/attention-{name}.schema.json");
-    jsonschema::options()
-        .with_registry(&registry)
-        .build(&json!({ "$ref": id }))
-        .unwrap()
-}
-
-fn assert_valid(validator: &Validator, value: &Value, what: &str) {
-    let errors: Vec<String> = validator
-        .iter_errors(value)
-        .map(|error| format!("{}: {error}", error.instance_path()))
-        .collect();
-    assert!(errors.is_empty(), "{what}: {errors:#?}\n{value:#}");
-}
-
 /// Captured content that must never reach the store: screen text, paths,
 /// URLs, request ids and zone names the observations carried.
 const FORBIDDEN: &[&str] = &[
@@ -645,51 +609,55 @@ const FORBIDDEN: &[&str] = &[
 ];
 
 fn validate_store(dir: &Path, engine: &Engine) {
-    let incident = validator("incident");
-    let event = validator("event");
+    let incident = attention_validator("incident");
+    let event = attention_validator("event");
     let state: Value = serde_json::from_slice(&fs::read(dir.join(STATE_FILE)).unwrap()).unwrap();
     for open in state["open"].as_array().unwrap() {
-        assert_valid(&incident, &open["incident"], "stored open incident");
+        assert_matches(&incident, &open["incident"], "stored open incident");
     }
     for resolved in state["history"].as_array().unwrap() {
-        assert_valid(&incident, resolved, "stored history incident");
+        assert_matches(&incident, resolved, "stored history incident");
     }
     for pending in state["pending"].as_array().unwrap() {
-        assert_valid(&event, pending, "stored pending event");
+        assert_matches(&event, pending, "stored pending event");
     }
-    assert_valid(
-        &validator("preferences"),
+    assert_matches(
+        &attention_validator("preferences"),
         &state["preferences"],
         "preferences",
     );
     for destination in state["destinations"].as_array().unwrap() {
-        assert_valid(&validator("destination"), destination, "destination");
+        assert_matches(
+            &attention_validator("destination"),
+            destination,
+            "destination",
+        );
     }
     for line in read_journal(dir) {
-        assert_valid(
+        assert_matches(
             &event,
             &serde_json::to_value(line).unwrap(),
             "journal event",
         );
     }
     let list = serde_json::to_value(engine.list(&ListFilter::default())).unwrap();
-    assert_valid(&validator("list"), &list, "list");
+    assert_matches(&attention_validator("list"), &list, "list");
     let resolved = serde_json::to_value(engine.list(&ListFilter {
         status: Some(AttentionStatus::Resolved),
         ..ListFilter::default()
     }))
     .unwrap();
-    assert_valid(&validator("list"), &resolved, "list of resolved");
+    assert_matches(&attention_validator("list"), &resolved, "list of resolved");
     let history = serde_json::to_value(engine.history(None, 2).unwrap()).unwrap();
-    assert_valid(&validator("history"), &history, "history");
-    let snapshot = validator("snapshot");
+    assert_matches(&attention_validator("history"), &history, "history");
+    let snapshot = attention_validator("snapshot");
     for cursor in [
         None,
         Some(engine.stats().as_of.as_str()),
         Some("otherepoch:1"),
     ] {
         let page = serde_json::to_value(engine.events_after(cursor, 3).unwrap()).unwrap();
-        assert_valid(&snapshot, &page, "events page");
+        assert_matches(&snapshot, &page, "events page");
     }
     // Privacy: no file under the store holds captured content.
     for path in walk(dir) {
@@ -759,7 +727,7 @@ fn every_stored_and_emitted_record_validates_and_holds_no_captured_content() {
     harness.send_at(SESSION, 30, cleared(&request));
     let snapshot =
         serde_json::to_value(harness.engine().snapshot(AttentionGapReason::CursorExpired)).unwrap();
-    assert_valid(&validator("snapshot"), &snapshot, "gap snapshot");
+    assert_matches(&attention_validator("snapshot"), &snapshot, "gap snapshot");
     validate_store(&harness.dir(), harness.engine.as_ref().unwrap());
 }
 

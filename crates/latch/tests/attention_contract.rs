@@ -1,10 +1,12 @@
 //! The attention contract: every example validates, every negative example is
 //! refused, and the generated Rust types carry each example without loss.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+mod common;
 
-use jsonschema::{Registry, Validator};
+use std::fs;
+use std::path::Path;
+
+use common::{errors, repo_root, schema_validator, ATTENTION};
 use latch::attention::contract::{
     AttentionCategory, AttentionDestination, AttentionEvent, AttentionEventType,
     AttentionEventsResponse, AttentionHistory, AttentionIncident, AttentionKind, AttentionList,
@@ -14,12 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-const ATTENTION: &str = "https://latch.cooperativ.dev/schemas/attention/v1";
 const REMOTE: &str = "https://latch.cooperativ.dev/schemas/remote-access/v2";
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn read(path: &Path) -> Value {
     let text = fs::read_to_string(path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
@@ -27,7 +24,7 @@ fn read(path: &Path) -> Value {
 }
 
 fn json_files(directory: &str) -> Vec<(String, Value)> {
-    let mut files: Vec<_> = fs::read_dir(root().join(directory))
+    let mut files: Vec<_> = fs::read_dir(repo_root().join(directory))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
@@ -41,22 +38,6 @@ fn json_files(directory: &str) -> Vec<(String, Value)> {
         .collect();
     files.sort_by(|a, b| a.0.cmp(&b.0));
     files
-}
-
-/// Compiles one schema, with every schema in the tree available to `$ref`.
-fn validator(id: &str) -> Validator {
-    let mut registry = Registry::new();
-    for directory in ["schemas/attention/v1", "schemas/remote-access/v2"] {
-        for (_, schema) in json_files(directory) {
-            let id = schema["$id"].as_str().expect("canonical $id").to_owned();
-            registry = registry.add(id, schema).unwrap();
-        }
-    }
-    let registry = registry.prepare().unwrap();
-    jsonschema::options()
-        .with_registry(&registry)
-        .build(&json!({ "$ref": id }))
-        .unwrap_or_else(|error| panic!("{id}: {error}"))
 }
 
 /// The schema an example belongs to: `event-opened.json` and
@@ -73,17 +54,10 @@ fn examples() -> Vec<(String, Value)> {
         .collect()
 }
 
-fn errors(validator: &Validator, value: &Value) -> Vec<String> {
-    validator
-        .iter_errors(value)
-        .map(|error| format!("{}: {error}", error.instance_path()))
-        .collect()
-}
-
 #[test]
 fn every_example_validates() {
     for (name, value) in examples() {
-        let errors = errors(&validator(&attention_schema(&name)), &value);
+        let errors = errors(&schema_validator(&attention_schema(&name)), &value);
         assert!(errors.is_empty(), "{name}: {errors:#?}");
     }
 }
@@ -114,7 +88,7 @@ fn every_negative_example_is_refused() {
     assert!(invalid.len() >= 6);
     for (name, value) in invalid {
         assert!(
-            !validator(&attention_schema(&name)).is_valid(&value),
+            !schema_validator(&attention_schema(&name)).is_valid(&value),
             "{name} must not validate"
         );
     }
@@ -154,7 +128,7 @@ fn generated_types_carry_every_example_unchanged() {
 /// adds a field or a category.
 #[test]
 fn readers_tolerate_newer_values() {
-    let mut value = read(&root().join("fixtures/attention/v1/event-opened.json"));
+    let mut value = read(&repo_root().join("fixtures/attention/v1/event-opened.json"));
     value["category"] = json!("disk_full");
     value["summary"] = json!("waiting_for_disk");
     value["addedLater"] = json!(1);
@@ -163,7 +137,7 @@ fn readers_tolerate_newer_values() {
     assert_eq!(event.summary, AttentionSummaryCode::Unknown);
     assert_eq!(event.event_type, AttentionEventType::Opened);
 
-    let mut value = read(&root().join("fixtures/attention/v1/incident-needs-input.json"));
+    let mut value = read(&repo_root().join("fixtures/attention/v1/incident-needs-input.json"));
     value["kind"] = json!("disk_prompt");
     let incident: AttentionIncident = serde_json::from_value(value).unwrap();
     assert_eq!(incident.kind, AttentionKind::Unknown);
@@ -171,20 +145,20 @@ fn readers_tolerate_newer_values() {
 
 #[test]
 fn remote_access_additions_are_optional_and_closed() {
-    let sessions = validator(&format!("{REMOTE}/session-list.schema.json"));
-    let with = read(&root().join("fixtures/attention/v1/remote-session-list.json"));
+    let sessions = schema_validator(&format!("{REMOTE}/session-list.schema.json"));
+    let with = read(&repo_root().join("fixtures/attention/v1/remote-session-list.json"));
     assert!(
         errors(&sessions, &with).is_empty(),
         "{:#?}",
         errors(&sessions, &with)
     );
-    let without = read(&root().join("fixtures/remote-access/v2/session-list.json"));
+    let without = read(&repo_root().join("fixtures/remote-access/v2/session-list.json"));
     assert!(sessions.is_valid(&without));
     let mut leaking = with.clone();
     leaking["sessions"][0]["attention"]["screenText"] = json!("Do you trust this folder?");
     assert!(!sessions.is_valid(&leaking));
 
-    let capabilities = validator(&format!("{REMOTE}/gateway-capabilities.schema.json"));
+    let capabilities = schema_validator(&format!("{REMOTE}/gateway-capabilities.schema.json"));
     let mut document = json!({
         "protocolVersion": 2,
         "productVersion": "0",

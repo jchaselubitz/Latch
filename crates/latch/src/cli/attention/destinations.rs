@@ -47,6 +47,7 @@ use crate::attention::contract::{
     AttentionGrants, AttentionUrgency, ATTENTION_SCHEMA_VERSION,
 };
 use crate::attention::delivery::{self, files as delivery_files, webhook};
+use crate::attention::valid_session_ref;
 use crate::attention::Clock;
 use crate::session::paths::LatchHome;
 
@@ -270,12 +271,6 @@ fn remove_digest(store: &Path, destination: &str) -> std::io::Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
-}
-
-pub(crate) fn valid_session_ref(session: &str) -> bool {
-    session.strip_prefix("ses_").is_some_and(|rest| {
-        !rest.is_empty() && rest.len() <= 64 && rest.bytes().all(|b| b.is_ascii_alphanumeric())
-    })
 }
 
 /// Event filters an MCP destination is created with. An empty list means

@@ -7,9 +7,9 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,23 @@ use crate::session::manifest::{
     AgentKind, DisplayMetadata, LaunchManifest, LaunchRequest, LoginShell, TerminalSize,
 };
 use crate::session::meta;
-use crate::session::paths::{LatchHome, SessionId, SessionPaths, FILE_MODE};
+use crate::session::paths::{LatchHome, SessionId, SessionPaths};
+use crate::util::{find_on_path, is_executable_file, login_shell_path, run_bounded};
 use anyhow::{bail, Context};
 
 pub(crate) mod saved_chat;
+
+/// A fresh random (version 4) UUID naming one create or resume operation.
+pub fn new_operation_id() -> io::Result<String> {
+    let mut bytes = crate::util::random_bytes(16)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let mut id = crate::hex::encode(&bytes);
+    for index in [8, 13, 18, 23] {
+        id.insert(index, '-');
+    }
+    Ok(id)
+}
 
 /// Local discovery for chats whose most recent terminal has ended.
 pub fn list_saved_chats(home: &LatchHome) -> anyhow::Result<crate::cli::serve::SavedChatList> {
@@ -478,7 +491,7 @@ fn create_remote_session_with(
                 argv.extend(reasoning_arguments(agent, effort));
             }
             let mut manifest = run_manifest(argv, options);
-            manifest.launch.agent = request.agent.map(hosted_agent_kind);
+            manifest.launch.agent = request.agent.map(SessionAgent::kind);
             manifest.launch.login_shell = Some(LoginShell {
                 path: login_shell_path(),
                 prelude: None,
@@ -513,13 +526,6 @@ fn create_remote_session_with(
         created_at: meta.created_at,
         reused: false,
     })
-}
-
-fn hosted_agent_kind(agent: SessionAgent) -> AgentKind {
-    match agent {
-        SessionAgent::Claude => AgentKind::Claude,
-        SessionAgent::Codex => AgentKind::Codex,
-    }
 }
 
 /// The creatable agent whose recorded harness marker is `harness`, the
@@ -608,6 +614,10 @@ fn failed(error: impl Into<anyhow::Error>) -> RemoteSessionError {
 /// startup files hang must not hold the creation lock indefinitely.
 const AGENT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How much of a login shell's output is kept. The answer comes last, after
+/// whatever the startup files print, so this is far above any real noise.
+const SHELL_OUTPUT_CAP: usize = 1024 * 1024;
+
 /// Finds the executable for `agent` the way the Mac's owner would reach it
 /// from a terminal.
 ///
@@ -645,13 +655,8 @@ fn find_agent_program(
             return Some(candidate.to_owned());
         }
     }
-    if let Some(path) = path {
-        for directory in std::env::split_paths(path) {
-            let candidate = directory.join(name);
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
+    if let Some(found) = path.and_then(|path| find_on_path(name, path)) {
+        return Some(found);
     }
     let home = home?;
     [
@@ -664,12 +669,6 @@ fn find_agent_program(
     .find(|candidate| is_executable_file(candidate))
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
 /// Asks the owner's interactive login shell where `name` is, bounded by
 /// [`AGENT_LOOKUP_TIMEOUT`]. `None` for a shell that fails, hangs, or does not
 /// know the name.
@@ -678,45 +677,14 @@ fn login_shell_lookup(name: &str) -> Option<String> {
     // Interactive and login, for the same reason the remote shell itself is:
     // `.zshrc` is where PATH additions usually live, and it only loads for an
     // interactive shell. The name is an argument, never interpolated.
-    let mut child = Command::new(shell)
-        .args(["-ilc", "command -v -- \"$1\"", "latch", name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut output = String::new();
-        let _ = stdout.read_to_string(&mut output);
-        output
-    });
-    let deadline = Instant::now() + AGENT_LOOKUP_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let output = reader.join().ok()?;
-    if !status?.success() {
+    let mut command = Command::new(shell);
+    command.args(["-ilc", "command -v -- \"$1\"", "latch", name]);
+    let (status, output) = run_bounded(&mut command, AGENT_LOOKUP_TIMEOUT, SHELL_OUTPUT_CAP)?;
+    if !status.success() {
         return None;
     }
+    let output = String::from_utf8(output).unwrap_or_default();
     Some(last_plain_word(&output))
-}
-
-fn login_shell_path() -> PathBuf {
-    std::env::var_os("SHELL")
-        .filter(|value| Path::new(value).is_absolute())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
 }
 
 /// The answer a shell printed, with startup-file noise removed.
@@ -1072,29 +1040,17 @@ fn find_session_by_external_run(
 /// Advisory exclusive lock serializing remote session creation for one Latch
 /// home.
 struct CreationLock {
-    file: File,
+    _lock: crate::session::lifecycle::ExclusiveLock,
 }
 
 impl CreationLock {
     fn acquire(home: &LatchHome) -> anyhow::Result<Self> {
         let path = home.root().join("create.lock");
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(FILE_MODE)
-            .open(&path)
+        let file = crate::session::lifecycle::open_lock_file(&path)
             .with_context(|| format!("cannot open the creation lock {}", path.display()))?;
-        crate::session::lifecycle::lock_blocking(&file, libc::LOCK_EX)
+        let lock = crate::session::lifecycle::ExclusiveLock::lock(file)
             .with_context(|| format!("cannot lock {}", path.display()))?;
-        Ok(Self { file })
-    }
-}
-
-impl Drop for CreationLock {
-    fn drop(&mut self) {
-        crate::session::lifecycle::unlock(&self.file);
+        Ok(Self { _lock: lock })
     }
 }
 
@@ -1251,6 +1207,21 @@ mod tests {
         launch: impl FnOnce(CreateOptions) -> anyhow::Result<CreateOutcome>,
     ) -> Result<RemoteSessionOutcome, RemoteSessionError> {
         create_remote_session_with(request, no_agent, launch)
+    }
+
+    #[test]
+    fn an_operation_id_is_a_version_4_uuid() {
+        let id = new_operation_id().unwrap();
+        let groups: Vec<&str> = id.split('-').collect();
+        assert_eq!(
+            groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
+            [8, 4, 4, 4, 12]
+        );
+        assert!(id
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-')));
+        assert!(groups[2].starts_with('4'));
+        assert!(groups[3].starts_with(['8', '9', 'a', 'b']));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! The cache is never an authority: a bad cache is discarded and the connector
 //! is asked to rebuild from its agent-owned source.
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +12,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::session::lifecycle::{PidLock, PidLockError};
-use crate::session::paths::GATEWAY_LOCK;
+use crate::session::paths::{FILE_MODE, GATEWAY_LOCK};
 
 use super::{CheckpointDelta, ConversationSnapshot, StampedMutation, MAX_CONVERSATION_BATCH_BYTES};
 
@@ -163,7 +163,7 @@ impl ConversationCache {
         operations: &[serde_json::Value],
         connector_checkpoint: &[u8],
     ) -> Result<()> {
-        fs::create_dir_all(&self.dir)?;
+        crate::fsio::ensure_private_dir(&self.dir)?;
         let journal_generation = fresh_generation();
         let payload = serde_json::to_vec(&CompactCache {
             snapshot: snapshot.clone(),
@@ -175,26 +175,34 @@ impl ConversationCache {
         if payload.len() > MAX_JOURNAL_BYTES as usize {
             bail!("conversation compact cache exceeds bound");
         }
-        let nonce = fresh_generation();
-        let compact_temp = self.dir.join(format!("compact-{nonce}.tmp"));
-        let journal_temp = self.dir.join(format!("journal-{nonce}.tmp"));
-        fs::write(&compact_temp, payload)?;
-        File::open(&compact_temp)?.sync_all()?;
-        let mut journal = File::create(&journal_temp)?;
-        serde_json::to_writer(
-            &mut journal,
-            &JournalHeader {
-                journal_generation: journal_generation.clone(),
-            },
-        )?;
-        journal.write_all(b"\n")?;
-        journal.sync_all()?;
+        let mut header = serde_json::to_vec(&JournalHeader {
+            journal_generation: journal_generation.clone(),
+        })?;
+        header.push(b'\n');
+        let compact_temp =
+            crate::fsio::write_private_temp(&self.compact_path(), &payload, FILE_MODE)?;
+        let journal_temp =
+            match crate::fsio::write_private_temp(&self.journal_path(), &header, FILE_MODE) {
+                Ok(temp) => temp,
+                Err(error) => {
+                    let _ = fs::remove_file(&compact_temp);
+                    return Err(error.into());
+                }
+            };
 
         // Publish the compact base first. If the process dies before the
         // journal rename, load sees the old journal generation and ignores it;
         // it can never replay pre-compaction operations onto the new snapshot.
-        fs::rename(compact_temp, self.compact_path())?;
-        fs::rename(journal_temp, self.journal_path())?;
+        let published = fs::rename(&compact_temp, self.compact_path())
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&compact_temp);
+            })
+            .and_then(|()| fs::rename(&journal_temp, self.journal_path()));
+        if let Err(error) = published {
+            let _ = fs::remove_file(&journal_temp);
+            return Err(error.into());
+        }
+        let _ = crate::fsio::sync_dir(&self.dir);
         *self
             .journal_generation
             .lock()
@@ -327,6 +335,31 @@ mod tests {
         assert!(serde_json::from_value::<CheckpointDelta>(serde_json::json!({
             "source_offsets": [], "active_branch_delta": [], "connector_state": "invalid base64!"
         })).is_err());
+    }
+
+    #[test]
+    fn compaction_publishes_private_files_without_temporaries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let temp = tempfile::tempdir().unwrap();
+        let cache = ConversationCache::new(temp.path(), "ses_private");
+        let projection = super::super::Projection::new(
+            super::super::OperationEpoch::new("epoch"),
+            super::super::ConversationState::starting(None),
+        );
+        cache.compact(&projection.snapshot(0), &[], &[]).unwrap();
+        cache.compact(&projection.snapshot(0), &[], &[]).unwrap();
+        assert_eq!(mode(&cache.dir), 0o700);
+        assert_eq!(mode(&cache.compact_path()), 0o600);
+        assert_eq!(mode(&cache.journal_path()), 0o600);
+        let mut names: Vec<_> = fs::read_dir(&cache.dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["compact.json", "transitions.jsonl"]);
+        assert!(cache.load().unwrap().is_some());
     }
 
     #[test]

@@ -40,7 +40,7 @@ use std::ops::Range;
 
 use serde::Serialize;
 
-use crate::attention::contract::{AttentionCategory, AttentionKind};
+use crate::attention::contract::{AttentionCategory, AttentionKind, AttentionWatchAgent};
 use crate::session::manifest::AgentKind;
 
 /// An agent whose screens the rules know.
@@ -85,6 +85,15 @@ impl Agent {
         match self {
             Agent::ClaudeCode => "Claude Code",
             Agent::Codex => "Codex",
+        }
+    }
+}
+
+impl From<AttentionWatchAgent> for Agent {
+    fn from(agent: AttentionWatchAgent) -> Self {
+        match agent {
+            AttentionWatchAgent::Claude => Agent::ClaudeCode,
+            AttentionWatchAgent::Codex => Agent::Codex,
         }
     }
 }

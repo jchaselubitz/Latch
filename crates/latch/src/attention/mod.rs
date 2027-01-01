@@ -31,3 +31,20 @@ pub use engine::{
     MAX_REVOKED_DESTINATIONS,
 };
 pub use store::{attention_dir, LoadReport, PruneReport};
+
+/// `ses_` followed by 1–64 ASCII letters or digits: the contract's
+/// session reference.
+pub(crate) fn valid_session_ref(session: &str) -> bool {
+    session.strip_prefix("ses_").is_some_and(|rest| {
+        !rest.is_empty() && rest.len() <= 64 && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// An actor reference: 1–64 ASCII letters, digits, `_` or `-`.
+pub(crate) fn valid_actor(actor: &str) -> bool {
+    !actor.is_empty()
+        && actor.len() <= 64
+        && actor
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}

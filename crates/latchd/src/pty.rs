@@ -64,36 +64,7 @@ pub fn spawn(
     if argv.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty argv"));
     }
-    let mut master: RawFd = -1;
-    let mut slave: RawFd = -1;
-    #[cfg(target_os = "linux")]
-    let winsize = winsize(cols, rows);
-    #[cfg(not(target_os = "linux"))]
-    let mut winsize = winsize(cols, rows);
-    // libc follows each platform's openpty declaration: Linux takes a const
-    // winsize pointer while Darwin exposes a mutable one. Preserve that
-    // distinction so the Linux -D warnings gate does not need a lint waiver.
-    #[cfg(target_os = "linux")]
-    let winsize_ptr: *const libc::winsize = &winsize;
-    #[cfg(not(target_os = "linux"))]
-    let winsize_ptr: *mut libc::winsize = &mut winsize;
-    // SAFETY: openpty writes two fds and reads a winsize we own.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            winsize_ptr,
-        )
-    };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: both fds were just returned by openpty and are owned here.
-    let master = unsafe { OwnedFd::from_raw_fd(master) };
-    let slave = unsafe { OwnedFd::from_raw_fd(slave) };
-    set_cloexec(master.as_raw_fd())?;
+    let (master, slave) = open_pty(cols, rows)?;
 
     let program = CString::new(argv[0].as_str())?;
     let args: Vec<CString> = argv
@@ -162,6 +133,46 @@ pub fn spawn(
     Ok(PtyChild { master, pid })
 }
 
+/// Opens a PTY pair sized `cols` x `rows` and returns `(master, slave)`.
+///
+/// The master is close-on-exec so no unrelated child inherits it; the slave
+/// is left inheritable for the caller to hand to its child (and to mark
+/// close-on-exec itself if it hands over duplicates instead). Sizes are used
+/// as given; a caller that must never report a zero dimension clamps first.
+pub fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut master: RawFd = -1;
+    let mut slave: RawFd = -1;
+    #[cfg(target_os = "linux")]
+    let winsize = winsize(cols, rows);
+    #[cfg(not(target_os = "linux"))]
+    let mut winsize = winsize(cols, rows);
+    // libc follows each platform's openpty declaration: Linux takes a const
+    // winsize pointer while Darwin exposes a mutable one. Preserve that
+    // distinction so the Linux -D warnings gate does not need a lint waiver.
+    #[cfg(target_os = "linux")]
+    let winsize_ptr: *const libc::winsize = &winsize;
+    #[cfg(not(target_os = "linux"))]
+    let winsize_ptr: *mut libc::winsize = &mut winsize;
+    // SAFETY: openpty writes two fds and reads a winsize we own.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            winsize_ptr,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: both fds were just returned by openpty and are owned here.
+    let master = unsafe { OwnedFd::from_raw_fd(master) };
+    let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+    set_cloexec(master.as_raw_fd())?;
+    Ok((master, slave))
+}
+
 /// Says why the launch failed on the terminal, then ends the forked child.
 ///
 /// The child is the session leader, and macOS can drop output still queued
@@ -184,7 +195,8 @@ unsafe fn fail_child(message: &[u8], status: i32) -> ! {
     }
 }
 
-fn set_cloexec(fd: RawFd) -> io::Result<()> {
+/// Marks `fd` close-on-exec, keeping its other descriptor flags.
+pub fn set_cloexec(fd: RawFd) -> io::Result<()> {
     // SAFETY: plain fcntl on an fd we own.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 {

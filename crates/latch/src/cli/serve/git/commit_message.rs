@@ -223,7 +223,7 @@ async fn capture(
             omissions.push(omission(Some(&file.path), GitDraftOmissionReason::Binary));
         } else {
             let text = text.find("\n@@").map(|at| &text[at + 1..]).unwrap_or("");
-            let end = utf8_end(text, share);
+            let end = crate::util::floor_char_boundary(text, share);
             if end < text.len() {
                 omissions.push(omission(
                     Some(&file.path),
@@ -518,13 +518,6 @@ fn omission(path: Option<&str>, reason: GitDraftOmissionReason) -> GitDraftOmiss
         path: path.map(str::to_owned),
         reason,
     }
-}
-fn utf8_end(text: &str, limit: usize) -> usize {
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    end
 }
 
 fn sensitive_path(path: &str) -> bool {

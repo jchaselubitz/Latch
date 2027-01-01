@@ -151,11 +151,7 @@ pub fn category_code(category: AttentionCategory) -> Option<&'static str> {
 /// Bounds a label. Control characters are dropped: JSON spells each as six
 /// bytes, which would break the size bound the phone relies on.
 fn truncate(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(MAX_LABEL_CHARS)
-        .collect()
+    crate::util::display_text(value, MAX_LABEL_CHARS)
 }
 
 /// Seals `payload` to `recipient` (an X25519 public key) for `event_id`.

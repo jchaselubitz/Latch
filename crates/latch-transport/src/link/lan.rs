@@ -1,10 +1,30 @@
-//! Length-prefixed LAN record carrier.
+//! Length-prefixed LAN record carrier and the shared LAN address rule.
+
+use std::net::IpAddr;
 
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::error::io_error;
 use super::{LinkError, RecordIo, MAX_RECORD_BYTES};
+
+/// Whether `address` is in a range a phone and a Mac can share without
+/// routing: IPv4 private (RFC 1918) or link-local, and IPv6 unique-local
+/// (`fc00::/7`) or link-local (`fe80::/10`).
+///
+/// This is the one rule on both sides of the LAN path: the Mac advertises
+/// only such addresses, and the phone connects only to them, so a Bonjour TXT
+/// record cannot point the phone off-LAN (public, loopback, CGNAT, or
+/// IPv4-mapped addresses are all refused).
+pub fn is_shareable_lan_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
 
 /// Length-prefixed LAN carrier using the same authenticated protocol.
 ///
@@ -112,5 +132,44 @@ mod tests {
         }
         assert_eq!(received, expected);
         let _ = writing.await.unwrap();
+    }
+
+    #[test]
+    fn only_private_unique_local_and_link_local_addresses_are_shareable() {
+        for address in [
+            "192.168.1.20",
+            "10.0.0.5",
+            "172.16.4.1",
+            "172.31.255.254",
+            "169.254.10.2",
+            "fd12:3456::1",
+            "fc00::1",
+            "fe80::1",
+            "febf::1",
+        ] {
+            assert!(
+                is_shareable_lan_address(address.parse().unwrap()),
+                "{address} should be shareable"
+            );
+        }
+        for address in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "127.0.0.1",
+            "0.0.0.0",
+            "100.64.0.1",
+            "255.255.255.255",
+            "2001:4860:4860::8888",
+            "::1",
+            "::",
+            "fec0::1",
+            "ff02::1",
+            "::ffff:192.168.1.20",
+        ] {
+            assert!(
+                !is_shareable_lan_address(address.parse().unwrap()),
+                "{address} should not be shareable"
+            );
+        }
     }
 }
