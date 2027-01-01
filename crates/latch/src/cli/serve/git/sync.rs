@@ -229,13 +229,8 @@ pub(crate) async fn log_page(
 }
 
 pub(crate) fn parse_log(bytes: &[u8]) -> Vec<GitCommitSummary> {
-    let bound = |bytes: &[u8]| {
-        String::from_utf8_lossy(bytes)
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(TEXT_CHARS)
-            .collect::<String>()
-    };
+    let bound =
+        |bytes: &[u8]| crate::util::display_text(&String::from_utf8_lossy(bytes), TEXT_CHARS);
     // Each record is four NUL-terminated fields. Unit separators and
     // newlines are valid commit text and cannot be used as field delimiters.
     let fields = bytes

@@ -54,7 +54,7 @@ public struct NotificationKeyStore: Sendable {
 
     /// The public half as the Mac expects it: 32 bytes, lowercase hex.
     public static func publicKeyHex(_ key: Curve25519.KeyAgreement.PrivateKey) -> String {
-        key.publicKey.rawRepresentation.lowercaseHex
+        HexCoding.encode(key.publicKey.rawRepresentation)
     }
 }
 

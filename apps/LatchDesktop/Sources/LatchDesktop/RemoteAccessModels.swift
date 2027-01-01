@@ -113,17 +113,7 @@ struct RemoteEnrollmentMaterial: Identifiable, Equatable, Sendable {
     var expiryDate: Date { Date(timeIntervalSince1970: TimeInterval(expiresAt)) }
 
     func pairingDocument() throws -> String {
-        struct QRDocument: Encodable {
-            let version = 1
-            let controlPlane: String
-            let enrollmentId: String
-            let hostPublicKey: String
-            let admissionCode: String
-            let enrollmentSecret: String
-            let expiresAt: UInt64
-            let macName: String
-        }
-        let document = QRDocument(
+        try PairingDocument(
             controlPlane: controlPlane,
             enrollmentId: enrollmentID,
             hostPublicKey: hostPublicKey,
@@ -131,10 +121,7 @@ struct RemoteEnrollmentMaterial: Identifiable, Equatable, Sendable {
             enrollmentSecret: enrollmentSecret,
             expiresAt: expiresAt,
             macName: macName
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return String(decoding: try encoder.encode(document), as: UTF8.self)
+        ).encodedString()
     }
 }
 

@@ -20,7 +20,7 @@ final class AttentionPayloadTests: XCTestCase {
     let incidentV2Plaintext = #"{"v":2,"s":"ses_vector","n":"auth-refactor","t":"Refactor auth","k":"approval","i":"inc_0123456789abcdef0123456789abcdef","c":"needs_input","x":1800000600}"#
 
     private var key: Curve25519.KeyAgreement.PrivateKey {
-        try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(hex: secret)!)
+        try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: HexCoding.decode(secret)!)
     }
 
     func testRichRequestNotificationUsesSealedClassification() throws {
@@ -106,7 +106,7 @@ final class AttentionPayloadTests: XCTestCase {
     /// plaintext, says `v` 2 and carries the incident keys; a version 3
     /// alert sealed the same way is refused.
     func testOpensTheVersion2IncidentVectorAndRefusesVersion3() throws {
-        let wire = try XCTUnwrap(Data(hex: incidentV2Wire))
+        let wire = try XCTUnwrap(HexCoding.decode(incidentV2Wire))
         var recipient = try HPKE.Recipient(
             privateKey: key,
             ciphersuite: .Curve25519_SHA256_ChachaPoly,
@@ -129,7 +129,7 @@ final class AttentionPayloadTests: XCTestCase {
         var sender = try HPKE.Sender(recipientKey: key.publicKey, ciphersuite: .Curve25519_SHA256_ChachaPoly, info: AttentionPayload.info)
         let sealed = try sender.seal(Data(version3.utf8), authenticating: Data(event.utf8))
         XCTAssertThrowsError(
-            try AttentionPayload.open(sealedHex: (sender.encapsulatedKey + sealed).lowercaseHex, eventID: event, privateKey: key)
+            try AttentionPayload.open(sealedHex: HexCoding.encode(sender.encapsulatedKey + sealed), eventID: event, privateKey: key)
         ) { error in
             XCTAssertEqual(error as? AttentionPayloadError, .unsupportedVersion)
         }
@@ -199,7 +199,7 @@ final class AttentionPayloadTests: XCTestCase {
             )
             let sealed = try sender.seal(plaintext, authenticating: Data(event.utf8))
             let userInfo: [AnyHashable: Any] = [
-                "latch": ["e": event, "c": (sender.encapsulatedKey + sealed).lowercaseHex]
+                "latch": ["e": event, "c": HexCoding.encode(sender.encapsulatedKey + sealed)]
             ]
 
             let fields = try XCTUnwrap(AttentionNotification.sealedFields(in: userInfo))
@@ -238,7 +238,7 @@ final class AttentionPayloadTests: XCTestCase {
         )
         let plaintext = Data(#"{"v":2,"s":"ses_1","n":"shell","k":"approval"}"#.utf8)
         let sealed = try sender.seal(plaintext, authenticating: Data(event.utf8))
-        let hex = (sender.encapsulatedKey + sealed).lowercaseHex
+        let hex = HexCoding.encode(sender.encapsulatedKey + sealed)
 
         let opened = try XCTUnwrap(AttentionPayload.open(sealedHex: hex, eventID: event, candidates: keys))
         XCTAssertEqual(opened.macPublicKey, "laptop")

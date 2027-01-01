@@ -1054,7 +1054,6 @@ async fn commit_refusal(worktree: &Worktree, output: &GitOutput) -> Outcome {
 }
 
 pub(crate) async fn hook_installed(worktree: &Worktree, hook: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     let words = vec![
         OsString::from("rev-parse"),
         "--git-path".into(),
@@ -1077,8 +1076,7 @@ pub(crate) async fn hook_installed(worktree: &Worktree, hook: &str) -> bool {
     } else {
         worktree.root.join(path)
     };
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    crate::util::is_executable_file(&path)
 }
 
 /// Why `git switch` or `git branch` refused.

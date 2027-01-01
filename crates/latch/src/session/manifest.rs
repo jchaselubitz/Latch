@@ -107,6 +107,18 @@ impl AgentKind {
     }
 }
 
+// Kept here rather than in the generated `cli::serve::contract` module, which
+// `scripts/generate-remote-access-types.py --check` requires to stay byte-exact.
+impl crate::cli::serve::SessionAgent {
+    /// The hosted agent kind Latch observes for this remote-access agent.
+    pub(crate) const fn kind(self) -> AgentKind {
+        match self {
+            Self::Claude => AgentKind::Claude,
+            Self::Codex => AgentKind::Codex,
+        }
+    }
+}
+
 /// A login shell that starts the launch argv.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginShell {

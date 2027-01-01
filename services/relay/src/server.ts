@@ -4,20 +4,17 @@ import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 
-import { constantTimeEqual } from '../../constant-time.ts';
+import { REMOTE_LINK_LIMITS, ROOM_ID_PATTERN } from '../../admission-contract.ts';
+import { bearerSecretMatches, bearerToken } from '../../bearer.ts';
+import { RELAY_INVALIDATE_PATH, type RelayLease } from '../../relay-private-contract.ts';
 import { verifyAdmissionClaim, verifyLeaseExtensionClaim, type AdmissionClaim, type RelayRole } from './claims.ts';
 
-const MAX_RECORD_BYTES = 65_535;
-const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 const HEARTBEAT_MS = 15_000;
 const DEFAULT_MAX_CONNECTIONS = 512;
 const DEFAULT_MAX_CONNECTIONS_PER_IP = 16;
 const DEFAULT_BYTES_PER_LEASE = 256 * 1024 * 1024;
 
-export interface Lease {
-  readonly leaseId: string;
-  readonly expiresAt: number;
-}
+export type Lease = RelayLease;
 
 export interface RelayOptions {
   readonly host: string;
@@ -48,11 +45,6 @@ interface Peer {
 interface Room {
   host?: Peer;
   controller?: Peer;
-}
-
-function secretMatches(expected: string, header: string | undefined): boolean {
-  const supplied = header?.replace(/^Bearer\s+/i, '') ?? '';
-  return constantTimeEqual(expected, supplied);
 }
 
 async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -97,8 +89,8 @@ export function createRelayServer(options: RelayOptions): {
       response.end(JSON.stringify({ ready: accepting }));
       return;
     }
-    if (request.method === 'POST' && request.url === '/private/v1/invalidate') {
-      if (!secretMatches(options.invalidationSecret, request.headers.authorization)) {
+    if (request.method === 'POST' && request.url === RELAY_INVALIDATE_PATH) {
+      if (!bearerSecretMatches(options.invalidationSecret, request.headers.authorization)) {
         response.writeHead(401).end();
         return;
       }
@@ -106,7 +98,7 @@ export function createRelayServer(options: RelayOptions): {
         const value = await body(request);
         const roomId = String(value.roomId ?? '');
         if (Object.keys(value).sort().join(',') !== 'notAfter,roomId' ||
-            !/^[A-Za-z0-9_-]{43}$/.test(roomId) || !Number.isSafeInteger(value.notAfter)) throw new Error();
+            !ROOM_ID_PATTERN.test(roomId) || !Number.isSafeInteger(value.notAfter)) throw new Error();
         revokedRooms.set(roomId, Math.max(revokedRooms.get(roomId) ?? 0, value.notAfter as number));
         closeRoom(roomId, 4003, 'revoked');
         response.writeHead(204).end();
@@ -120,7 +112,7 @@ export function createRelayServer(options: RelayOptions): {
   const server = options.tls
     ? createHttpsServer({ cert: readFileSync(options.tls.certPath), key: readFileSync(options.tls.keyPath) }, listener)
     : createHttpServer(listener);
-  const websocket = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: MAX_RECORD_BYTES });
+  const websocket = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: REMOTE_LINK_LIMITS.recordBytes });
 
   function peer(room: Room, role: RelayRole): Peer | undefined {
     return role === 'host' ? room.host : room.controller;
@@ -172,8 +164,8 @@ export function createRelayServer(options: RelayOptions): {
       socket.destroy();
       return;
     }
-    const match = /^Bearer\s+([A-Za-z0-9._-]+)$/.exec(request.headers.authorization ?? '');
-    if (!match) {
+    const admissionToken = bearerToken(request.headers.authorization);
+    if (!admissionToken) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -195,7 +187,7 @@ export function createRelayServer(options: RelayOptions): {
     socket.once('close', disconnected);
     socket.once('end', disconnected);
     try {
-      const claim = verifyAdmissionClaim(match[1]!, options.publicKeys, options.issuer, Math.floor(now() / 1000));
+      const claim = verifyAdmissionClaim(admissionToken, options.publicKeys, options.issuer, Math.floor(now() / 1000));
       const attemptId = randomBytes(16).toString('hex');
       const lease = await Promise.race([
         options.redeem(claim, attemptId, controller.signal),
@@ -292,7 +284,7 @@ export function createRelayServer(options: RelayOptions): {
       return;
     }
     const bytes = Buffer.byteLength(data as Buffer);
-    if (bytes === 0 || bytes > MAX_RECORD_BYTES) {
+    if (bytes === 0 || bytes > REMOTE_LINK_LIMITS.recordBytes) {
       closeRoom(source.claim.roomId, 4005, 'invalid record');
       return;
     }
@@ -306,7 +298,7 @@ export function createRelayServer(options: RelayOptions): {
       source.socket.send(JSON.stringify({ type: 'peer_unavailable' }));
       return;
     }
-    if (destination.socket.bufferedAmount + bytes > MAX_BUFFERED_BYTES) {
+    if (destination.socket.bufferedAmount + bytes > REMOTE_LINK_LIMITS.totalBufferBytes) {
       closeRoom(source.claim.roomId, 4006, 'backpressure limit');
       return;
     }

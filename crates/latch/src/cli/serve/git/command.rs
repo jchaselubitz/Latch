@@ -70,20 +70,9 @@ pub(super) fn git_executable() -> &'static Path {
     static GIT: OnceLock<PathBuf> = OnceLock::new();
     GIT.get_or_init(|| {
         std::env::var_os("PATH")
-            .and_then(|path| {
-                std::env::split_paths(&path)
-                    .map(|dir| dir.join("git"))
-                    .find(|candidate| is_executable(candidate))
-            })
+            .and_then(|path| crate::util::find_on_path("git", &path))
             .unwrap_or_else(|| PathBuf::from("/usr/bin/git"))
     })
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
 }
 
 /// Runs `git <GLOBAL_ARGS> <args>` in `cwd`, reading at most `limit` bytes of

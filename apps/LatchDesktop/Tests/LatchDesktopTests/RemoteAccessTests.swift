@@ -107,6 +107,31 @@ final class RemoteAccessTests: XCTestCase {
         XCTAssertFalse(document.contains(material.relayURL))
     }
 
+    func testEnrollmentQRIsTheSharedPairingDocument() throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // LatchDesktopTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // LatchDesktop
+            .deletingLastPathComponent() // apps
+            .deletingLastPathComponent()
+            .appendingPathComponent("fixtures/remote-link/v1/pairing-document.json")
+        let expected = try JSONDecoder().decode(PairingDocument.self, from: Data(contentsOf: fixture))
+        let material = RemoteEnrollmentMaterial(
+            enrollmentID: expected.enrollmentId,
+            enrollmentSecret: expected.enrollmentSecret,
+            hostPublicKey: expected.hostPublicKey,
+            admissionCode: expected.admissionCode,
+            hostAdmission: "host-only-admission",
+            relayURL: "wss://relay.example/v1/connect",
+            expiresAt: expected.expiresAt,
+            controlPlane: expected.controlPlane,
+            macName: expected.macName
+        )
+        let document = try material.pairingDocument()
+        XCTAssertEqual(try JSONDecoder().decode(PairingDocument.self, from: Data(document.utf8)), expected)
+        XCTAssertTrue(document.hasPrefix(#"{"admissionCode":"#), "keys stay sorted")
+    }
+
     func testPendingEnrollmentCarriesExactKeyGrantAndComparison() throws {
         let key = String(repeating: "a", count: 64)
         let payload = """

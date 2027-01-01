@@ -1314,10 +1314,73 @@ def typescript_endpoints(capabilities: dict) -> str:
     )
 
 
+# Schema `$ref` targets that resolve to an already-named TypeScript type.
+TYPESCRIPT_REFS = {
+    "https://latch.cooperativ.dev/schemas/attention/v1/attention-incident.schema.json#/$defs/AttentionSessionSummary": "AttentionSessionSummary",
+    "git-commit-message.schema.json#/$defs/GitDraftReadiness": "GitDraftReadiness",
+}
+
+
+def typescript_type(node: dict, indent: str = "", named: dict | None = None) -> str:
+    """Render one schema node as a TypeScript type expression.
+
+    Optional (not `required`) properties get `?`; nullable ones get `| null`, so
+    "absent" and "null" stay distinguishable exactly as the schema says.
+    """
+    named = named or {}
+    if "$ref" in node:
+        return TYPESCRIPT_REFS[node["$ref"]]
+    if "const" in node:
+        return json.dumps(node["const"])
+    if "enum" in node:
+        return " | ".join(f"'{value}'" for value in node["enum"])
+    kinds = node["type"] if isinstance(node["type"], list) else [node["type"]]
+    nullable = "null" in kinds
+    kinds = [kind for kind in kinds if kind != "null"]
+    if len(kinds) != 1:
+        raise ValueError(f"unsupported schema union: {node}")
+    kind = kinds[0]
+    if kind == "object":
+        inner = indent + "  "
+        fields = ""
+        required = set(node.get("required", ()))
+        for name, child in node["properties"].items():
+            if "description" in child and name not in named:
+                fields += f"{inner}/** {child['description']} */\n"
+            expression = named.get(name) or typescript_type(child, inner)
+            fields += f"{inner}{name}{'' if name in required else '?'}: {expression};\n"
+        rendered = f"{{\n{fields}{indent}}}"
+    elif kind == "array":
+        rendered = f"{typescript_type(node['items'], indent)}[]"
+    else:
+        rendered = {"string": "string", "integer": "number", "number": "number", "boolean": "boolean"}[kind]
+    return f"{rendered} | null" if nullable else rendered
+
+
+def typescript_responses(documents: dict) -> str:
+    """Emit the session list and discovery documents from their schemas."""
+    sessions = documents["session-list.schema.json"]
+    capabilities = documents["gateway-capabilities.schema.json"]
+    row = sessions["properties"]["sessions"]["items"]
+    return (
+        "\n/** One row of `GET /v2/sessions` (and `latch list --json`). */\n"
+        f"export type SessionSummary = {typescript_type(row)};\n"
+        "export type ListReport = { sessions: SessionSummary[] };\n"
+        "/** `GET /v2/capabilities`: the protocol-major-2 discovery document. */\n"
+        "export type GatewayCapabilities = "
+        + typescript_type(
+            capabilities,
+            named={"endpoints": "GatewayEndpoints", "features": "GatewayFeatures"},
+        )
+        + ";\n"
+    )
+
+
 def typescript_source(schema_digest: str, capabilities: dict) -> str:
     return f'''// Generated from schemas/remote-access/v2/*.schema.json; do not edit by hand.
 // Canonical schema set SHA-256: {schema_digest}
 ''' + '''
+import type { AttentionSessionSummary } from './generated-attention.ts';
 
 export type TerminalCloseReason =
   | 'detached'
@@ -1794,7 +1857,7 @@ def main() -> None:
         RUST: rust_source(schema_digest) + draft_types("rust"),
         TYPESCRIPT: typescript_source(
             schema_digest, documents["gateway-capabilities.schema.json"]
-        ) + draft_types("typescript"),
+        ) + typescript_responses(documents) + draft_types("typescript"),
     }
     if sys.argv[1:] == ["--check"]:
         stale = [path for path, source in outputs.items() if not path.is_file() or path.read_text() != source]

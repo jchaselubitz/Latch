@@ -4,8 +4,8 @@ import Foundation
 ///
 /// The Mac emits them with or without fractional seconds, and with a fraction
 /// of any length, so no single formatter configuration reads them all.
-enum ContractDate {
-    static func parse(_ text: String) -> Date? {
+public enum ContractDate {
+    public static func parse(_ text: String) -> Date? {
         let formatter = ISO8601DateFormatter()
         if let date = formatter.date(from: text) { return date }
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

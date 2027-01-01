@@ -33,6 +33,11 @@ export function newId(prefix: string): string {
   return `${prefix}_${randomBytes(ID_BYTES).toString('hex')}`;
 }
 
+/** Generates an opaque relay room id matching `ROOM_ID_PATTERN`. */
+export function newRoomId(): string {
+  return randomBytes(SECRET_BYTES).toString('base64url');
+}
+
 /** Generates a hex secret of the relay's expected width. */
 export function newSecret(): string {
   return randomBytes(SECRET_BYTES).toString('hex');
@@ -58,12 +63,3 @@ export function subjectOf(token: string): string | null {
 }
 
 export const digestsMatch = constantTimeEqual;
-
-/** Extracts a bearer token from an `Authorization` header value. */
-export function bearerToken(header: string | undefined): string | null {
-  if (!header) {
-    return null;
-  }
-  const match = /^Bearer\s+([A-Za-z0-9._-]+)$/.exec(header.trim());
-  return match?.[1] ?? null;
-}

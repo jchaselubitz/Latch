@@ -33,7 +33,7 @@ final class SeveralMacsPairingTests: XCTestCase {
             "version": 1, "controlPlane": "https://control.example", "enrollmentId": id,
             "hostPublicKey": mac, "admissionCode": "\(id).\(String(repeating: "4", count: 64))",
             "enrollmentSecret": String(repeating: "5", count: 64),
-            "expiresAt": now.addingTimeInterval(240).timeIntervalSince1970, "macName": name,
+            "expiresAt": UInt64(now.addingTimeInterval(240).timeIntervalSince1970), "macName": name,
         ]
         return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
     }
@@ -56,7 +56,7 @@ final class SeveralMacsPairingTests: XCTestCase {
         XCTAssertEqual(Set(model.records.map(\.devicePublicKey)).count, 2)
         for record in model.records {
             let key = try identities.privateKey(for: record.devicePublicKey)
-            XCTAssertEqual(HexCoding.encode(key.publicKey.rawRepresentation), record.devicePublicKey)
+            XCTAssertEqual(LatchNotificationKit.HexCoding.encode(key.publicKey.rawRepresentation), record.devicePublicKey)
         }
 
         XCTAssertNotNil(model.select(studio))
@@ -237,7 +237,7 @@ private struct ApprovingEnrollmentProvider: RemoteEnrollmentProviding {
     func prepare(
         payload: PairingPayload, deviceName: String, permission: DevicePermission
     ) async throws -> any RemoteEnrollmentSession {
-        let key = HexCoding.encode(try identities.privateKey().publicKey.rawRepresentation)
+        let key = LatchNotificationKit.HexCoding.encode(try identities.privateKey().publicKey.rawRepresentation)
         let deviceID = "dev_\(key.prefix(8))"
         return Session(record: PairedDeviceRecord(
             deviceId: deviceID, name: deviceName, devicePublicKey: key,

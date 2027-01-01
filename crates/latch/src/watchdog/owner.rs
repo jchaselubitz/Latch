@@ -430,17 +430,10 @@ pub(crate) fn start_in_owner(
             // holds them in memory only.
             if let Some(running) = attention.as_ref() {
                 for watch in running.attention().preferences().explicit_watches {
-                    let agent = match watch.agent {
-                        crate::attention::contract::AttentionWatchAgent::Claude => {
-                            super::rules::Agent::ClaudeCode
-                        }
-                        crate::attention::contract::AttentionWatchAgent::Codex => {
-                            super::rules::Agent::Codex
-                        }
-                    };
-                    runtime
-                        .handle()
-                        .set_watch(&watch.session_ref, super::WatchSetting::Agent(agent));
+                    runtime.handle().set_watch(
+                        &watch.session_ref,
+                        super::WatchSetting::Agent(watch.agent.into()),
+                    );
                 }
             }
             attention

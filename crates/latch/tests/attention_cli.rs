@@ -797,7 +797,7 @@ fn any_command_starts_an_owner_when_sessions_run_and_none_holds_the_lock() {
     assert_ok(&output);
     let elapsed = started.elapsed();
     wait_until(
-        || harness.owner_running(),
+        || harness.owner_running() && harness.marker_pid().is_some_and(|fresh| fresh != pid),
         "`latch list` did not start the owner",
         Duration::from_secs(10),
     );

@@ -1,4 +1,5 @@
 import Foundation
+import LatchRemoteLinkCore
 
 /// QR-only inputs for Remote Link v1 enrollment. The admission code selects
 /// one provisional service record; the independent 256-bit secret binds the
@@ -52,36 +53,28 @@ extension PairingPayload {
     public static func parse(_ scanned: String, now: Date = Date()) throws -> PairingPayload {
         let trimmed = scanned.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let data = trimmed.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+              let probe = try? JSONDecoder().decode(VersionProbe.self, from: data)
         else { throw PairingPayloadError.notPairingMaterial }
-        guard let version = object["version"] as? Int else {
-            throw PairingPayloadError.notPairingMaterial
-        }
+        let version = probe.version
         guard version == supportedFormatVersion else {
             throw PairingPayloadError.unsupportedFormat(found: version, supported: supportedFormatVersion)
         }
-        guard let address = object["controlPlane"] as? String,
-              let controlPlane = URL(string: address),
-              let scheme = controlPlane.scheme?.lowercased(),
-              scheme == "https" || (scheme == "http" && Self.isLoopback(controlPlane.host)),
-              controlPlane.host != nil
+        let document = try decodeDocument(data)
+        guard let controlPlane = URL(string: document.controlPlane),
+              ControlPlaneAddress.isPermitted(controlPlane)
         else { throw PairingPayloadError.malformedField("controlPlane") }
-        let enrollmentId = try requiredString(object, "enrollmentId")
+        let enrollmentId = document.enrollmentId
         guard enrollmentId.range(of: #"^enr_[0-9a-f]{32}$"#, options: .regularExpression) != nil else {
             throw PairingPayloadError.malformedField("enrollmentId")
         }
-        let hostPublicKey = try hex(object, "hostPublicKey", bytes: 32)
-        let admissionCode = try requiredString(object, "admissionCode")
+        let hostPublicKey = try hex(document.hostPublicKey, "hostPublicKey", bytes: 32)
+        let admissionCode = document.admissionCode
         guard admissionCode.range(of: #"^enr_[0-9a-f]{32}\.[0-9a-f]{64}$"#, options: .regularExpression) != nil,
               admissionCode.hasPrefix(enrollmentId + ".") else {
             throw PairingPayloadError.malformedField("admissionCode")
         }
-        let enrollmentSecret = try hex(object, "enrollmentSecret", bytes: 32)
-        guard let expiry = object["expiresAt"] as? NSNumber else {
-            throw PairingPayloadError.malformedField("expiresAt")
-        }
-        let rawName = try requiredString(object, "macName")
-        let macName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let enrollmentSecret = try hex(document.enrollmentSecret, "enrollmentSecret", bytes: 32)
+        let macName = document.macName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !macName.isEmpty, macName.count <= 80,
               macName.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw PairingPayloadError.malformedField("macName")
@@ -93,7 +86,7 @@ extension PairingPayload {
             hostPublicKey: hostPublicKey,
             admissionCode: admissionCode,
             enrollmentSecret: enrollmentSecret,
-            expiresAt: Date(timeIntervalSince1970: expiry.doubleValue),
+            expiresAt: Date(timeIntervalSince1970: TimeInterval(document.expiresAt)),
             macName: macName
         )
         try payload.checkLifetime(now: now)
@@ -108,21 +101,31 @@ extension PairingPayload {
         }
     }
 
-    private static func hex(_ object: [String: Any], _ name: String, bytes: Int) throws -> String {
-        guard let value = object[name] as? String, HexCoding.isKey(value, bytes: bytes) else {
+    /// Read first and alone, so a document of another version is reported as
+    /// such rather than as whichever of its fields this build cannot read.
+    private struct VersionProbe: Decodable {
+        let version: Int
+    }
+
+    /// The Mac's document, with a missing or mistyped field reported by name.
+    private static func decodeDocument(_ data: Data) throws -> PairingDocument {
+        do {
+            return try JSONDecoder().decode(PairingDocument.self, from: data)
+        } catch DecodingError.keyNotFound(let key, _) {
+            throw PairingPayloadError.malformedField(key.stringValue)
+        } catch DecodingError.typeMismatch(_, let context),
+                DecodingError.valueNotFound(_, let context),
+                DecodingError.dataCorrupted(let context) {
+            throw PairingPayloadError.malformedField(context.codingPath.first?.stringValue ?? "document")
+        } catch {
+            throw PairingPayloadError.notPairingMaterial
+        }
+    }
+
+    private static func hex(_ value: String, _ name: String, bytes: Int) throws -> String {
+        guard HexCoding.isKey(value, bytes: bytes) else {
             throw PairingPayloadError.malformedField(name)
         }
         return value.lowercased()
-    }
-
-    private static func requiredString(_ object: [String: Any], _ name: String) throws -> String {
-        guard let value = object[name] as? String else {
-            throw PairingPayloadError.malformedField(name)
-        }
-        return value
-    }
-
-    private static func isLoopback(_ host: String?) -> Bool {
-        host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 }

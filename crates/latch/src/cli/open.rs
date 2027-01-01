@@ -273,9 +273,7 @@ fn open_iterm(request: ViewerRequest<'_>) -> anyhow::Result<ViewerArrival> {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
-    let shell = std::env::var_os("SHELL")
-        .filter(|value| std::path::Path::new(value).is_absolute())
-        .unwrap_or_else(|| "/bin/zsh".into());
+    let shell = crate::util::login_shell_path();
     // A noninteractive login shell may omit the CLI install directory from PATH.
     let latch = std::env::current_exe().context("cannot locate Latch for iTerm")?;
     let command = host_attach_command(shell, &latch, request.id.as_str());
@@ -582,7 +580,11 @@ mod tests {
     fn iterm_attach_works_without_latch_on_path() {
         let directory = tempfile::tempdir().unwrap();
         let latch = directory.path().join("Jake's latch");
-        std::os::unix::fs::symlink("/bin/echo", &latch).unwrap();
+        // A script stub rather than a symlink to /bin/echo: multi-call
+        // coreutils builds dispatch on argv[0] and reject an unknown name.
+        std::fs::write(&latch, "#!/bin/sh\nprintf '%s\\n' \"$*\"\n").unwrap();
+        std::fs::set_permissions(&latch, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let argv = split_shell_words(&host_attach_command("/bin/sh", &latch, "ses_01JTEST"));
         let output = std::process::Command::new("/bin/sh")
             .arg("-c")

@@ -154,13 +154,13 @@ public protocol PairedDeviceStoring: Sendable {
 
 /// Keychain-backed storage, used by the app.
 public struct KeychainPairedDeviceStore: PairedDeviceStoring {
-    private let item: KeychainItem
+    private let item: DeviceKeychainItem
 
     public init(
         service: String = "dev.cooperativ.latch.mobile",
         account: String = "paired-device"
     ) {
-        self.item = KeychainItem(service: service, account: account)
+        self.item = DeviceKeychainItem(service: service, account: account)
     }
 
     public func load() throws -> PairedDeviceRecord? {
@@ -265,7 +265,7 @@ public protocol PairedDeviceCollectionStoring: Sendable {
 /// Keychain-backed storage for several Macs, used by the app. One item holds
 /// them all, so the list and the selection always change together.
 public struct KeychainPairedDeviceCollectionStore: PairedDeviceCollectionStoring {
-    private let item: KeychainItem
+    private let item: DeviceKeychainItem
     /// The record a build that kept one pairing left behind.
     private let single: KeychainPairedDeviceStore
 
@@ -273,7 +273,7 @@ public struct KeychainPairedDeviceCollectionStore: PairedDeviceCollectionStoring
         service: String = "dev.cooperativ.latch.mobile",
         account: String = "paired-devices"
     ) {
-        item = KeychainItem(service: service, account: account)
+        item = DeviceKeychainItem(service: service, account: account)
         single = KeychainPairedDeviceStore(service: service)
     }
 

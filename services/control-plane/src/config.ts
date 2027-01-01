@@ -7,6 +7,8 @@
  * token: the control plane never learns one.
  */
 
+import { pem, required } from '../../env.ts';
+
 export interface Config {
   /** TCP port for the HTTP listener. Railway injects `PORT`. */
   readonly port: number;
@@ -70,14 +72,6 @@ export class ConfigError extends Error {}
 
 type Env = Record<string, string | undefined>;
 
-function required(env: Env, key: string): string {
-  const value = env[key]?.trim();
-  if (!value) {
-    throw new ConfigError(`${key} is required`);
-  }
-  return value;
-}
-
 function optional(env: Env, key: string, fallback: string): string {
   const value = env[key]?.trim();
   return value ? value : fallback;
@@ -115,7 +109,7 @@ function boolean(env: Env, key: string, fallback: boolean): boolean {
  */
 export function loadConfig(env: Env): Config {
   const operatorSecret = env.OPERATOR_SECRET?.trim() ?? '';
-  const admissionPrivateKeyPem = env.ADMISSION_PRIVATE_KEY_PEM?.replace(/\\n/g, '\n').trim() ?? '';
+  const admissionPrivateKeyPem = pem(env.ADMISSION_PRIVATE_KEY_PEM);
   const relayServiceToken = env.RELAY_SERVICE_TOKEN?.trim() ?? '';
   const relayInvalidationSecret = env.RELAY_INVALIDATION_SECRET?.trim() ?? '';
   for (const [name, value] of [
@@ -127,7 +121,7 @@ export function loadConfig(env: Env): Config {
   }
   const apnsKeyId = env.APNS_KEY_ID?.trim() ?? '';
   const apnsTeamId = env.APNS_TEAM_ID?.trim() ?? '';
-  const apnsPrivateKeyPem = env.APNS_PRIVATE_KEY_PEM?.replace(/\\n/g, '\n').trim() ?? '';
+  const apnsPrivateKeyPem = pem(env.APNS_PRIVATE_KEY_PEM);
   const apnsEnvironment = optional(env, 'APNS_ENVIRONMENT', 'sandbox');
   if (apnsEnvironment !== 'sandbox' && apnsEnvironment !== 'production') {
     throw new ConfigError('APNS_ENVIRONMENT must be sandbox or production');
@@ -141,7 +135,7 @@ export function loadConfig(env: Env): Config {
   return {
     port: integer(env, 'PORT', 8080, 1, 65_535),
     host: optional(env, 'HOST', '0.0.0.0'),
-    databaseUrl: required(env, 'DATABASE_URL'),
+    databaseUrl: required(env, 'DATABASE_URL', ConfigError),
     databasePoolSize: integer(env, 'DATABASE_POOL_SIZE', 10, 1, 100),
     databaseSslRejectUnauthorized: boolean(env, 'DATABASE_SSL_REJECT_UNAUTHORIZED', true),
     migrateOnBoot: boolean(env, 'MIGRATE_ON_BOOT', true),

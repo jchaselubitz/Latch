@@ -1,4 +1,5 @@
 import Foundation
+import LatchRemoteLinkCore
 
 /// The fixed sentences the phone says about an incident.
 ///

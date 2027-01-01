@@ -23,6 +23,7 @@ use crate::attention::delivery::files::{
 };
 use crate::attention::delivery::mcp_events::{self, EVENT_NAME};
 use crate::attention::delivery::webhook::{self, HttpTransport, SystemResolver};
+use crate::attention::valid_session_ref;
 use crate::cli::attention::service::{Service, ServiceError};
 
 /// How long the callback has to answer the verification challenge.
@@ -172,7 +173,7 @@ impl Service {
             )));
         }
         if let Some(session) = &request.arguments.session_ref {
-            if !super::super::destinations::valid_session_ref(session) {
+            if !valid_session_ref(session) {
                 return Err(ServiceError::Invalid(
                     "arguments.session_ref: not a session id".to_owned(),
                 ));

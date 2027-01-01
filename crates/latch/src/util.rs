@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn since_epoch() -> Duration {
@@ -49,6 +50,47 @@ pub(crate) fn floor_char_boundary(s: &str, index: usize) -> usize {
         index -= 1;
     }
     index
+}
+
+/// The smallest char boundary of `s` that is at least `index`, or `s.len()`.
+pub(crate) fn ceil_char_boundary(s: &str, index: usize) -> usize {
+    let mut index = index.min(s.len());
+    while !s.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
+/// Whether `path` is a regular file (after symlinks) with any execute bit.
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+/// The first executable `name` in the directories of `path`, a `PATH` value.
+pub(crate) fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|directory| directory.join(name))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+/// The owner's login shell: `$SHELL` when it is absolute, else `/bin/zsh`.
+pub(crate) fn login_shell_path() -> PathBuf {
+    std::env::var_os("SHELL")
+        .filter(|value| Path::new(value).is_absolute())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
+}
+
+/// Untrusted text made safe to display: control characters dropped, then cut
+/// at `max_chars` characters (not bytes).
+pub(crate) fn display_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|character| !character.is_control())
+        .take(max_chars)
+        .collect()
 }
 
 /// Wraps a value as a single POSIX shell word.

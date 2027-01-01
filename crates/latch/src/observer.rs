@@ -270,26 +270,22 @@ pub fn queue_claude_bridge_command(
     mut payload: serde_json::Map<String, Value>,
 ) -> anyhow::Result<PathBuf> {
     let inbox = paths.conversation_bridge_inbox();
-    fs::create_dir_all(&inbox)?;
-    fs::set_permissions(&inbox, fs::Permissions::from_mode(DIR_MODE))?;
+    crate::fsio::ensure_private_dir(&inbox)?;
     payload.insert("id".to_owned(), Value::from(id));
     payload.insert("kind".to_owned(), Value::from(kind));
     let nanos = crate::util::unix_nanos();
     let name = format!("{nanos:032}-{}", std::process::id());
     let path = inbox.join(format!("{name}.json"));
     // The module may take the command the instant it carries its final name,
-    // so everything, its mode included, is settled before the rename.
-    let staged = inbox.join(format!(".{name}.staged"));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(FILE_MODE)
-        .open(&staged)
-        .with_context(|| format!("cannot write {}", staged.display()))?;
-    file.write_all(&serde_json::to_vec(&Value::Object(payload))?)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&staged, &path)?;
+    // so everything, its mode included, is settled before the rename. The
+    // staged name ends in `.tmp`, which the module never takes.
+    let bytes = serde_json::to_vec(&Value::Object(payload))?;
+    let staged = crate::fsio::write_private_temp(&path, &bytes, FILE_MODE)
+        .with_context(|| format!("cannot stage {}", path.display()))?;
+    if let Err(error) = fs::rename(&staged, &path) {
+        let _ = fs::remove_file(&staged);
+        return Err(error.into());
+    }
     Ok(path)
 }
 
