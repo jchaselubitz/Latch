@@ -371,13 +371,8 @@ pub(super) fn inspect(home: &LatchHome, id: &SessionId) -> Result<Option<Session
 
 /// Exit records survive an orderly daemon shutdown and a subsequent reboot.
 pub(crate) fn retained_exit(paths: &SessionPaths) -> Result<Option<latchd::protocol::Exit>> {
-    match fs::read(paths.dir().join(latchd::paths::EXIT_RECORD)) {
-        Ok(bytes) => Ok(Some(
-            serde_json::from_slice(&bytes).context("cannot read retained exit")?,
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    latchd::paths::read_json(paths.dir(), latchd::paths::EXIT_RECORD)
+        .context("cannot read retained exit")
 }
 
 pub(super) fn pane_metrics(home: &LatchHome, id: &SessionId) -> Result<PaneMetrics> {

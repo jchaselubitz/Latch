@@ -24,10 +24,7 @@ pub(super) struct Session {
 }
 
 pub(super) fn discover(root: &Path, inventory: &Inventory) -> Result<Vec<Session>> {
-    let uid = unsafe { libc::getuid() };
-    let base = std::env::var_os("LATCHD_SOCKET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/latchd-{uid}")));
+    let base = paths::socket_base();
     let physical_base = platform_path(&base);
     let base_meta = files::metadata(&physical_base)?;
     if let Some(meta) = &base_meta {
@@ -121,12 +118,8 @@ pub(super) fn discover(root: &Path, inventory: &Inventory) -> Result<Vec<Session
     }
 
     if base_meta.is_some() {
-        let sample = paths::socket_path_at(&physical_base, root, "ses_probe")?;
-        let prefix = sample
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix("ses_probe.sock"))
-            .unwrap();
+        let prefix = paths::socket_name_prefix(root);
+        let prefix = prefix.as_str();
         for entry in fs::read_dir(&physical_base)? {
             let entry = entry?;
             if entry

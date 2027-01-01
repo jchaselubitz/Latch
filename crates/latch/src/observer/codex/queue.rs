@@ -155,9 +155,7 @@ pub(crate) fn submit(
     }
     stream.set_write_timeout(Some(remaining))?;
     stream.set_read_timeout(Some(remaining))?;
-    let mut frame = (body.len() as u32).to_be_bytes().to_vec();
-    frame.extend(body);
-    stream.write_all(&frame)?;
+    latchd::protocol::write_frame_bytes(&mut stream, &body)?;
     let mut reply = [0];
     stream.read_exact(&mut reply)?;
     match reply[0] {

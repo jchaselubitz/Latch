@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use latch::cli::remote_access::{
-    authorize_enrollment, remote_link_identity, validate_device_name, DevicePermission,
+    authorize_enrollment, remote_link_identity, validate_control_plane_device_id,
+    validate_device_name, DevicePermission,
 };
 use latch::session::paths::LatchHome;
 use latch_transport::link::{
@@ -101,7 +102,7 @@ pub(super) async fn run_enrollment(
         let proposal: EnrollmentProposal = read_json_line(&mut stream).await?;
         validate_proposal(&proposal, enrollment_id, &link.remote_public_key)?;
         let controller_key = decode_key(&proposal.controller_public_key)?;
-        let permission = permission_name(proposal.permission);
+        let permission = proposal.permission.as_header_value();
         let comparison = link.enrollment_comparison(enrollment_id, &controller_key, permission)?;
         emit_json(&serde_json::json!({
             "type": "enrollment_pending",
@@ -186,12 +187,12 @@ fn validate_proposal(
     if proposal.r#type != "enrollment_proposal"
         || proposal.version != 1
         || proposal.enrollment_id != enrollment_id
-        || proposal.provisional_device_id.is_empty()
-        || proposal.provisional_device_id.len() > 96
         || decode_key(&proposal.controller_public_key)? != authenticated_key
     {
         bail!("enrollment proposal does not match the authenticated controller");
     }
+    validate_control_plane_device_id(&proposal.provisional_device_id)
+        .context("enrollment proposal has an invalid provisional device id")?;
     // Checked before the proposal is shown to the owner; `authorize_enrollment`
     // checks again before anything is stored.
     validate_device_name(&proposal.name)
@@ -231,14 +232,6 @@ fn validate_mirrored(
         bail!("enrollment mirror does not match the committed proposal");
     }
     Ok(())
-}
-
-fn permission_name(permission: DevicePermission) -> &'static str {
-    match permission {
-        DevicePermission::Observe => "observe",
-        DevicePermission::Interact => "interact",
-        DevicePermission::Control => "control",
-    }
 }
 
 async fn read_json_line<T: DeserializeOwned>(
@@ -283,14 +276,15 @@ async fn write_json_line(
 mod tests {
     use super::*;
 
-    const ENROLLMENT: &str = "enr_fixture_00000001";
+    const ENROLLMENT: &str = "enr_0123456789abcdef0123456789abcdef";
+    const PROVISIONAL_DEVICE: &str = "dev_0123456789abcdef0123456789abcdef";
 
     fn proposal(name: &str) -> EnrollmentProposal {
         EnrollmentProposal {
             r#type: "enrollment_proposal".into(),
             version: 1,
             enrollment_id: ENROLLMENT.into(),
-            provisional_device_id: "dev_fixture_00000001".into(),
+            provisional_device_id: PROVISIONAL_DEVICE.into(),
             controller_public_key: "22".repeat(32),
             name: name.into(),
             permission: DevicePermission::Control,
@@ -322,5 +316,24 @@ mod tests {
     fn an_ordinary_device_name_is_accepted() {
         validate("Jake's iPhone (work)").unwrap();
         validate(&"a".repeat(80)).unwrap();
+    }
+
+    #[test]
+    fn a_provisional_device_id_must_be_a_control_plane_device_id() {
+        let uppercase = format!("dev_{}", "A".repeat(32));
+        let padded = format!(" {PROVISIONAL_DEVICE}");
+        for id in [
+            "",
+            "dev_fixture_00000001",
+            uppercase.as_str(),
+            padded.as_str(),
+        ] {
+            let mut proposal = proposal("Jake's iPhone");
+            proposal.provisional_device_id = id.into();
+            assert!(
+                validate_proposal(&proposal, ENROLLMENT, &[0x22; 32]).is_err(),
+                "{id:?} should be rejected"
+            );
+        }
     }
 }

@@ -381,6 +381,15 @@ pub enum Event {
 /// Writes one frame.
 pub fn write_frame<T: Serialize>(writer: &mut impl Write, value: &T) -> io::Result<()> {
     let body = serde_json::to_vec(value).map_err(io::Error::other)?;
+    write_frame_bytes(writer, &body)
+}
+
+/// Writes one frame whose body is already encoded: a 4-byte big-endian
+/// length, then `body`, in a single write.
+///
+/// For callers that must measure the encoded body against a tighter limit of
+/// their own before sending it. A body over [`MAX_FRAME`] is refused.
+pub fn write_frame_bytes(writer: &mut impl Write, body: &[u8]) -> io::Result<()> {
     if body.len() > MAX_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -389,7 +398,7 @@ pub fn write_frame<T: Serialize>(writer: &mut impl Write, value: &T) -> io::Resu
     }
     let mut out = Vec::with_capacity(body.len() + 4);
     out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    out.extend_from_slice(&body);
+    out.extend_from_slice(body);
     writer.write_all(&out)?;
     writer.flush()
 }

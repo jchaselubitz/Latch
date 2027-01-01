@@ -29,9 +29,13 @@ pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     Ok(uid)
 }
 
-/// The uid of the process at the other end of `stream`.
+/// The kernel's `SO_PEERCRED` record for the process at the other end of
+/// `stream`.
+///
+/// A reply of any size other than a whole `ucred` is refused rather than
+/// read, so a short write can never pass zeroed fields off as root or pid 0.
 #[cfg(target_os = "linux")]
-pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+fn peer_credentials(stream: &UnixStream) -> io::Result<libc::ucred> {
     let fd = stream.as_raw_fd();
     // SAFETY: getsockopt writes a ucred and its length into storage we own.
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
@@ -54,7 +58,40 @@ pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
             "SO_PEERCRED returned an unexpected size",
         ));
     }
-    Ok(credentials.uid)
+    Ok(credentials)
+}
+
+/// The uid of the process at the other end of `stream`.
+#[cfg(target_os = "linux")]
+pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    peer_credentials(stream).map(|credentials| credentials.uid)
+}
+
+/// The kernel-reported pid of the process at the other end of `stream`.
+#[cfg(target_os = "linux")]
+pub fn peer_pid(stream: &UnixStream) -> io::Result<i32> {
+    peer_credentials(stream).map(|credentials| credentials.pid)
+}
+
+/// The kernel-reported pid of the process at the other end of `stream`.
+#[cfg(target_os = "macos")]
+pub fn peer_pid(stream: &UnixStream) -> io::Result<i32> {
+    let mut pid: libc::pid_t = 0;
+    let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
+    // SAFETY: the connected socket and correctly sized output buffer are live.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            std::ptr::from_mut(&mut pid).cast(),
+            &mut size,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
 }
 
 /// The uid of the process at the other end of `stream`.
@@ -105,5 +142,12 @@ mod tests {
         assert!(is_same_user(&a));
         assert!(is_same_user(&b));
         require_same_user(&a).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_socketpair_peer_is_this_process() {
+        let (a, _b) = UnixStream::pair().unwrap();
+        assert_eq!(peer_pid(&a).unwrap(), std::process::id() as i32);
     }
 }

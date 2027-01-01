@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use latch_transport::link::{
-    LanRecordIo, LinkConfig, LinkError, LinkStageTimings, SecureLink, WssControl, WssRecordIo,
+    is_shareable_lan_address, LanRecordIo, LinkConfig, LinkError, LinkStageTimings, SecureLink,
+    WssControl, WssRecordIo,
 };
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use tokio::sync::{mpsc, Semaphore};
@@ -187,14 +188,8 @@ pub(super) fn advertise_lan(
     peer_public: &[u8],
     port: u16,
 ) -> anyhow::Result<ServiceDaemon> {
-    let identity = local_public
-        .iter()
-        .map(|value| format!("{value:02x}"))
-        .collect::<String>();
-    let peer = peer_public
-        .iter()
-        .map(|value| format!("{value:02x}"))
-        .collect::<String>();
+    let identity = latch::hex::encode(local_public);
+    let peer = latch::hex::encode(peer_public);
     let instance = format!("latch-{}-{}", &identity[..12], &peer[..12]);
     let service = ServiceInfo::new(
         "_latch-remote._tcp.local.",
@@ -221,8 +216,10 @@ pub(super) fn advertise_lan(
 }
 
 /// Addresses of interfaces a phone on the same network can reach: `en*`
-/// only (no loopback, link-local, tunnel, peer-to-peer, or VM bridge
-/// interfaces). IPv4 first so the common case connects on the first try.
+/// only (no loopback, tunnel, peer-to-peer, or VM bridge interfaces), and
+/// only non-link-local addresses the phone itself accepts as LAN targets
+/// ([`is_shareable_lan_address`]). IPv4 first so the common case connects on
+/// the first try.
 fn lan_addresses() -> Vec<String> {
     let mut v4 = Vec::new();
     let mut v6 = Vec::new();
@@ -238,22 +235,28 @@ fn lan_addresses() -> Vec<String> {
             if interface.is_loopback() || !name.starts_with("en") {
                 continue;
             }
-            match interface.ip() {
-                std::net::IpAddr::V4(ip) => {
-                    if !ip.is_link_local() && !ip.is_unspecified() {
-                        v4.push(ip.to_string());
-                    }
-                }
-                std::net::IpAddr::V6(ip) => {
-                    let link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
-                    if !link_local && !ip.is_unspecified() {
-                        v6.push(ip.to_string());
-                    }
-                }
+            let ip = interface.ip();
+            // The phone's rule, minus link-local: a link-local address is
+            // only dialable with a zone the TXT record cannot carry, so
+            // advertising it would only add a failed connect per reconnect.
+            if !is_shareable_lan_address(ip) || is_link_local(ip) {
+                continue;
+            }
+            match ip {
+                std::net::IpAddr::V4(_) => v4.push(ip.to_string()),
+                std::net::IpAddr::V6(_) => v6.push(ip.to_string()),
             }
         }
     }
     v4.extend(v6);
     v4.truncate(8);
     v4
+}
+
+/// IPv4 169.254.0.0/16 or IPv6 fe80::/10.
+fn is_link_local(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
 }

@@ -1,8 +1,11 @@
 //! Lowercase hexadecimal, the one text encoding Latch uses for digests, keys,
 //! tokens, and path keys.
+//!
+//! [`encode`] and [`decode`] are public so sibling crates (the Remote Link
+//! helper) share the one strict spelling instead of carrying their own.
 
 /// Encodes `bytes` as lowercase hex.
-pub(crate) fn encode(bytes: &[u8]) -> String {
+pub fn encode(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -27,7 +30,7 @@ pub(crate) fn is_lower_hex_in(value: &str, lengths: std::ops::RangeInclusive<usi
 
 /// Decodes strictly lowercase hex, or `None` for an odd length or any other
 /// character. Uppercase is refused so a value has exactly one spelling.
-pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
+pub fn decode(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 {
         return None;
     }

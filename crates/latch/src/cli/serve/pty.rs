@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::RawFd;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
@@ -47,41 +47,14 @@ pub struct PtyChild {
 impl PtyChild {
     /// Spawns `latch attach <session>` with the PTY as its controlling terminal.
     pub fn spawn(request: SpawnAttachRequest<'_>) -> io::Result<Self> {
-        let mut master_fd: libc::c_int = -1;
-        let mut slave_fd: libc::c_int = -1;
-        let mut size = libc::winsize {
-            ws_row: request.rows.max(1),
-            ws_col: request.cols.max(1),
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        // The winsize parameter is `*mut winsize` on Apple platforms and
-        // `*const winsize` on glibc. A raw `*mut` satisfies both — it coerces
-        // to `*const` — where a `&mut` borrow reads as gratuitous on Linux.
-        let size_ptr: *mut libc::winsize = &mut size;
-        // SAFETY: `openpty` writes the two file descriptors and optional name
-        // and termios. We pass null for the unused outputs and stack storage
-        // for the fds and winsize.
-        let opened = unsafe {
-            libc::openpty(
-                &mut master_fd,
-                &mut slave_fd,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                size_ptr,
-            )
-        };
-        if opened != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `openpty` succeeded, so both descriptors are open and uniquely
-        // owned by this function.
-        let master = unsafe { File::from_raw_fd(master_fd) };
-        let slave = unsafe { File::from_raw_fd(slave_fd) };
-        set_cloexec(master.as_raw_fd())?;
+        // A zero dimension is not a size any terminal program can use, so
+        // the attach always starts with at least one row and column.
+        let (master, slave) = latchd::pty::open_pty(request.cols.max(1), request.rows.max(1))?;
+        let master = File::from(master);
+        let slave = File::from(slave);
         set_nonblocking(master.as_raw_fd())?;
 
-        set_cloexec(slave.as_raw_fd())?;
+        latchd::pty::set_cloexec(slave.as_raw_fd())?;
         let mut command = Command::new(request.latch_bin);
         command
             .arg("attach")
@@ -181,18 +154,6 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-fn set_cloexec(fd: RawFd) -> io::Result<()> {
-    // SAFETY: `fd` is an open descriptor owned by the caller.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
         return Err(io::Error::last_os_error());
     }
     Ok(())

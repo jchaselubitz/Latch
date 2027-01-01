@@ -70,37 +70,7 @@ impl Client {
     /// Returns the kernel-reported process ID of the connected peer.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn peer_pid(&self) -> std::io::Result<i32> {
-        use std::os::fd::AsRawFd;
-        #[cfg(target_os = "linux")]
-        let (level, name, mut value) = (
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            libc::ucred {
-                pid: 0,
-                uid: 0,
-                gid: 0,
-            },
-        );
-        #[cfg(target_os = "macos")]
-        let (level, name, mut value) = (libc::SOL_LOCAL, libc::LOCAL_PEERPID, 0_i32);
-        let mut size = std::mem::size_of_val(&value) as libc::socklen_t;
-        // SAFETY: the connected socket and correctly sized output buffer are live.
-        let result = unsafe {
-            libc::getsockopt(
-                self.stream.as_raw_fd(),
-                level,
-                name,
-                std::ptr::from_mut(&mut value).cast(),
-                &mut size,
-            )
-        };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        #[cfg(target_os = "linux")]
-        return Ok(value.pid);
-        #[cfg(target_os = "macos")]
-        return Ok(value);
+        peer::peer_pid(&self.stream)
     }
 
     /// Changes the deadline used by subsequent exchanges on this persistent
