@@ -216,6 +216,11 @@ fn classify(path: &[&str]) -> Option<Kind> {
         {
             File
         }
+        ["sessions", id, name]
+            if session(id) && (random_temp(name, "meta.json") || legacy_meta_temp(name)) =>
+        {
+            File
+        }
         ["sessions", id, "launch.pipe"] if session(id) => Pipe,
         ["sessions", id, "codex.sock"] if session(id) => Socket,
         ["sessions", id, "conversation-bridge-inbox" | "conversation-elicitation-answers"]
@@ -224,11 +229,18 @@ fn classify(path: &[&str]) -> Option<Kind> {
             Directory
         }
         ["sessions", id, "conversation-bridge-inbox" | "conversation-elicitation-answers", name]
-            if session(id) && suffixed(name, ".json") =>
+            if session(id) && (suffixed(name, ".json") || spool_temp(name)) =>
         {
             File
         }
         ["conversations", id, "compact.json" | "transitions.jsonl"] if session(id) => File,
+        ["conversations", id, name]
+            if session(id)
+                && (random_temp(name, "compact.json")
+                    || random_temp(name, "transitions.jsonl")) =>
+        {
+            File
+        }
         ["watchdog", "headless.pid" | "headless.spawned"] => Runtime,
         ["watchdog", "headless.log"] => File,
         ["watchdog", "owner.sock"] => Socket,
@@ -363,6 +375,13 @@ fn suffixed_random_temp(name: &str, suffix: &str) -> bool {
         })
 }
 
+/// `.meta.json.tmp-<pid>`, the fixed-per-process name metadata writes used
+/// before they went through [`crate::fsio`].
+fn legacy_meta_temp(name: &str) -> bool {
+    name.strip_prefix(".meta.json.tmp-")
+        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|c| c.is_ascii_digit()))
+}
+
 fn spool_temp(name: &str) -> bool {
     suffixed_random_temp(name, ".json")
 }
@@ -383,7 +402,19 @@ mod tests {
 
     #[test]
     fn atomic_write_temporaries_are_classified_like_their_targets() {
-        let cases: [(&[&str], &str, Kind); 7] = [
+        let cases: [(&[&str], &str, Kind); 11] = [
+            (&["sessions", "ses_a1"], "meta.json", Kind::File),
+            (
+                &["sessions", "ses_a1", "conversation-bridge-inbox"],
+                "00000000000000000000000000000001-42.json",
+                Kind::File,
+            ),
+            (&["conversations", "ses_a1"], "compact.json", Kind::File),
+            (
+                &["conversations", "ses_a1"],
+                "transitions.jsonl",
+                Kind::File,
+            ),
             (&["attention"], "state.json", Kind::File),
             (&["attention", "mcp"], "dst_a.sha256", Kind::Secret),
             (&["remote-access"], "identity.json", Kind::Secret),
@@ -413,6 +444,11 @@ mod tests {
             let path: Vec<&str> = dir.iter().copied().chain([name.as_str()]).collect();
             assert_eq!(classify(&path), Some(kind), "{path:?}");
         }
+        assert_eq!(
+            classify(&["sessions", "ses_a1", ".meta.json.tmp-123"]),
+            Some(Kind::File)
+        );
+        assert_eq!(classify(&["sessions", "ses_a1", ".meta.json.tmp-"]), None);
         assert_eq!(
             classify(&["attention", "mcp", ".dst_a.sha256.0123.tmp"]),
             None,

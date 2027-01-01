@@ -1,8 +1,6 @@
 //! Small metadata sidecar for display and launch fields the kernel does not own.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -276,24 +274,14 @@ fn write_atomic<T: Serialize>(request: AtomicWrite<'_, T>) -> Result<(), MetaErr
         path: request.path.to_owned(),
         detail: error.to_string(),
     })?;
-    let parent = request.path.parent().expect("session files have a parent");
-    let temp = parent.join(format!(".meta.json.tmp-{}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(FILE_MODE)
-        .open(&temp)
-        .map_err(|source| MetaError::Io {
-            path: temp.clone(),
-            source,
-        })?;
-    file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|source| MetaError::Io {
-            path: temp.clone(),
-            source,
-        })?;
-    drop(file);
+    let io_error = |source| MetaError::Io {
+        path: request.path.to_owned(),
+        source,
+    };
+    // The temporary is created exclusively, never through a symlink, and has
+    // its final mode before it is published under the real name.
+    let temp =
+        crate::fsio::write_private_temp(request.path, &bytes, FILE_MODE).map_err(io_error)?;
     let result = if request.exclusive {
         fs::hard_link(&temp, request.path).map_err(|source| {
             if source.kind() == std::io::ErrorKind::AlreadyExists {
@@ -301,26 +289,14 @@ fn write_atomic<T: Serialize>(request: AtomicWrite<'_, T>) -> Result<(), MetaErr
                     path: request.path.to_owned(),
                 }
             } else {
-                MetaError::Io {
-                    path: request.path.to_owned(),
-                    source,
-                }
+                io_error(source)
             }
         })
     } else {
-        fs::rename(&temp, request.path).map_err(|source| MetaError::Io {
-            path: request.path.to_owned(),
-            source,
-        })
+        fs::rename(&temp, request.path).map_err(io_error)
     };
     let _ = fs::remove_file(&temp);
-    result?;
-    fs::set_permissions(request.path, fs::Permissions::from_mode(FILE_MODE)).map_err(|source| {
-        MetaError::Io {
-            path: request.path.to_owned(),
-            source,
-        }
-    })
+    result
 }
 
 #[cfg(test)]
@@ -350,6 +326,39 @@ mod tests {
             display: &display,
             created_at: "2026-08-13T00:00:00Z",
         })
+    }
+
+    #[test]
+    fn writes_are_private_exclusive_and_leave_no_temporary() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = SessionPaths::new(temp.path());
+        let mut meta = derive_argv(vec!["/bin/zsh".to_owned()]);
+        write_once(&paths, &meta).unwrap();
+        assert!(matches!(
+            write_atomic(AtomicWrite {
+                path: &paths.meta(),
+                value: &meta,
+                exclusive: true,
+            }),
+            Err(MetaError::AlreadyWritten { .. })
+        ));
+        meta.name = "renamed".to_owned();
+        update(&paths, &meta).unwrap();
+        assert_eq!(read(&paths).unwrap().name, "renamed");
+        let mode = fs::metadata(paths.meta()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, FILE_MODE);
+        let names: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["meta.json"]);
+        // A crash between staging and publishing leaves a name uninstall's
+        // inventory recognises as this file's temporary.
+        let staged = crate::fsio::write_private_temp(&paths.meta(), b"{}", FILE_MODE).unwrap();
+        let staged = staged.file_name().unwrap().to_str().unwrap();
+        assert!(crate::fsio::is_temp_for(staged, "meta.json"), "{staged}");
     }
 
     #[test]

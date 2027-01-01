@@ -21,7 +21,7 @@ use crate::session::manifest::{
     AgentKind, DisplayMetadata, LaunchManifest, LaunchRequest, LoginShell, TerminalSize,
 };
 use crate::session::meta;
-use crate::session::paths::{LatchHome, SessionId, SessionPaths, FILE_MODE};
+use crate::session::paths::{LatchHome, SessionId, SessionPaths};
 use anyhow::{bail, Context};
 
 pub(crate) mod saved_chat;
@@ -1072,29 +1072,17 @@ fn find_session_by_external_run(
 /// Advisory exclusive lock serializing remote session creation for one Latch
 /// home.
 struct CreationLock {
-    file: File,
+    _lock: crate::session::lifecycle::ExclusiveLock,
 }
 
 impl CreationLock {
     fn acquire(home: &LatchHome) -> anyhow::Result<Self> {
         let path = home.root().join("create.lock");
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(FILE_MODE)
-            .open(&path)
+        let file = crate::session::lifecycle::open_lock_file(&path)
             .with_context(|| format!("cannot open the creation lock {}", path.display()))?;
-        crate::session::lifecycle::lock_blocking(&file, libc::LOCK_EX)
+        let lock = crate::session::lifecycle::ExclusiveLock::lock(file)
             .with_context(|| format!("cannot lock {}", path.display()))?;
-        Ok(Self { file })
-    }
-}
-
-impl Drop for CreationLock {
-    fn drop(&mut self) {
-        crate::session::lifecycle::unlock(&self.file);
+        Ok(Self { _lock: lock })
     }
 }
 

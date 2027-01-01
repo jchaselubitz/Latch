@@ -541,20 +541,10 @@ fn resume_operation(home: &LatchHome, meta: &meta::SessionMeta) -> anyhow::Resul
     Ok(None)
 }
 
-fn lock_observation(path: &Path) -> anyhow::Result<File> {
-    let lock = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .mode(FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path.with_extension("lock"))?;
+fn lock_observation(path: &Path) -> anyhow::Result<crate::session::lifecycle::ExclusiveLock> {
     // Observer callbacks can overlap. This lock is independent of creation.
-    anyhow::ensure!(
-        crate::session::lifecycle::lock_blocking(&lock, libc::LOCK_EX).is_ok(),
-        "cannot lock chat observation"
-    );
-    Ok(lock)
+    crate::session::lifecycle::ExclusiveLock::acquire(&path.with_extension("lock"))
+        .context("cannot lock chat observation")
 }
 
 fn observation(home: &LatchHome, session_id: &str) -> anyhow::Result<Option<Observation>> {

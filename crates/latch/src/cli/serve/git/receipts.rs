@@ -213,7 +213,8 @@ pub(crate) fn claim(home: &LatchHome, stored: &Stored) -> anyhow::Result<Claim> 
     let _ = fs::remove_file(&temporary);
     match linked {
         Ok(()) => {
-            sync_dir(&dir);
+            // Best effort: the receipt is already published.
+            let _ = crate::fsio::sync_dir(&dir);
             Ok(Claim::Claimed)
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -236,7 +237,8 @@ pub(crate) fn save(home: &LatchHome, stored: &Stored) -> anyhow::Result<()> {
         &encode(stored)?,
         crate::fsio::WriteOptions::no_dir_sync(),
     )?;
-    sync_dir(&dir);
+    // Best effort: the replacement is already published.
+    let _ = crate::fsio::sync_dir(&dir);
     Ok(())
 }
 
@@ -254,13 +256,7 @@ pub(crate) fn try_worktree_lock(home: &LatchHome, root: &Path) -> std::io::Resul
     let dir = home.root().join("git").join("worktree-locks");
     crate::fsio::ensure_private_dir(&dir)?;
     let key = super::status::hex(&Sha256::digest(root.as_os_str().as_bytes()));
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join(key))?;
+    let lock = crate::session::lifecycle::open_lock_file(&dir.join(key))?;
     match crate::session::lifecycle::try_lock(&lock, libc::LOCK_EX) {
         Ok(()) => Ok(Some(lock)),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
@@ -280,13 +276,6 @@ fn write_temporary(path: &Path, stored: &Stored) -> anyhow::Result<PathBuf> {
         &encode(stored)?,
         FILE_MODE,
     )?)
-}
-
-/// Flushes the folder entry so a new or renamed receipt survives a crash.
-fn sync_dir(dir: &Path) {
-    if let Ok(handle) = File::open(dir) {
-        let _ = handle.sync_all();
-    }
 }
 
 // Do not delete accepted request IDs. A delayed client can replay any old

@@ -50,6 +50,46 @@ pub(crate) fn held_by_other(path: &Path) -> bool {
     false
 }
 
+/// Opens (creating if missing) a private lock file for `flock`: read-write,
+/// mode 0600, never through a symlink, and without truncating what a holder
+/// may have recorded in it.
+pub(crate) fn open_lock_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(super::paths::FILE_MODE)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// An exclusive advisory `flock` that waits for other holders and is
+/// released when dropped (or when the process exits).
+#[derive(Debug)]
+pub(crate) struct ExclusiveLock {
+    file: File,
+}
+
+impl ExclusiveLock {
+    /// Opens `path` with [`open_lock_file`] and waits for an exclusive lock.
+    pub(crate) fn acquire(path: &Path) -> io::Result<Self> {
+        Self::lock(open_lock_file(path)?)
+    }
+
+    /// Waits for an exclusive lock on an already opened lock file.
+    pub(crate) fn lock(file: File) -> io::Result<Self> {
+        lock_blocking(&file, libc::LOCK_EX)?;
+        Ok(Self { file })
+    }
+}
+
+impl Drop for ExclusiveLock {
+    fn drop(&mut self) {
+        unlock(&self.file);
+    }
+}
+
 /// Why [`PidLock::acquire`] failed.
 #[derive(Debug)]
 pub(crate) enum PidLockError {
@@ -73,15 +113,7 @@ impl PidLock {
     /// Opens `path` (mode 0600, never through a symlink, without
     /// truncating), locks it exclusively and writes this process's pid.
     pub(crate) fn acquire(path: &Path) -> Result<Self, PidLockError> {
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(super::paths::FILE_MODE)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(PidLockError::Open)?;
+        let file = open_lock_file(path).map_err(PidLockError::Open)?;
         try_lock(&file, libc::LOCK_EX).map_err(|_| PidLockError::Held)?;
         let lock = Self { file };
         let file = &lock.file;
@@ -215,6 +247,28 @@ mod tests {
         drop(first);
         assert!(!held_by_other(&path));
         let _again = PidLock::acquire(&path).unwrap();
+    }
+
+    #[test]
+    fn exclusive_lock_is_private_keeps_contents_and_releases_on_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("create.lock");
+        std::fs::write(&path, b"kept").unwrap();
+        let lock = ExclusiveLock::acquire(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+        assert!(held_by_other(&path));
+        drop(lock);
+        assert!(!held_by_other(&path));
+        let fresh = temp.path().join("fresh.lock");
+        let _lock = ExclusiveLock::acquire(&fresh).unwrap();
+        assert_eq!(
+            std::fs::metadata(&fresh).unwrap().mode() & 0o777,
+            super::super::paths::FILE_MODE
+        );
+        let link = temp.path().join("link.lock");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(ExclusiveLock::acquire(&link).is_err());
+        assert!(open_lock_file(&link).is_err());
     }
 
     #[test]
