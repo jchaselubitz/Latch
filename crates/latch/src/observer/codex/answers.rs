@@ -1,6 +1,6 @@
 //! Local handoff from the Interact-gated connector to the existing Codex
 //! connection. The peer can select an offered answer, never send RPC frames.
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -143,10 +143,7 @@ pub(crate) fn submit(
         return Ok(refused("The local Codex answer connection timed out."));
     }
     stream.set_write_timeout(Some(remaining.min(LOCAL_READ_TIMEOUT)))?;
-    let mut frame = Vec::with_capacity(4 + body.len());
-    frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&body);
-    stream.write_all(&frame)?;
+    latchd::protocol::write_frame_bytes(&mut stream, &body)?;
     let mut result = [0];
     read_until(&mut stream, &mut result, end)?;
     match result[0] {
@@ -163,6 +160,7 @@ pub(crate) fn submit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn partial_and_expired_selections_can_never_authorize_a_request() {

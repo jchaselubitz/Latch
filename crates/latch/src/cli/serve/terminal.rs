@@ -543,28 +543,7 @@ fn apply_control(master: &AsyncFd<std::fs::File>, text: &str) -> io::Result<()> 
     let Some(size) = resize_from_text(text) else {
         return Ok(());
     };
-    set_pty_size(master, size)
-}
-
-fn set_pty_size(master: &AsyncFd<std::fs::File>, size: TerminalSize) -> io::Result<()> {
-    let winsize = libc::winsize {
-        ws_row: size.rows,
-        ws_col: size.cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: `winsize` lives for the ioctl; `master` holds an open PTY fd.
-    if unsafe {
-        libc::ioctl(
-            master.get_ref().as_raw_fd(),
-            libc::TIOCSWINSZ as libc::c_ulong,
-            &winsize,
-        )
-    } == -1
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    latchd::pty::resize(master.get_ref().as_raw_fd(), size.cols, size.rows)
 }
 
 async fn close_socket(socket: &mut WebSocket, close: TerminalClose) {
