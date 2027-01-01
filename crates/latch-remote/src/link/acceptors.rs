@@ -217,7 +217,7 @@ pub(super) fn advertise_lan(
 
 /// Addresses of interfaces a phone on the same network can reach: `en*`
 /// only (no loopback, tunnel, peer-to-peer, or VM bridge interfaces), and
-/// only addresses the phone itself accepts as LAN targets
+/// only non-link-local addresses the phone itself accepts as LAN targets
 /// ([`is_shareable_lan_address`]). IPv4 first so the common case connects on
 /// the first try.
 fn lan_addresses() -> Vec<String> {
@@ -236,7 +236,10 @@ fn lan_addresses() -> Vec<String> {
                 continue;
             }
             let ip = interface.ip();
-            if !is_shareable_lan_address(ip) {
+            // The phone's rule, minus link-local: a link-local address is
+            // only dialable with a zone the TXT record cannot carry, so
+            // advertising it would only add a failed connect per reconnect.
+            if !is_shareable_lan_address(ip) || is_link_local(ip) {
                 continue;
             }
             match ip {
@@ -248,4 +251,12 @@ fn lan_addresses() -> Vec<String> {
     v4.extend(v6);
     v4.truncate(8);
     v4
+}
+
+/// IPv4 169.254.0.0/16 or IPv6 fe80::/10.
+fn is_link_local(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
 }
