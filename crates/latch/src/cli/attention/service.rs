@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::attention::contract::{
-    valid_actor, AttentionActorKind, AttentionCursor, AttentionEventsResponse,
-    AttentionExplicitWatch, AttentionHistory, AttentionIncident, AttentionList, AttentionNoteCode,
-    AttentionPreferences, AttentionSessionSummary, AttentionStatus, AttentionUrgency,
-    AttentionWatchAgent, ATTENTION_SCHEMA_VERSION,
+    AttentionActorKind, AttentionCursor, AttentionEventsResponse, AttentionExplicitWatch,
+    AttentionHistory, AttentionIncident, AttentionList, AttentionNoteCode, AttentionPreferences,
+    AttentionSessionSummary, AttentionStatus, AttentionUrgency, AttentionWatchAgent,
+    ATTENTION_SCHEMA_VERSION,
 };
+use crate::attention::valid_actor;
 use crate::attention::{Attention, EngineError, ListFilter, WatchdogMode};
 use crate::cli::json::{
     AttentionClearCounts, AttentionClearReport, AttentionClearScope, ATTENTION_CLEAR_REPORT_SCHEMA,

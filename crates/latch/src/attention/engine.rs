@@ -56,7 +56,8 @@ use super::store::{
     parse_cursor, valid_destination_id, Draft, IncidentMeta, LoadReport, OpenIncident, PruneReport,
     Store,
 };
-use crate::attention::contract::{valid_actor, valid_session_ref, AttentionAcknowledgement};
+use crate::attention::contract::AttentionAcknowledgement;
+use crate::attention::{valid_actor, valid_session_ref};
 use crate::watchdog::rules::Agent;
 use crate::watchdog::{
     AgentPhase, ClearReason, Evidence, RetryInstant, SessionView, UnwatchReason, WatchChange,

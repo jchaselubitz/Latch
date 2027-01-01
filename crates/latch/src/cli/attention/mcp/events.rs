@@ -16,13 +16,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::attention::clock::rfc3339;
 use crate::attention::contract::{
-    valid_session_ref, AttentionDestination, AttentionDestinationKind, AttentionDestinationState,
+    AttentionDestination, AttentionDestinationKind, AttentionDestinationState,
 };
 use crate::attention::delivery::files::{
     self as delivery_files, McpSubscription, SubscriptionArguments, SubscriptionStatus,
 };
 use crate::attention::delivery::mcp_events::{self, EVENT_NAME};
 use crate::attention::delivery::webhook::{self, HttpTransport, SystemResolver};
+use crate::attention::valid_session_ref;
 use crate::cli::attention::service::{Service, ServiceError};
 
 /// How long the callback has to answer the verification challenge.

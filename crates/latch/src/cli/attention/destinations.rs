@@ -41,12 +41,13 @@ use super::ipc::Request;
 use super::service::{Service, ServiceError};
 use super::{emit, say, Failure};
 use crate::attention::contract::{
-    valid_session_ref, AttentionCategory, AttentionDeliveryFailure, AttentionDeliveryOutcome,
-    AttentionDeliveryStage, AttentionDestination, AttentionDestinationFilters,
-    AttentionDestinationKind, AttentionDestinationState, AttentionEvent, AttentionEventType,
-    AttentionEventsResponse, AttentionGrants, AttentionUrgency, ATTENTION_SCHEMA_VERSION,
+    AttentionCategory, AttentionDeliveryFailure, AttentionDeliveryOutcome, AttentionDeliveryStage,
+    AttentionDestination, AttentionDestinationFilters, AttentionDestinationKind,
+    AttentionDestinationState, AttentionEvent, AttentionEventType, AttentionEventsResponse,
+    AttentionGrants, AttentionUrgency, ATTENTION_SCHEMA_VERSION,
 };
 use crate::attention::delivery::{self, files as delivery_files, webhook};
+use crate::attention::valid_session_ref;
 use crate::attention::Clock;
 use crate::session::paths::LatchHome;
 
