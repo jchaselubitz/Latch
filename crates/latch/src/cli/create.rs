@@ -9,7 +9,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ use crate::session::manifest::{
 };
 use crate::session::meta;
 use crate::session::paths::{LatchHome, SessionId, SessionPaths};
-use crate::util::{find_on_path, is_executable_file, login_shell_path};
+use crate::util::{find_on_path, is_executable_file, login_shell_path, run_bounded};
 use anyhow::{bail, Context};
 
 pub(crate) mod saved_chat;
@@ -614,6 +614,10 @@ fn failed(error: impl Into<anyhow::Error>) -> RemoteSessionError {
 /// startup files hang must not hold the creation lock indefinitely.
 const AGENT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How much of a login shell's output is kept. The answer comes last, after
+/// whatever the startup files print, so this is far above any real noise.
+const SHELL_OUTPUT_CAP: usize = 1024 * 1024;
+
 /// Finds the executable for `agent` the way the Mac's owner would reach it
 /// from a terminal.
 ///
@@ -673,37 +677,13 @@ fn login_shell_lookup(name: &str) -> Option<String> {
     // Interactive and login, for the same reason the remote shell itself is:
     // `.zshrc` is where PATH additions usually live, and it only loads for an
     // interactive shell. The name is an argument, never interpolated.
-    let mut child = Command::new(shell)
-        .args(["-ilc", "command -v -- \"$1\"", "latch", name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut output = String::new();
-        let _ = stdout.read_to_string(&mut output);
-        output
-    });
-    let deadline = Instant::now() + AGENT_LOOKUP_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let output = reader.join().ok()?;
-    if !status?.success() {
+    let mut command = Command::new(shell);
+    command.args(["-ilc", "command -v -- \"$1\"", "latch", name]);
+    let (status, output) = run_bounded(&mut command, AGENT_LOOKUP_TIMEOUT, SHELL_OUTPUT_CAP)?;
+    if !status.success() {
         return None;
     }
+    let output = String::from_utf8(output).unwrap_or_default();
     Some(last_plain_word(&output))
 }
 

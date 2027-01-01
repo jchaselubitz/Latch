@@ -122,7 +122,7 @@ pub fn prepare_claude_launch(
 /// The version of the Claude this launch starts, or `None` when it cannot be
 /// told or does not answer in time.
 fn claude_version(launch: &crate::session::manifest::LaunchSpec) -> Option<(u32, u32, u32)> {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     let program = launch.argv.first()?;
     let mut command = match &launch.login_shell {
         // The shell's own PATH decides what a bare name means, so the shell is
@@ -137,41 +137,17 @@ fn claude_version(launch: &crate::session::manifest::LaunchSpec) -> Option<(u32,
     if !launch.inherit_env {
         command.env_clear();
     }
-    let mut child = command
+    command
         .arg("--version")
         .envs(&launch.env)
-        .current_dir(&launch.cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = std::time::Instant::now() + CLAUDE_VERSION_TIMEOUT;
-    // A short answer, so the pipe does not fill while the child is waited for;
-    // a login shell noisy enough to fill it runs into the deadline.
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
+        .current_dir(&launch.cwd);
+    // A login shell noisy enough to pass the cap loses the answer.
+    let (status, output) =
+        crate::util::run_bounded(&mut command, CLAUDE_VERSION_TIMEOUT, 64 * 1024)?;
     if !status.success() {
         return None;
     }
-    let mut output = String::new();
-    child
-        .stdout
-        .take()?
-        .take(64 * 1024)
-        .read_to_string(&mut output)
-        .ok()?;
+    let output = String::from_utf8(output).ok()?;
     // Last, after anything a login shell's startup files print.
     parse_claude_version(output.lines().rev().find(|line| !line.trim().is_empty())?)
 }

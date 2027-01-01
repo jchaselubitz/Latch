@@ -716,33 +716,14 @@ fn qualified_program(agent: SessionAgent) -> Result<PathBuf, &'static str> {
         version_policy(agent).ok_or("Codex resume has not been verified by Latch.")?;
     let program =
         resolve_agent_program(agent).ok_or("The harness executable is unavailable on the host.")?;
-    let mut child = Command::new(&program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|_| UNKNOWN_VERSION)?;
-    let deadline = Instant::now() + AGENT_LOOKUP_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(UNKNOWN_VERSION);
-            }
-        }
-    }
-    let mut output = String::new();
-    child
-        .stdout
-        .take()
-        .ok_or(UNKNOWN_VERSION)?
-        .take(128)
-        .read_to_string(&mut output)
-        .map_err(|_| UNKNOWN_VERSION)?;
+    let output = run_bounded(
+        Command::new(&program).arg("--version"),
+        AGENT_LOOKUP_TIMEOUT,
+        128,
+    )
+    .filter(|(status, _)| status.success())
+    .and_then(|(_, output)| String::from_utf8(output).ok())
+    .ok_or(UNKNOWN_VERSION)?;
     let mut parts = output.split_whitespace();
     let version = match agent {
         SessionAgent::Claude => parts.next(),

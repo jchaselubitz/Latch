@@ -25,13 +25,16 @@ pub(crate) fn qualified_version(version: &str) -> bool {
             .any(|line| line.trim() == version)
 }
 
-/// What `program --version` prints, if it runs.
+/// What `program --version` prints, if it runs and answers in time.
 pub(crate) fn codex_version(program: &str) -> Option<String> {
-    let output = Command::new(program).arg("--version").output().ok()?;
-    output
-        .status
+    let (status, output) = crate::util::run_bounded(
+        Command::new(program).arg("--version"),
+        crate::observer::CLAUDE_VERSION_TIMEOUT,
+        64 * 1024,
+    )?;
+    status
         .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .then(|| String::from_utf8_lossy(&output).trim().to_owned())
 }
 
 pub(super) struct Proxy {
